@@ -37,6 +37,8 @@ from .models import (
     PersonGitlabAccount,
     Project,
     Requirement,
+    RunnerTask,
+    PlanReview,
     utcnow,
 )
 from .notify import merge_mentions, notify, notify_project, project_owners
@@ -624,6 +626,90 @@ async def notify_review_mismatch(
         reason="review_sha_mismatch",
         mention=merge_mentions(*owners),
     )
+
+
+async def mr_review_backfill(db: AsyncSession) -> dict:
+    """兜底补评审：MR 已建、但没进过 AI 初审的，补一次入队。
+
+    webhook 是唯一入口，一旦 GitLab 那边的地址/token 不对（改了 ngrok 域名、
+    换了 secret），事件全部 403，MR 就永远停在「待评审」而且没人知道为什么。
+    这里按任务状态轮询兜底，逻辑复用 webhook 的同一段判定，不另写一套。
+    """
+    from .routers.webhooks import _enqueue_mr_review_if_needed
+
+    cutoff = utcnow() - timedelta(minutes=10)  # 给 webhook 留出正常到达的时间
+    rows = (
+        await db.execute(
+            select(DevTask, System, DevGroup)
+            .join(Requirement, DevTask.requirement_id == Requirement.id)
+            .join(System, Requirement.system_id == System.id)
+            .join(DevGroup, System.group_id == DevGroup.id)
+            .where(
+                DevTask.status == "mr_created",
+                DevTask.mr_iid.is_not(None),
+                DevTask.updated_at < cutoff,
+            )
+        )
+    ).all()
+    filled = 0
+    for task, project, group in rows:
+        if not project.audit_prefixes:
+            continue
+        row = await db.scalar(
+            select(MrReview).where(
+                MrReview.system_id == project.id, MrReview.mr_iid == task.mr_iid
+            )
+        )
+        if row:
+            # 只补「从没审过」或「上次失败且已过半小时」的：失败的会由 enqueue 重置成 pending，
+            # 避免每 10 分钟对着同一个坏环境反复重试
+            if row.verdict != "failed":
+                continue
+            if row.updated_at and (utcnow() - row.updated_at).total_seconds() < 1800:
+                continue
+        await _enqueue_mr_review_if_needed(
+            group.id, project.gitlab_project_id, {"object_attributes": {"iid": task.mr_iid}}
+        )
+        filled += 1
+    return {"backfilled": filled}
+
+
+REVIEW_MAX_MINUTES = 90
+
+
+async def review_watchdog(db: AsyncSession) -> dict:
+    """卡住的方案评审：超过上限仍 claimed → 取消并标失败，释放槽位。
+
+    评审是长任务（完整 EGM 可能近两小时），但无限占槽会让后面的任务全排不上；
+    超时就按失败处理，界面显示原因，人可以重新发起或直接派发开发。
+    """
+    cutoff = utcnow() - timedelta(minutes=REVIEW_MAX_MINUTES)
+    rows = (
+        await db.scalars(
+            select(RunnerTask).where(
+                RunnerTask.type == "egm_review",
+                RunnerTask.status == "claimed",
+                RunnerTask.claimed_at < cutoff,
+            )
+        )
+    ).all()
+    for task in rows:
+        task.status = "cancelled"
+        task.error = f"评审超时（>{REVIEW_MAX_MINUTES} 分钟），已取消"
+        task.finished_at = utcnow()
+        review = await db.scalar(
+            select(PlanReview).where(PlanReview.runner_task_id == task.id)
+        )
+        if review and review.status == "running":
+            review.status = "failed"
+            note = (
+                "\n\n> 评审超时（>%d 分钟），已取消。可以重新发起评审，或先派发开发。"
+                % REVIEW_MAX_MINUTES
+            )
+            review.report_md = (review.report_md or "") + note
+    if rows:
+        await db.commit()
+    return {"cancelled": len(rows)}
 
 
 async def merge_poll(db: AsyncSession) -> dict:

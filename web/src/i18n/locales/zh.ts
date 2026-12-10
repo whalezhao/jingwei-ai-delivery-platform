@@ -950,6 +950,8 @@ export const zh = {
     hostPhase2: "EGM 托管中：下一条消息作为回答，由 EGM 起草设计文档",
     draftPrompt: "把概念简报起草成设计文档",
     draft: "起草设计",
+    startReviewEgm: "完整 EGM 评审（较慢）",
+    reviewElapsed: "已运行 {{n}} 分钟",
     startReview: "发起评审",
     hasBlockers: "最新完成的评审有阻塞项",
     revisePrompt: "按评审结论修订方案",

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { Loader2, X } from "lucide-react";
 import { api } from "../api";
 import type { MsgKey } from "../i18n";
@@ -369,7 +370,7 @@ export default function EgmReportsDrawer({
                     </div>
                   ) : current.report_md ? (
                     <div className="md-body">
-                      <Markdown>{current.report_md}</Markdown>
+                      <Markdown remarkPlugins={[remarkGfm]}>{current.report_md}</Markdown>
                     </div>
                   ) : (
                     <p className="text-xs text-muted-foreground">{t("systems.noContent")}</p>

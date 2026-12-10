@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import Page from "../Page";
 import {
@@ -38,6 +38,7 @@ import {
   X,
 } from "lucide-react";
 import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { useTranslation } from "react-i18next";
 import AmSelect from "../components/AmSelect";
 import { useAmEnabled } from "../am";
@@ -63,8 +64,9 @@ import SearchSelect from "../ui/SearchSelect";
 import { confirm } from "../ui/confirm";
 import { toast } from "../ui/toast";
 
-/** token 数缩写：34.2k / 128k。 */
-const fmtTok = (n: number) => (n >= 1000 ? `${+(n / 1000).toFixed(1)}k` : String(n));
+/** token 数缩写：34.2k / 1M（1M 窗口下再显示 1048.6k 不好读）。 */
+const fmtTok = (n: number) =>
+  n >= 1_000_000 ? `${+(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${+(n / 1000).toFixed(1)}k` : String(n);
 
 /** 待发附件（本地文件 → 发送时逐个上传） */
 type LocalFile = { uid: string; name: string; originFileObj?: File };
@@ -135,7 +137,7 @@ const fmtQaTime = (iso: string | null) =>
     : "";
 /** 空对话时的起手示例（按当前讨论模式给，比一个光标干等着好）。 */
 /** claude 的权限模式，逐轮下发；default 不传 flag（对话态） */
-const PERM_MODES = ["default", "plan", "acceptEdits", "bypassPermissions"] as const;
+const PERM_MODES = ["default", "acceptEdits", "bypassPermissions"] as const;
 
 /** 思考级别：follow = 跟随人员/研发组配置（不覆盖本轮） */
 const EFFORTS = ["follow", "low", "medium", "high", "xhigh", "max"] as const;
@@ -1135,7 +1137,7 @@ export function splitPlanBlocks(text: string): Block[] {
 }
 
 /** AI 回复正文：方案 / 需求文档块渲染成卡片（带「采用」按钮），提问块渲染成可选项卡片。 */
-function AssistantBody({
+const AssistantBody = memo(function AssistantBody({
   text,
   onAdopt,
   onAdoptDoc,
@@ -1170,7 +1172,7 @@ function AssistantBody({
             </div>
           );
         }
-        if (b.kind === "text") return <Markdown key={i}>{b.body}</Markdown>;
+        if (b.kind === "text") return <Markdown remarkPlugins={[remarkGfm]} key={i}>{b.body}</Markdown>;
         const isDoc = b.kind === "doc";
         const adopt = isDoc ? onAdoptDoc : onAdopt;
         return (
@@ -1198,13 +1200,13 @@ function AssistantBody({
                 </Button>
               )}
             </div>
-            <Markdown>{b.body}</Markdown>
+            <Markdown remarkPlugins={[remarkGfm]}>{b.body}</Markdown>
           </div>
         );
       })}
     </div>
   );
-}
+});
 
 /** 等待首字节的加载泡：超过 3 秒显示已等待时长，长时间思考时不像卡死。 */
 function LoadingWait() {
@@ -1225,7 +1227,7 @@ function LoadingWait() {
 }
 
 /** 单轮思考链：自持展开态（多轮历史各展开各的） */
-export function TurnChain({
+export const TurnChain = memo(function TurnChain({
   evts,
   live,
   prefix,
@@ -1238,6 +1240,7 @@ export function TurnChain({
   subs?: SubItem[];
   thinkTokens?: number;
 }) {
+  useTranslation(); // 语言切换时链上的标签跟着重渲
   const [manual, setManual] = useState<Record<string, boolean>>({});
   const items = buildChain(evts, { prefix, live, thinkTokens, subs });
   const lastKey = items[items.length - 1]?.key;
@@ -1248,7 +1251,7 @@ export function TurnChain({
       <Chain items={items} expandedKeys={expandedKeys} onExpand={onExpand} />
     </div>
   );
-}
+});
 
 export default function RequirementChat() {
   const { t } = useTranslation();
@@ -1291,6 +1294,24 @@ export default function RequirementChat() {
   const attRef = useRef<HTMLInputElement>(null);
   const assetsRef = useRef<HTMLDivElement>(null);
   const msgsRef = useRef<HTMLDivElement>(null);
+  // 流式正文按 100ms 攒批刷新：每个 SSE 事件都 setStreaming 会整页重渲，
+  // 正文越长（Markdown 每次全量重解析）越卡
+  const streamBuf = useRef("");
+  const streamTimer = useRef<number | null>(null);
+  const flushStream = () => {
+    streamTimer.current = null;
+    setStreaming(streamBuf.current);
+  };
+  const pushStreamText = (text: string) => {
+    streamBuf.current += text;
+    if (streamTimer.current == null) streamTimer.current = window.setTimeout(flushStream, 100);
+  };
+  const resetStream = () => {
+    if (streamTimer.current != null) window.clearTimeout(streamTimer.current);
+    streamTimer.current = null;
+    streamBuf.current = "";
+    setStreaming("");
+  };
   const [ask, setAsk] = useState<Ask | null>(null);
   // claude 上下文用量（plan_usage 直播帧 / 历史回放里的 usage 事件）；null = 本轮还没跑过
   const [ctxUsage, setCtxUsage] = useState<{
@@ -1458,7 +1479,7 @@ export default function RequirementChat() {
     if (!chatMode) return;
     // 切换讨论模式：旧模式的流式/直播态全部清掉，历史由新连接的 ready 回放重建
     setMsgs([]);
-    setStreaming("");
+    resetStream();
     setLiveEvts([]);
     setSubs([]);
     setThinkTokens(0);
@@ -1479,7 +1500,6 @@ export default function RequirementChat() {
     const run = async () => {
       while (!ac.signal.aborted) {
         const replay: Msg[] = [];
-        let streamingAcc = "";
         try {
           await openStream(
             reqId,
@@ -1516,8 +1536,7 @@ export default function RequirementChat() {
                 if (replay.length > 0) flashBall("37", 2400); // 复述回忆：回放历史
                 if (last && last.role === "assistant") {
                   setBallBase("35");
-                  streamingAcc = "";
-                  setStreaming("");
+                  resetStream();
                   // 回放里已带该轮过程事件，实时态清空避免同一条链画两遍
                   setLiveEvts([]);
                   setSubs([]);
@@ -1573,13 +1592,11 @@ export default function RequirementChat() {
                 setCtxUsage({ ...(evt.usage || {}), window: evt.window || 0 });
               } else if (evt.type === "plan_text") {
                 setBallBase("39"); // 输出回复
-                streamingAcc += evt.text;
-                setStreaming(streamingAcc);
+                pushStreamText(evt.text);
               } else if (evt.type === "plan_done") {
                 flashBall("33", 2600); // 任务完成
                 setBallBase("35"); // 回到等待输入
-                streamingAcc = "";
-                setStreaming("");
+                resetStream();
                 // 消息自带本轮过程事件 → 链随消息渲染；实时态清掉，避免重复
                 setMsgs((m) => [...m, evt.message]);
                 setLiveEvts([]);
@@ -1590,8 +1607,7 @@ export default function RequirementChat() {
               } else if (evt.type === "plan_error") {
                 flashBall("34", 3200); // 出错
                 setBallBase("35");
-                streamingAcc = "";
-                setStreaming("");
+                resetStream();
                 setErr(evt.error || i18n.t("reqChat.execFailed"));
                 setBusy(false);
                 busyRef.current = false;
@@ -1619,12 +1635,15 @@ export default function RequirementChat() {
         if (ac.signal.aborted) return;
         failures += 1;
         flashBall("36", 3000); // 联网加载：断线重连中
-        if (failures >= 2 && streamingAcc === "") setErr(i18n.t("reqChat.connLost"));
+        if (failures >= 2 && streamBuf.current === "") setErr(i18n.t("reqChat.connLost"));
         await new Promise((r) => setTimeout(r, 2000));
       }
     };
     run();
-    return () => ac.abort();
+    return () => {
+      ac.abort();
+      if (streamTimer.current != null) window.clearTimeout(streamTimer.current);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reqId, chatMode, streamNonce]);
 
@@ -1796,13 +1815,13 @@ export default function RequirementChat() {
       // 已经没有在跑的任务：本地也把等待态收掉
       setBusy(false);
       busyRef.current = false;
-      setStreaming("");
+      resetStream();
       toast.info(e.message);
     }
   };
 
   /** 发起 Goldfish 评审：零上下文的独立任务，评审最新一版方案。 */
-  const runReview = async () => {
+  const runReview = async (mode: "light" | "egm" = "light") => {
     if (!planVers.length) {
       toast.info(t("reqChat.reviewNeedPlan"));
       return;
@@ -1811,7 +1830,10 @@ export default function RequirementChat() {
     try {
       const r = await api<any>(`/api/requirements/${reqId}/plan/review`, {
         method: "POST",
-        body: JSON.stringify({ plan_version_id: planVers[planVers.length - 1].id }),
+        body: JSON.stringify({
+          plan_version_id: planVers[planVers.length - 1].id,
+          mode,
+        }),
       });
       setReviews((list) => [r, ...list]);
       // 上一轮评审的过程事件还留在实时区的话，先清掉，别让两轮子代理混在同一张状态板
@@ -1916,6 +1938,14 @@ export default function RequirementChat() {
     if (doc) setPreview({ type: "doc", data: doc });
   };
 
+  // 传给消息气泡的回调保持同一引用，AssistantBody 的 memo 才能在流式期间跳过历史消息
+  const adoptPlanRef = useRef(adoptPlan);
+  adoptPlanRef.current = adoptPlan;
+  const adoptPlanStable = useCallback((c: string) => adoptPlanRef.current(c), []);
+  const adoptDocRef = useRef(adoptDoc);
+  adoptDocRef.current = adoptDoc;
+  const adoptDocStable = useCallback((c: string) => adoptDocRef.current(c), []);
+
   const doFinalizePlan = async (v: any) => {
     try {
       await api(`/api/requirements/${reqId}/plan-versions/${v.id}/finalize`, { method: "POST" });
@@ -2013,7 +2043,14 @@ export default function RequirementChat() {
       icon: <ClipboardCheck size={14} />,
       label: t("reqChat.startReview"),
       disabled: !planVers.length || reviewBusy,
-      onClick: runReview,
+      onClick: () => runReview("light"),
+    },
+    {
+      key: "review-egm",
+      icon: <ClipboardCheck size={14} />,
+      label: t("reqChat.startReviewEgm"),
+      disabled: !planVers.length || reviewBusy,
+      onClick: () => runReview("egm"),
     },
     {
       key: "revise",
@@ -2052,7 +2089,7 @@ export default function RequirementChat() {
       icon: <ClipboardCheck size={14} />,
       label: t("reqChat.startReview"),
       ok: !!planVers.length && !reviewBusy,
-      run: runReview,
+      run: () => runReview("light"),
     },
     {
       key: "revise",
@@ -2092,8 +2129,8 @@ export default function RequirementChat() {
       m.role === "assistant" ? (
         <AssistantBody
           text={m.content}
-          onAdopt={chatMode === "plan" ? adoptPlan : undefined}
-          onAdoptDoc={chatMode === "requirement" ? adoptDoc : undefined}
+          onAdopt={chatMode === "plan" ? adoptPlanStable : undefined}
+          onAdoptDoc={chatMode === "requirement" ? adoptDocStable : undefined}
           onPick={
             chatable && !busy && !streaming && m.id === lastAskId ? (label) => send(label) : undefined
           }
@@ -2949,7 +2986,7 @@ export default function RequirementChat() {
                       </div>
                     )}
                     <div className="md-body">
-                      <Markdown components={annoComponents as any}>{previewPlan.content}</Markdown>
+                      <Markdown remarkPlugins={[remarkGfm]} components={annoComponents as any}>{previewPlan.content}</Markdown>
                     </div>
                   </div>
                 </>
@@ -3122,6 +3159,16 @@ export default function RequirementChat() {
                         <Badge tone="danger">{t("reqChat.blockersTag", { n: r.blockers })}</Badge>
                       )}
                       <span style={{ fontSize: 12, opacity: 0.6 }}>{r.created_at}</span>
+                      {r.status === "running" && r.created_at ? (
+                        <span style={{ fontSize: 12, opacity: 0.6 }}>
+                          {t("reqChat.reviewElapsed", {
+                            n: Math.max(
+                              0,
+                              Math.round((Date.now() - new Date(r.created_at).getTime()) / 60000),
+                            ),
+                          })}
+                        </span>
+                      ) : null}
                       <Button
                         size="sm"
                         variant="outline"
@@ -3137,7 +3184,7 @@ export default function RequirementChat() {
                     </div>
                     {r.report_md ? (
                       <div className="md-body" style={{ marginTop: 8 }}>
-                        <Markdown>{r.report_md}</Markdown>
+                        <Markdown remarkPlugins={[remarkGfm]}>{r.report_md}</Markdown>
                       </div>
                     ) : (
                       <span className="muted text-xs">

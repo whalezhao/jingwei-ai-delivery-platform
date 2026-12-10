@@ -1037,7 +1037,7 @@ def _review_out(r: PlanReview) -> dict:
 
 
 async def _enqueue_plan_review(
-    db: AsyncSession, req: Requirement, version: PlanVersion, *, trigger: str
+    db: AsyncSession, req: Requirement, version: PlanVersion, *, trigger: str, mode: str = "light"
 ) -> PlanReview:
     """建评审行并投 egm_review 任务；手动按钮与「采用即评审」共用同一条链路。"""
     project = await db.get(System, req.system_id)
@@ -1057,6 +1057,8 @@ async def _enqueue_plan_review(
         "requirement_id": req.id,
         "egm_review_id": review.id,
         "design_md": version.content,
+        # light = 单评委一轮直评（默认）；egm = 完整 Goldfish 多评委
+        "review_mode": mode,
         "trigger": trigger,  # auto / manual：报告留痕，便于排查自动触发是否生效
     }
     secrets = {"claude_env": env}
@@ -1136,7 +1138,9 @@ async def create_plan_review(
     if running:
         raise HTTPException(400, "该需求已有一轮评审在跑，请等它结束")
 
-    review = await _enqueue_plan_review(db, req, version, trigger="manual")
+    review = await _enqueue_plan_review(
+        db, req, version, trigger="manual", mode=("egm" if body.mode == "egm" else "light")
+    )
     await db.commit()
     return _review_out(review)
 
@@ -1471,7 +1475,8 @@ async def finalize_plan_version(
     )
     db.add(task)
     await db.commit()
-    await enqueue_dev_task(db, task, req, project, group)  # GitLab 未配置则留 pending
+    # 没有可派发的 GitLab 身份时留在 pending，原因写进 task.dispatch_error（界面可见）
+    await enqueue_dev_task(db, task, req, project, group)
     await db.commit()
     claimant = await db.get(Person, req.claimant_id) if req.claimant_id else None
     return req_to_out(req, claimant, project)

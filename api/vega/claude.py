@@ -29,6 +29,45 @@ class ClaudeError(RuntimeError):
     pass
 
 
+# 仓库自带的 .claude/settings.json 能挂 hooks，而 -p 会跳过信任确认：
+# 只加载用户级设置，clone 来的仓库改不了 claude 的钩子
+_SETTING_SOURCES = ["--setting-sources", "user"]
+
+# 方案讨论/方案评审用 CRG 查现有实现；图谱路径指向基线仓，按行审阅仍以工作区为准
+_CRG_PROMPT = (
+    "符号级定位优先用 LSP（定义/引用/类型）；跨文件、多跳影响面与找入口再用 code-review-graph："
+    "semantic_search_nodes → query_graph(callers_of/tests_for) → get_impact_radius。"
+    "图谱里的路径是基线仓，按行审阅/修改一律以当前工作区为准。"
+)
+
+# 方案轮查历史/跨分支只能靠 git。只放到只读子命令：
+# 不放 git grep（-O 可执行任意命令）、不放 git config/branch/checkout（会写）。
+_GIT_READ = ",".join(
+    [
+        "Bash(git status *)",
+        "Bash(git log *)",
+        "Bash(git show *)",
+        "Bash(git diff *)",
+        "Bash(git blame *)",
+        "Bash(git rev-parse *)",
+        "Bash(git ls-files *)",
+        "Bash(git ls-tree *)",
+    ]
+)
+
+# 方案讨论只放行 CRG 的只读工具；建图/重构/写操作一律不给
+_CRG_READ_TOOLS = ",".join(
+    f"mcp__code-review-graph__{name}"
+    for name in (
+        "get_minimal_context_tool",
+        "semantic_search_nodes_tool",
+        "query_graph_tool",
+        "get_impact_radius_tool",
+        "list_graph_stats_tool",
+    )
+)
+
+
 # 单事件体积上限：Write 类工具会把整文件塞进 input，超限截断防 DB 膨胀
 _CAP = 32_000
 
@@ -64,6 +103,8 @@ async def run_claude(
 ) -> AsyncIterator[dict]:
     """spawn claude -p …，逐行解析 stream-json 并归一化产出。"""
     s = get_settings()
+    # 复制一份再 pop：同一个 payload 的重试轮（会话重建）还要用原始 claude_env
+    env_extra = dict(env_extra)
     # effort 是解析链（人员→组→兜底）的产物，随 claude_env 下发；pop 掉避免混进子进程 env
     effort = env_extra.pop("VEGA_CLAUDE_EFFORT", "")
     argv = [s.claude_bin, "-p", "--output-format", "stream-json", "--verbose"]
@@ -72,6 +113,8 @@ async def run_claude(
         argv.append("--include-partial-messages")
     if effort:
         argv += ["--effort", effort]
+    # 自动压缩阈值统一由平台定（400K），不让各任务自己漂
+    argv += ["--autocompact", str(s.claude_auto_compact_tokens)]
     argv += args
     if prompt is not None:
         argv.append(prompt)
@@ -228,12 +271,18 @@ def plan_args(
     am = (am_url or get_settings().am_base_url).rstrip("/")
     argv = [
         "--allowedTools",
-        f"Read,Grep,Glob,LS,Bash(curl *{am}/memory-bridge/*)",
+        f"Read,Grep,Glob,LS,LSP,{_CRG_READ_TOOLS},{_GIT_READ},Bash(curl *{am}/memory-bridge/*)",
+        *_SETTING_SOURCES,
+        "--max-turns",
+        "80",
         flag,
         session_id,
     ]
-    # 操作者可以在输入框下面选模式；缺省不传，保持对话态（plan 模式会把寒暄也当调研任务）
-    if permission_mode and permission_mode != "default":
+    # 操作者可以在输入框下面选模式；缺省不传，保持对话态（plan 模式会把寒暄也当调研任务）。
+    # CLI 2.1.3xx 的 plan 模式在无头会话里改用 auto 审批检查，自定义模型名认不出
+    # （unrecognized_model），检查失败后工具全被拦（auto_mode_unchecked）整轮报错；
+    # 只读意图本来就由白名单保证，这里不再把 plan 透传给 CLI。
+    if permission_mode and permission_mode not in ("default", "plan"):
         argv += ["--permission-mode", permission_mode]
     return argv
 
@@ -241,6 +290,7 @@ def plan_args(
 def dev_args(session_id: str) -> list[str]:
     return [
         "--dangerously-skip-permissions",
+        *_SETTING_SOURCES,
         "--max-turns",
         "200",
         "--session-id",
@@ -281,12 +331,18 @@ def egm_plan_args(
                 "Grep",
                 "Glob",
                 "LS",
+                "LSP",
                 "Agent",
+                _CRG_READ_TOOLS,
+                _GIT_READ,
                 f"Write({art}/**)",
                 f"Edit({art}/**)",
                 f"Bash(curl *{am}/memory-bridge/*)",
             ]
         ),
+        *_SETTING_SOURCES,
+        "--max-turns",
+        "120",
         # EGM 支持用 CLAUDE.md 里的 `EGM artifact directory:` 指定产物目录，
         # 无头运行没有项目 CLAUDE.md，改成同一句话走 system prompt
         "--append-system-prompt",
@@ -315,9 +371,10 @@ def egm_review_args(session_id: str, artifact_dir: str) -> list[str]:
     art = _rule_path(artifact_dir)
     return [
         "--allowedTools",
-        f"Read,Grep,Glob,LS,Agent,Write({art}/**),Edit({art}/**)",
+        f"Read,Grep,Glob,LS,LSP,Agent,{_CRG_READ_TOOLS},Write({art}/**),Edit({art}/**)",
+        *_SETTING_SOURCES,
         "--append-system-prompt",
-        f"EGM artifact directory: {artifact_dir.rstrip('/')}",
+        f"EGM artifact directory: {artifact_dir.rstrip('/')}\n{_CRG_PROMPT}",
         "--add-dir",
         artifact_dir.rstrip("/"),
         "--add-dir",
@@ -326,6 +383,28 @@ def egm_review_args(session_id: str, artifact_dir: str) -> list[str]:
         "120",
         "--plugin-dir",
         get_settings().egm_plugin_dir,
+        "--session-id",
+        session_id,
+    ]
+
+
+def light_review_args(session_id: str, artifact_dir: str) -> list[str]:
+    """轻量方案评审：单评委一轮直评，不加载 EGM 插件。
+
+    对「加个参数」这类小改动，5 阶段多评委要跑近两小时，得不偿失；
+    这里只读、只写产物目录，30 轮足够读完设计文档和相关实现。
+    """
+    art = _rule_path(artifact_dir)
+    return [
+        "--allowedTools",
+        f"Read,Grep,Glob,LS,LSP,{_CRG_READ_TOOLS},Write({art}/**)",
+        *_SETTING_SOURCES,
+        "--append-system-prompt",
+        f"EGM artifact directory: {artifact_dir.rstrip('/')}\n{_CRG_PROMPT}",
+        "--add-dir",
+        artifact_dir.rstrip("/"),
+        "--max-turns",
+        "30",
         "--session-id",
         session_id,
     ]
@@ -345,6 +424,7 @@ def egm_job_args(session_id: str, artifact_dir: str, work_dir: str | None = None
     return [
         "--allowedTools",
         ",".join(tools),
+        *_SETTING_SOURCES,
         "--append-system-prompt",
         f"EGM artifact directory: {artifact_dir.rstrip('/')}",
         "--add-dir",
@@ -370,4 +450,4 @@ def review_args(session_id: str) -> list[str]:
     显式给 session id：否则 CLI 新建会话时会额外请求一次「生成会话标题」，
     该后台请求用的模型名可能被代理拒绝，导致整轮 claude -p 直接退出。
     """
-    return ["--tools", "", "--max-turns", "6", "--session-id", session_id]
+    return ["--tools", "", *_SETTING_SOURCES, "--max-turns", "6", "--session-id", session_id]

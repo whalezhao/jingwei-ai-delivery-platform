@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { Loader } from "./motion/loader";
 import { api } from "../api";
 import i18n from "../i18n";
@@ -65,7 +66,7 @@ export default function DocPreview({ reqId, doc }: { reqId: number; doc: DocMeta
     );
   if (md !== null) return (
     <div className="md-body">
-      <Markdown>{md}</Markdown>
+      <Markdown remarkPlugins={[remarkGfm]}>{md}</Markdown>
     </div>
   );
   if (html !== null) return <div className="md-body docx-body" dangerouslySetInnerHTML={{ __html: html }} />;

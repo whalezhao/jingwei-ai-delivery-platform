@@ -16,6 +16,8 @@ from .jobs import (
     daily_commit_stats,
     deploy_poll,
     merge_poll,
+    mr_review_backfill,
+    review_watchdog,
     scan_projects,
     sync_members_and_match,
 )
@@ -104,6 +106,22 @@ async def _job_requeue_dead() -> None:
         log.exception("requeue_dead_nodes failed")
 
 
+async def _job_mr_review_backfill() -> None:
+    async with sessionmaker()() as s:
+        try:
+            log.info("mr_review_backfill %s", await mr_review_backfill(s))
+        except Exception:  # noqa: BLE001
+            log.exception("mr_review_backfill failed")
+
+
+async def _job_review_watchdog() -> None:
+    async with sessionmaker()() as s:
+        try:
+            log.info("review_watchdog %s", await review_watchdog(s))
+        except Exception:  # noqa: BLE001
+            log.exception("review_watchdog failed")
+
+
 async def _job_mr_autoflow() -> None:
     for group in await _groups():
         async with sessionmaker()() as s:
@@ -152,6 +170,8 @@ def start_scheduler() -> None:
     scheduler.add_job(_job_blocked_mrs, "cron", hour=9, minute=0, id="blocked_mrs_9", max_instances=1)
     scheduler.add_job(_job_blocked_mrs, "interval", hours=1, id="blocked_mrs_hourly", max_instances=1)
     scheduler.add_job(_job_merge_poll, "interval", minutes=10, id="merge_poll", max_instances=1)
+    scheduler.add_job(_job_review_watchdog, "interval", minutes=5, id="review_watchdog", max_instances=1)
+    scheduler.add_job(_job_mr_review_backfill, "interval", minutes=10, id="mr_review_backfill", max_instances=1)
     scheduler.add_job(_job_deploy_poll, "interval", minutes=10, id="deploy_poll", max_instances=1)
     scheduler.add_job(_job_mr_autoflow, "interval", minutes=5, id="mr_autoflow", max_instances=1)
     scheduler.add_job(_job_requeue_dead, "interval", minutes=1, id="requeue_dead", max_instances=1)

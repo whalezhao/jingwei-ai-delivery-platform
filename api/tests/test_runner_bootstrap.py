@@ -51,6 +51,33 @@ def test_bootstrap_all_present_zero_installs(monkeypatch, tmp_path):
     assert not any(c[:2] == ["crg-daemon", "start"] for c in calls)
 
 
+def test_bootstrap_skips_github_marketplace_when_image_plugins_present(monkeypatch, tmp_path):
+    """镜像已从本地 vega-plugins 装好插件时，不再拉 GitHub 市场（否则同插件两份）。"""
+    monkeypatch.setenv("VEGA_CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(runner_mod.shutil, "which", lambda name, path=None: f"/fake/bin/{name}")
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        joined = " ".join(cmd)
+        if joined == "crg-daemon status":
+            return _R(out="Daemon: running (PID 1)")
+        if joined == "claude plugin marketplace list":
+            return _R(out="vega-plugins")
+        if joined == "claude plugin list":
+            return _R(
+                out="typescript-lsp@vega-plugins\n"
+                "pyright-lsp@vega-plugins\njdtls-lsp@vega-plugins"
+            )
+        return _R()
+
+    monkeypatch.setattr(runner_mod.subprocess, "run", fake_run)
+    report = bootstrap()
+
+    assert not any("marketplace add" in " ".join(c) for c in calls)
+    assert {"plugin-marketplace", "typescript-lsp", "pyright-lsp", "jdtls-lsp"} <= set(report["skipped"])
+
+
 def test_bootstrap_fresh_machine_install_sequence(monkeypatch, tmp_path):
     monkeypatch.setenv("VEGA_CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
     monkeypatch.setattr(runner_mod.shutil, "which", lambda name, path=None: f"/fake/bin/{name}" if name == "brew" else None)

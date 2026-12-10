@@ -92,3 +92,29 @@ async def test_mr_review_runs_in_own_worktree(tmp_path, monkeypatch):
         ["git", "--git-dir", str(repo / ".git"), "worktree", "list"], capture_output=True, text=True
     ).stdout.strip()
     assert len(listing.splitlines()) == 1
+
+
+def test_crg_report_includes_review_context(tmp_path, monkeypatch):
+    """评审事实要带变更区域源码：只有 detect-changes 摘要会退化成按文件名猜。"""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(runner_mod.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(
+        Runner, "_crg_review_context", staticmethod(lambda repo, base, files: ("CRG review-context", "CHANGED-REGION"))
+    )
+    out = Runner._crg_report(tmp_path, "master", ["a.py"])
+    assert "## CRG review-context" in out
+    assert "CHANGED-REGION" in out
+
+
+def test_crg_report_marks_truncated_context(tmp_path, monkeypatch):
+    """大 MR 的 diff 必须带截断标记，否则评审会把「只看到前 120KB」当成全部。"""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(runner_mod.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(
+        Runner, "_crg_review_context", staticmethod(lambda repo, base, files: ("git diff", "x" * 200_000))
+    )
+    out = Runner._crg_report(tmp_path, "master", ["a.py"])
+    assert "已截断" in out
+    assert len(out) < 150_000

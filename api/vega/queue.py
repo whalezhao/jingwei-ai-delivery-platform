@@ -26,6 +26,9 @@ WHERE id = (
   WHERE status='queued'
     AND (payload->>'sticky_runner_id' IS NULL
          OR payload->>'sticky_runner_id' = :rid_txt)
+    -- 评审是长任务（几十分钟到一小时）：同时只跑一个，别把开发任务的槽位也占了
+    AND NOT (type = 'egm_review' AND EXISTS (
+          SELECT 1 FROM runner_task r2 WHERE r2.status='claimed' AND r2.type='egm_review'))
   ORDER BY CASE type WHEN 'mr_review' THEN 0 WHEN 'plan_turn' THEN 1 WHEN 'egm_review' THEN 2 ELSE 3 END, id LIMIT 1
   FOR UPDATE SKIP LOCKED
 ) RETURNING id, type, payload, secrets
@@ -38,6 +41,8 @@ WHERE id = (
   WHERE status='queued'
     AND (json_extract(payload,'$.sticky_runner_id') IS NULL
          OR json_extract(payload,'$.sticky_runner_id') = :rid)
+    AND NOT (type = 'egm_review' AND EXISTS (
+          SELECT 1 FROM runner_task r2 WHERE r2.status='claimed' AND r2.type='egm_review'))
   ORDER BY CASE type WHEN 'mr_review' THEN 0 WHEN 'plan_turn' THEN 1 WHEN 'egm_review' THEN 2 ELSE 3 END, id LIMIT 1
 ) RETURNING id, type, payload, secrets
 """

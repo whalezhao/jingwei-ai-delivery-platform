@@ -353,7 +353,9 @@ async def _finish_plan_turn(db: AsyncSession, task: RunnerTask, body: TaskResult
     egm_used = bool((body.data or {}).get("egm"))
     if body.status == "done":
         text = body.data.get("text", "")
-        draft = (body.data.get("design_draft") or "").strip()
+        draft = (
+            body.data.get("design_draft") or body.data.get("plan_file_text") or ""
+        ).strip()
         if draft and "<!-- vega:plan:begin -->" not in text:
             # EGM 把方案写在 design_draft.md 里；平台包成方案块，「采用此方案」流程不变
             block = f"<!-- vega:plan:begin -->\n{draft}\n<!-- vega:plan:end -->"

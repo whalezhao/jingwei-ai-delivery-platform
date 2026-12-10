@@ -246,7 +246,7 @@ async def test_plan_events_persist_for_replay(admin_client, client, db, seeded):
         {
             "kind": "usage",
             "usage": {"input": 100, "cache_read": 2000, "cache_create": 30, "output": 456},
-            "window": 128144,
+            "window": 1048576,
             "parent": "",
         },
         {"kind": "result", "text": "最终执行计划全文", "is_error": False},
@@ -275,7 +275,7 @@ async def test_plan_events_persist_for_replay(admin_client, client, db, seeded):
     bus.unsubscribe(req_id, q)
     usage_pub = [e for e in live if e.get("type") == "plan_usage"]
     assert usage_pub and usage_pub[0]["usage"]["cache_read"] == 2000
-    assert usage_pub[0]["window"] == 128144 and usage_pub[0]["mode"] == "plan"
+    assert usage_pub[0]["window"] == 1048576 and usage_pub[0]["mode"] == "plan"
     assert rows[3].payload["subtype"] == "task_progress"  # raw 存内层事件，回放形状与直播一致
     assert all(e.message_id is not None for e in rows)
     msg = await db.get(PlanMessage, rows[0].message_id)

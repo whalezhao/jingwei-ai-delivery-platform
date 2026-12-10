@@ -209,19 +209,21 @@ def test_repo_dir_and_crg_sync(tmp_path, monkeypatch):
 
     monkeypatch.setattr(runner_mod.shutil, "which", lambda _: "/usr/bin/code-review-graph")
     monkeypatch.setattr(runner_mod.subprocess, "run", fake_run)
-    r._crg_sync(repo)  # 无 graph.db → build + embed
+    r._crg_sync(repo)  # 无 graph.db → build（向量单独走 _crg_embed）
+    assert calls == ["build"]
+    r._crg_embed(repo)
     assert calls == ["build", "embed"]
 
     calls.clear()
     (repo / ".code-review-graph").mkdir()
     (repo / ".code-review-graph" / "graph.db").touch()
-    r._crg_sync(repo)  # commit 一致 → 只补向量
-    assert calls == ["status", "embed"]
+    r._crg_sync(repo)  # commit 一致 → 不动图
+    assert calls == ["status"]
 
     calls.clear()
     status["current_sha"] = "b"
-    r._crg_sync(repo)  # commit 漂移 → update + embed
-    assert calls == ["status", "update", "embed"]
+    r._crg_sync(repo)  # commit 漂移 → update
+    assert calls == ["status", "update"]
 
 
 async def test_ensure_project_repo_resets_dirty_baseline(tmp_path, monkeypatch):
@@ -492,3 +494,36 @@ async def test_run_claude_emits_usage_before_result(tmp_path, monkeypatch):
     assert evts[0]["usage"] == {"input": 100, "cache_read": 2000, "cache_create": 30, "output": 456}
     assert evts[0]["window"] == get_settings().claude_max_context_tokens
     assert evts[0]["parent"] == ""
+
+
+async def test_run_claude_sets_autocompact_400k(monkeypatch):
+    """平台统一自动压缩阈值，避免各任务按默认窗口漂移。"""
+    from vega import claude as claude_mod
+    from vega.config import get_settings
+
+    class _Lines:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+    class _Proc:
+        stdout = _Lines()
+        stderr = None
+        returncode = 0
+
+        async def wait(self):
+            return 0
+
+    seen: dict = {}
+
+    async def fake_exec(*argv, **kw):
+        seen["argv"] = list(argv)
+        return _Proc()
+
+    monkeypatch.setattr(claude_mod.asyncio, "create_subprocess_exec", fake_exec)
+    [e async for e in claude_mod.run_claude(["--x"], {"VEGA_CLAUDE_EFFORT": "high"}, prompt="p")]
+
+    argv = seen["argv"]
+    assert argv[argv.index("--autocompact") + 1] == str(get_settings().claude_auto_compact_tokens)

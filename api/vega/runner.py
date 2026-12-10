@@ -16,10 +16,12 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import socket
 import subprocess
 from datetime import date
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 
@@ -29,6 +31,7 @@ from .claude import (
     egm_job_args,
     egm_plan_args,
     egm_review_args,
+    light_review_args,
     plan_args,
     review_args,
     run_claude,
@@ -55,12 +58,19 @@ MR_REVIEW_RULES = (
     '最终只输出一个 JSON 对象（可带 ```json 围栏），格式：'
     '{"verdict": "approve"|"modify", "summary": "一句话结论", '
     '"issues": [{"file": "路径", "line": 0, "severity": "high|mid|low", "note": "问题说明"}]}（approve 时 issues 为空数组）'
+    '环境里没有任何可调用工具：不要尝试执行命令或读文件，读完下面的事实直接给 JSON。'
 )
 
 
 def _parse_verdict(text: str) -> dict:
-    """从 claude 输出提取判定 JSON（裸 JSON / 围栏 / 带解释文字都兼容）。不合法抛 ValueError。"""
-    m = re.search(r"\{.*\}", text, re.DOTALL)
+    """从 claude 输出提取判定 JSON（裸 JSON / 围栏 / 带解释文字都兼容）。不合法抛 ValueError。
+
+    有些上游模型会把自己的工具调用格式（<tool_calls><invoke …>）原样吐成文本 ——
+    CLI 不认这段，只能当正文。先把这类 XML 片段剥掉，免得里面的花括号干扰提取。
+    """
+    cleaned = re.sub(r"<tool_calls>.*?</tool_calls>", "", text or "", flags=re.DOTALL)
+    cleaned = re.sub(r"</?(?:tool_calls|invoke|parameter|antml:[a-z_]+)\b[^>]*>", "", cleaned)
+    m = re.search(r"\{.*\}", cleaned, re.DOTALL)
     if not m:
         raise ValueError("输出中没有 JSON 对象")
     d = json.loads(m.group(0))
@@ -76,6 +86,26 @@ def _parse_verdict(text: str) -> dict:
 # EGM 适配段。插件已用 --plugin-dir 挂上，但无头运行还有三件事调用方必须说清：
 # 跑哪套预设（不指定 Step 时技能会停下来问用户）、产物写哪（Artifact-First 要求落文件）、
 # 代码库能不能写（评委与漂移一律只读）。
+LIGHT_REVIEW_PROMPT = """你是资深架构评审，只做一轮设计评审（不需要多评委流程）。
+
+设计文档：{design}
+
+要求：
+1. 先用 Read 读设计文档；需要核对实现时，用 Read/Grep 看当前工作目录里的相关代码。
+   代码库只读：不要修改、不要 commit、不要 push。
+2. 找出两类问题：
+   - 阻塞项：不改就不能开工（遗漏的兼容性、错误的接口契约、会出错的数据/状态迁移）
+   - 建议：可以后补（命名、结构、补充测试）
+3. 每条写清楚：位置（章节/文件）、问题、为什么、怎么改，尽量一句话说清。
+4. 把结论写到 {art}/consolidated_review_report.md，格式：
+
+## 阻塞项
+- （没有就写「无」）
+
+## 建议
+- …
+"""
+
 EGM_REVIEW_RULES = """[Vega 无头运行适配]
 1) 执行 preset 1（uninterrupted）：五个阶段一次跑完，全程不要向用户提问——这是无头运行，没有人能回答。
 2) 设计文档：{target}。代码库当前检出在 {repo}，需要核对实现时读它。
@@ -146,11 +176,23 @@ def _scrub(value: str) -> str:
     return _TOKEN_IN_URL.sub(r"\1***@", value)
 
 
-def _git(*args: str, cwd: str | Path | None = None, check: bool = True) -> str:
-    r = subprocess.run(["git", *args], cwd=str(cwd) if cwd else None, capture_output=True, text=True)
+def _git(
+    *args: str,
+    cwd: str | Path | None = None,
+    check: bool = True,
+    stderr_tail: int = 300,
+    env: dict[str, str] | None = None,
+) -> str:
+    r = subprocess.run(
+        ["git", *args],
+        cwd=str(cwd) if cwd else None,
+        capture_output=True,
+        text=True,
+        env={**os.environ, **env} if env else None,
+    )
     if check and r.returncode != 0:
         raise RuntimeError(
-            f"git {_scrub(' '.join(args[:3]))} 失败: {_scrub(r.stderr[-300:])}"
+            f"git {_scrub(' '.join(args[:3]))} 失败: {_scrub(r.stderr[-stderr_tail:])}"
         )
     return r.stdout
 
@@ -168,7 +210,7 @@ class Runner:
         self.workdir = workdir  # None → 默认 ~/vega-runner；测试注入临时目录
         # 项目常驻仓库根目录：生产 ~/vega-workspace；测试随 workdir 隔离
         self.workspace = workspace or (workdir / "vega-workspace" if workdir else None)
-        self._crg_syncing: set[str] = set()
+        self._crg_graph_tasks: dict[str, asyncio.Task] = {}
         # 在跑的任务协程：不设并发上限，但要持引用防止被 GC 掉
         self._running: set[asyncio.Task] = set()
         # 共享资源的互斥：同一仓库共用 clone/fetch/worktree，同一需求共用 claude session
@@ -463,6 +505,8 @@ class Runner:
         payload["prompt"] = self._with_attachments(payload["prompt"], await self._attachment_paths(payload))
         payload["prompt"] = self._with_docs(payload["prompt"], await self._docs_paths(payload))
         payload["cwd"] = await self._query_dir(payload)
+        # 全局提示词让方案讨论先用 CRG 查现有实现：图没追上 HEAD 的话工具会报 not_ready
+        await self._crg_ready(Path(payload["cwd"]))
         resume = payload.get("resume", False)
         egm = payload.get("egm") or ""
         art = self._egm_dir(payload) if egm else None
@@ -475,6 +519,7 @@ class Runner:
                 return egm_plan_args(payload["session_id"], replay, str(art), am_url)
             return plan_args(payload["session_id"], replay, am_url, payload.get("permission_mode"))
 
+        started = time.time()
         try:
             text = await self._run_plan_claude(task_id, args(resume), payload)
         except ClaudeError as e:
@@ -486,6 +531,12 @@ class Runner:
             text = await self._run_plan_claude(task_id, args(False), payload)
 
         data: dict = {"text": text}
+        if "<!-- vega:plan:begin" not in text:
+            # 模型常把方案写进 CLAUDE_CONFIG_DIR/plans/*.md 而不输出块：把最新那份带上，
+            # 平台侧用它兜底成版，免得用户只能追问「新方案呢」
+            fallback = self._newest_plan_file(started)
+            if fallback:
+                data["plan_file_text"] = fallback
         if art:
             data.update(self._egm_artifacts(art))
             # 本轮确实用了 EGM（brainstorm 只出 concepts_brief，也要算「参与过」）
@@ -507,6 +558,63 @@ class Runner:
                 final_text = evt["text"] or final_text
             await self._emit(task_id, evt)
         return final_text or "".join(chunks)
+
+    @staticmethod
+    def _install_precommit_hooks(wt: Path) -> None:
+        """把仓库的 pre-commit 钩子装进 worktree（钩子目录是仓库共享的）。"""
+        if not (wt / ".pre-commit-config.yaml").exists():
+            return
+        if not shutil.which("pre-commit"):
+            log.warning("worktree 有 .pre-commit-config.yaml，但节点没装 pre-commit，跳过 hooks 安装")
+            return
+        try:
+            # 只装提交阶段的钩子：pre-push 里有「分支必须已合入 nightly」这类人工协作规则，
+            # 和平台「master 拉分支 → MR」的流程冲突；提交时的 commit-msg / lint 已经拦过一轮
+            r = subprocess.run(
+                [
+                    "pre-commit", "install", "--install-hooks",
+                    "--hook-type", "commit-msg", "--hook-type", "pre-commit",
+                ],
+                cwd=str(wt),
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+            if r.returncode != 0:
+                log.warning("pre-commit install 失败: %s", (r.stderr or r.stdout)[-300:])
+            # 之前装过全量钩子的仓库可能留着 pre-push：删掉，免得 nightly 规则再次拦推送
+            try:
+                out = subprocess.run(
+                    ["git", "rev-parse", "--git-path", "hooks"],
+                    cwd=str(wt), capture_output=True, text=True, timeout=30,
+                ).stdout.strip()
+                if out:
+                    hp = Path(out) if Path(out).is_absolute() else wt / out
+                    (hp / "pre-push").unlink(missing_ok=True)
+            except (OSError, subprocess.TimeoutExpired):
+                log.warning("清理 pre-push 钩子失败", exc_info=True)
+        except (OSError, subprocess.TimeoutExpired):
+            log.warning("pre-commit install 无法完成", exc_info=True)
+
+    @staticmethod
+    def _newest_plan_file(since: float) -> str | None:
+        """本轮运行期间新写/改写的 plan 文件（claude plan 模式的产物）。"""
+        plans = Path(_claude_config_dir()) / "plans"
+        try:
+            files = [
+                p
+                for p in plans.glob("*.md")
+                if p.stat().st_mtime >= since - 5 and 0 < p.stat().st_size < 200_000
+            ]
+        except OSError:
+            return None
+        if not files:
+            return None
+        newest = max(files, key=lambda p: p.stat().st_mtime)
+        try:
+            return newest.read_text(encoding="utf-8")
+        except OSError:
+            return None
 
     @staticmethod
     def _repo_slug(url: str) -> str:
@@ -535,11 +643,10 @@ class Runner:
         return dest
 
     def _crg_sync(self, repo: Path) -> None:
-        """补齐/更新 CRG 图与向量：无图 build；有图按 commit 漂移 update；向量按节点增量补。"""
+        """补齐/更新 CRG 图（不含向量）：无图 build；有图按 commit 漂移 update。"""
         if not shutil.which("code-review-graph"):
             return
         env = _crg_env()
-        model = get_settings().crg_embedding_model
         steps: list[list[str]] = []
         if not (repo / ".code-review-graph" / "graph.db").exists():
             steps.append(["build", "--repo", str(repo), "-q"])
@@ -554,8 +661,6 @@ class Runner:
                 st = {}
             if st.get("built_at_commit") != st.get("current_sha") or st.get("build_incomplete"):
                 steps.append(["update", "--repo", str(repo), "-q"])
-        # embed 按 text_hash+provider 跳过未变节点，重复调用不会重复请求嵌入服务
-        steps.append(["embed", "--repo", str(repo), "--provider", "openai", "--model", model])
         for cmd in steps:
             try:
                 r = subprocess.run(["code-review-graph", *cmd], capture_output=True, text=True, env=env, timeout=3600)
@@ -564,20 +669,59 @@ class Runner:
             except (OSError, subprocess.TimeoutExpired):
                 log.warning("crg %s %s 失败", cmd[0], repo, exc_info=True)
 
-    def _crg_sync_bg(self, repo: Path) -> None:
-        """后台补齐图与向量（大仓 build 可能几分钟），同一仓库不重复启动。"""
-        key = str(repo)
-        if key in self._crg_syncing:
+    def _crg_embed(self, repo: Path) -> None:
+        """向量按 text_hash+provider 增量补，重复调用不会重复请求嵌入服务。"""
+        if not shutil.which("code-review-graph"):
             return
-        self._crg_syncing.add(key)
+        try:
+            r = subprocess.run(
+                [
+                    "code-review-graph", "embed", "--repo", str(repo),
+                    "--provider", "openai", "--model", get_settings().crg_embedding_model,
+                ],
+                capture_output=True, text=True, env=_crg_env(), timeout=3600,
+            )
+            if r.returncode != 0:
+                log.warning("crg embed %s 失败: %s", repo, r.stderr[-300:])
+        except (OSError, subprocess.TimeoutExpired):
+            log.warning("crg embed %s 失败", repo, exc_info=True)
+
+    def _crg_sync_bg(self, repo: Path) -> asyncio.Task | None:
+        """后台补齐图与向量，同一仓库不重复启动；返回图任务的引用（调用方可 await）。"""
+        key = str(repo)
+        t = self._crg_graph_tasks.get(key)
+        if t and not t.done():
+            return t
 
         async def run() -> None:
             try:
                 await asyncio.to_thread(self._crg_sync, repo)
             finally:
-                self._crg_syncing.discard(key)
+                self._crg_graph_tasks.pop(key, None)
+            # 向量慢且不影响工具可用性：图建完再补，别拖住等图的调用方
+            asyncio.create_task(asyncio.to_thread(self._crg_embed, repo))
 
-        asyncio.create_task(run())
+        t = asyncio.create_task(run())
+        self._crg_graph_tasks[key] = t
+        return t
+
+    async def _crg_ready(self, repo: Path, timeout: float = 120) -> None:
+        """开跑前等图追上 HEAD。没有图时不阻塞：冷建可能几分钟，本轮先降级。
+
+        图落后 HEAD 时 CRG 会拒绝回答（stale_graph），所以有图就必须等更新。
+        """
+        if not (repo / ".git").exists() or not (repo / ".code-review-graph" / "graph.db").exists():
+            return
+        t = self._crg_graph_tasks.get(str(repo))
+        try:
+            if t and not t.done():
+                await asyncio.wait_for(t, timeout=timeout)
+            else:
+                await asyncio.wait_for(asyncio.to_thread(self._crg_sync, repo), timeout=timeout)
+        except (TimeoutError, asyncio.TimeoutError):
+            log.warning("crg 就绪等待超时 %s", repo)
+        except Exception:  # noqa: BLE001 — 建图失败只降级，不拖垮方案讨论
+            log.warning("crg 就绪同步失败 %s", repo, exc_info=True)
 
     def _daemon_register(self, repo: Path) -> None:
         """把常驻仓库挂进 crg-daemon（watcher 盯文件变化做增量索引），已挂/无 daemon 则跳过。"""
@@ -655,17 +799,30 @@ class Runner:
             # ② 常驻仓库 clone/fetch + detach 默认分支
             await self._ensure_project_repo(payload)
 
-            # ③ worktree（分支从默认分支切出；-B：重跑时分支已存在则重置到基线）
-            _git("--git-dir", git_dir, "worktree", "add", "-B", branch, str(wt), f"refs/heads/{base}")
+            # ③ worktree 用 detached HEAD：并发任务的 worktree 各自锁着分支的话，
+            #    常驻仓库 fetch --prune 全部 heads 会被 git 以「branch checked out」拒绝
+            _git("--git-dir", git_dir, "worktree", "add", "--detach", str(wt), f"refs/heads/{base}")
 
         _git("config", "user.name", "Vega Agent", cwd=str(wt))
         _git("config", "user.email", "vega@runner.local", cwd=str(wt))
+        # 仓库自带 .pre-commit-config.yaml 时先装 hooks：commit-msg / pre-commit 这些规则
+        # 在 AI 提交那一刻就生效，不用等流水线跑完才发现（也省一次白跑的 CI）
+        self._install_precommit_hooks(wt)
 
         # ④ claude 在 worktree 里干活（只见自己的目录，碰不到别的分支）。
         # 每任务独立 HOME：缓存、历史、工具配置都落在任务自己的目录，任务之间互不可见；
         # CLAUDE_CONFIG_DIR 仍指向共享配置目录（会话续跑与 MCP 条目在那里）。
         home = Path(tempfile.mkdtemp(prefix=f"vega-home-{task_id}-"))
-        env = {**payload["claude_env"], "HOME": str(home), "TMPDIR": str(home)}
+        # 开发任务的 cwd 是 worktree，CRG 按 cwd 找图会落空；显式指向常驻仓的基线图。
+        # 图里是基线路径：用法约定仍以工作区源码为准（见 runner-claude.md）。
+        env = {
+            **payload["claude_env"],
+            "HOME": str(home),
+            "TMPDIR": str(home),
+            "CRG_REPO_ROOT": str(repo_dir),
+        }
+        # 图落后 HEAD 时 CRG 拒绝回答；增量更新通常几秒，最多等 30 秒，等不到就先降级
+        await self._crg_ready(repo_dir, timeout=30)
         try:
             async for evt in run_claude(
                 dev_args(payload["session_id"]), env, cwd=str(wt), prompt=payload["prompt"]
@@ -674,12 +831,37 @@ class Runner:
         finally:
             shutil.rmtree(home, ignore_errors=True)
 
-        # ⑤ 校验产出 + push（确定性动作，AI 只负责 commit）
+        # ⑤ 校验产出 + rebase 到基线最新 + push（确定性动作，AI 只负责 commit）
         commits = _git("log", "--oneline", f"refs/heads/{base}..HEAD", cwd=str(wt)).strip()
         if not commits:
             raise RuntimeError("claude 执行完但分支上没有新提交")
-        # 分支为任务独占，重跑时 -B 已重置历史，须强推才是确定性的
-        _git("push", self._with_token(payload["git_http_url"], payload["git_token"]), f"HEAD:refs/heads/{branch}", "--force", cwd=str(wt))
+        # 任务跑几十份，基线可能在期间前进；仓库的 Git-Lint 要求 feature/* 与基线同步，
+        # 这里先 rebase 再推，冲突就带着明确原因失败，而不是等 CI 报「落后 N 个提交」
+        authed = self._with_token(payload["git_http_url"], payload["git_token"])
+        _git("fetch", authed, base, cwd=str(wt))
+        try:
+            _git("rebase", "FETCH_HEAD", cwd=str(wt))
+        except RuntimeError as exc:
+            _git("rebase", "--abort", cwd=str(wt), check=False)
+            raise RuntimeError(
+                f"基线 {base} 已前进，自动 rebase 出现冲突，本次改动未推送；需要人工或重跑任务处理"
+            ) from exc
+        # 推送时把凭据放进临时 credential store：仓库装了 pre-commit 的 pre-push 钩子，
+        # 钩子内部会自己 fetch origin/master，没有凭据就会以「比 master 新/旧」为由拒推
+        cred_dir = Path(tempfile.mkdtemp(prefix=f"vega-cred-{task_id}-"))
+        cred = cred_dir / ".git-credentials"
+        host = urlparse(payload["git_http_url"]).netloc
+        cred.write_text(f"https://oauth2:{payload['git_token']}@{host}\n", encoding="utf-8")
+        cred.chmod(0o600)
+        try:
+            # 分支为任务独占，重跑时 -B 已重置历史，须强推才是确定性的
+            _git(
+                "-c", f"credential.helper=store --file={cred}",
+                "push", authed, f"HEAD:refs/heads/{branch}", "--force",
+                cwd=str(wt), stderr_tail=2000,
+            )
+        finally:
+            shutil.rmtree(cred_dir, ignore_errors=True)
 
         async with self._repo_lock(payload["git_http_url"]):
             _git("--git-dir", git_dir, "worktree", "remove", "--force", str(wt))
@@ -694,8 +876,57 @@ class Runner:
         return f"{scheme}://oauth2:{token}@{rest}"
 
     @staticmethod
+    def _ensure_crg_graph(repo: Path) -> bool:
+        """评审 worktree 里没有 CRG 图就现场构建一份（约 1 分钟）。"""
+        if (repo / ".code-review-graph" / "graph.db").exists():
+            return True
+        if not shutil.which("code-review-graph"):
+            return False
+        try:
+            r = subprocess.run(
+                ["code-review-graph", "build", "--repo", str(repo), "-q"],
+                capture_output=True,
+                text=True,
+                timeout=600,
+            )
+            if r.returncode != 0:
+                log.warning("crg build (review) %s 失败: %s", repo, (r.stderr or "")[-300:])
+            return r.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            log.warning("crg build (review) %s 异常", repo, exc_info=True)
+            return False
+
+    @staticmethod
+    def _crg_review_context(repo: Path, base: str, files: list[str]) -> tuple[str, str]:
+        """变更区域的源码，返回（标题, 正文）。
+
+        评审需要看到「改了什么」，只有 detect-changes 的摘要会退化成按文件名猜。
+        CRG 是 uv tool 独立安装的，app 的 venv 里通常 import 不到，退回 git diff。
+        """
+        try:
+            from code_review_graph.tools.review import get_review_context
+
+            ctx = get_review_context(
+                changed_files=files,
+                base=base,
+                repo_root=str(repo),
+                max_files=8,
+                max_lines_per_file=80,
+                max_results=20,
+            )
+            return "CRG review-context", json.dumps(ctx, ensure_ascii=False)
+        except Exception:  # noqa: BLE001 — 内部 API/安装隔离都不应拖垮评审
+            log.debug("crg review-context 不可用，退回 git diff", exc_info=True)
+        try:
+            return "git diff", _git(
+                "diff", "--unified=3", f"{base}...HEAD", "--", *files[:50], cwd=str(repo)
+            )
+        except RuntimeError:
+            return "", ""
+
+    @staticmethod
     def _crg_report(repo: Path, base: str, files: list[str], graph_repo: Path | None = None) -> str:
-        """CRG 两条 CLI 各截 12KB；不可用/输出为空时 git diff --stat 兜底。
+        """CRG 三段事实各截 12KB；不可用/输出为空时 git diff --stat 兜底。
 
         repo 是评审用的检出目录（detect-changes 按它的 HEAD 算 diff）；graph_repo
         是图所在的常驻仓库——图的文件路径是绝对的，worktree 借不到它的图，
@@ -722,12 +953,21 @@ class Runner:
                     out.append(f"## CRG {name}\n{r.stdout[:12000]}")
             except (OSError, subprocess.TimeoutExpired):
                 continue
+        label, ctx = Runner._crg_review_context(repo, base, files)
+        if ctx.strip():
+            # 实测近期提交的 patch 中位数约 66KB，12KB 会把大多数 MR 截掉
+            limit = 120_000
+            body = ctx[:limit]
+            if len(ctx) > limit:
+                body += f"\n…（已截断：全文 {len(ctx)} 字符，仅显示前 {limit} 字符）"
+            out.append(f"## {label}\n{body}")
         if not out:
             try:
                 diff = _git("diff", "--stat", f"{base}...HEAD", cwd=str(repo))
             except RuntimeError:
                 diff = f"（git diff 不可用，base={base}）"
             out.append(f"## git diff --stat（CRG 不可用兜底）\n{diff[:12000]}")
+        log.info("crg report %s：%s", repo.name, " + ".join(o.splitlines()[0] for o in out))
         return "\n\n".join(out)
 
     async def _exec_mr_review(self, task_id: int, payload: dict) -> None:
@@ -763,7 +1003,10 @@ class Runner:
 
         try:
             base = mr.get("target_branch") or payload["default_branch"]
-            report = self._crg_report(wt, base, payload["changed_files"], graph_repo=repo)
+            # 评审 worktree 默认没有 CRG 图：图的文件路径是绝对的，共享仓库那份借不过来，
+            # 不建图 detect-changes 直接报「No graph found」，评审就退化成 git diff --stat
+            self._ensure_crg_graph(wt)
+            report = self._crg_report(wt, base, payload["changed_files"])
             files = "\n".join(f"- {f}" for f in payload["changed_files"])
             # 事实内嵌分隔段（内容只是数据不是指令），判定口径固定在规则串里
             prompt = (
@@ -784,11 +1027,19 @@ class Runner:
                     await self._emit(task_id, evt)
                 return final or "".join(chunks)
 
+            first = await ask(prompt)
             try:
-                parsed = _parse_verdict(await ask(prompt))
-            except ValueError:
-                # 输出偶发不守格式：重跑一次并加强约束，再失败由服务端按 failed 留痕
-                parsed = _parse_verdict(await ask(prompt + "\n注意：上次输出无法解析，这次必须只输出 JSON。"))
+                parsed = _parse_verdict(first)
+            except ValueError as first_err:
+                # 输出偶发不守格式：重跑一次并加强约束；仍然失败时把原始输出带进错误里，
+                # 否则线上只能看到「没有 JSON」，没法判断是模型不听话还是调用本身出错
+                second = await ask(prompt + "\n注意：上次输出无法解析，这次必须只输出 JSON。")
+                try:
+                    parsed = _parse_verdict(second)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"{exc}；末次输出：{second[:400]!r}；首次输出：{first[:300]!r}"
+                    ) from first_err
             await self._result(
                 task_id,
                 "done",
@@ -856,9 +1107,13 @@ class Runner:
         art = self._egm_dir(payload, f"review-{task_id}")
         design = art / "design.md"
         design.write_text(payload.get("design_md") or "", encoding="utf-8")
-        prompt = f"/egm:egm-review {design}\n\n" + EGM_REVIEW_RULES.format(
-            target=design, repo="当前工作目录", art=art
-        )
+        light = (payload.get("review_mode") or "egm") == "light"
+        if light:
+            prompt = LIGHT_REVIEW_PROMPT.format(design=design, art=art)
+        else:
+            prompt = f"/egm:egm-review {design}\n\n" + EGM_REVIEW_RULES.format(
+                target=design, repo="当前工作目录", art=art
+            )
 
         chunks: list[str] = []
         final = ""
@@ -867,9 +1122,18 @@ class Runner:
             ctx = self._worktree_at(task_id, payload, payload["default_branch"], tag="egm-review")
         else:
             ctx = contextlib.nullcontext((art, None))
-        async with ctx as (cwd, _repo):
-            args = egm_review_args(gen_session_id(), str(art))
-            async for evt in run_claude(args, payload["claude_env"], cwd=str(cwd), prompt=prompt):
+        async with ctx as (cwd, repo):
+            env = payload["claude_env"]
+            if repo is not None:
+                # 评审跑在 worktree 里，CRG 按 cwd 找不到图；指向常驻仓的基线图
+                await self._crg_ready(repo)
+                env = {**env, "CRG_REPO_ROOT": str(repo)}
+            args = (
+                light_review_args(gen_session_id(), str(art))
+                if light
+                else egm_review_args(gen_session_id(), str(art))
+            )
+            async for evt in run_claude(args, env, cwd=str(cwd), prompt=prompt):
                 if evt["kind"] == "text" and not evt.get("parent"):
                     chunks.append(evt["text"])
                 elif evt["kind"] == "result" and evt.get("text"):
@@ -1002,6 +1266,12 @@ def _bootstrap_plugins(report: dict[str, list[str]]) -> None:
         return subprocess.run(cmd, capture_output=True, text=True, env=env)
 
     try:
+        have = run(["claude", "plugin", "list"]).stdout
+        # 镜像已从本地 vega-plugins 装好：别再拉 GitHub 市场，否则同一插件会出现两份
+        if all(f"{plugin}@" in have for plugin in ("typescript-lsp", "pyright-lsp", "jdtls-lsp")):
+            report["skipped"].extend(["plugin-marketplace", "typescript-lsp", "pyright-lsp", "jdtls-lsp"])
+            return
+
         r = run(["claude", "plugin", "marketplace", "list"])
         if "claude-plugins-official" in r.stdout + r.stderr:
             report["skipped"].append("plugin-marketplace")
@@ -1009,7 +1279,6 @@ def _bootstrap_plugins(report: dict[str, list[str]]) -> None:
             r = run(["claude", "plugin", "marketplace", "add", "anthropics/claude-plugins-official"])
             report["installed" if r.returncode == 0 else "failed"].append("plugin-marketplace")
 
-        have = run(["claude", "plugin", "list"]).stdout
         for plugin in ("typescript-lsp", "pyright-lsp", "jdtls-lsp"):
             if f"{plugin}@claude-plugins-official" in have:
                 report["skipped"].append(plugin)

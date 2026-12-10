@@ -6,6 +6,7 @@ import Badge from "../ui/Badge";
 import { Chain, type ChainItem } from "../ui/Chain";
 import { useTranslation } from "react-i18next";
 import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { rawNode } from "../eventNodes";
 import { api } from "../api";
 import { ballForAgentEvent, flashBall, setBallBase } from "../ball";
@@ -374,7 +375,7 @@ export default function TaskDetail() {
           </h4>
           {final_plan ? (
             <div className="md-body td-evt-wrap">
-              <Markdown>{final_plan.content}</Markdown>
+              <Markdown remarkPlugins={[remarkGfm]}>{final_plan.content}</Markdown>
             </div>
           ) : (
             <div className="muted py-6 text-center text-xs">{t("taskDetail.noPlan")}</div>

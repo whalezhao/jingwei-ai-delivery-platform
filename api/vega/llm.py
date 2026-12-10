@@ -114,7 +114,7 @@ def build_claude_env(
         # 避免 runner 机器上的全局 ~/.claude 配置串味
         "CLAUDE_CONFIG_DIR": os.environ.get("VEGA_CLAUDE_CONFIG_DIR", os.path.expanduser("~/.claude-vega")),
         "DISABLE_TELEMETRY": "1",
-        # claude 默认 max_tokens 128000 会超 Qwen 128144 总上下文，必须压小
+        # 输出单独限量：claude 默认 max_tokens 128000 会和输入抢上下文
         "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(s.claude_max_output_tokens),
         # 自定义模型名 claude CLI 不识别，不显式声明窗口会 -p 直接退出 1（unrecognized_model）
         "CLAUDE_CODE_MAX_CONTEXT_TOKENS": str(s.claude_max_context_tokens),

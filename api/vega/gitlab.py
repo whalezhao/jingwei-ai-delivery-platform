@@ -91,21 +91,34 @@ class GitlabClient:
         secret: str,
         events: list[str],
     ) -> bool:
-        """幂等：已有同 URL 的 hook 则跳过。返回是否新建。"""
+        """幂等：已有同 URL 的 hook 就地更新（token/事件），没有才新建。返回是否新建。
+
+        GitLab 的 hooks 查询接口不回显 token，没法比对旧值；只在「同 URL 已存在」时跳过，
+        就会留下「地址对、token 错」的 hook —— 事件全被 403，评审永远不入队。
+        所以每次都 PUT 一遍：幂等、代价一次请求，保证 secret 与平台一致。
+        """
+        body = {
+            "url": url,
+            "token": secret,
+            "push_events": "push" in events,
+            "merge_requests_events": "merge_request" in events,
+            "pipeline_events": "pipeline" in events,
+            "job_events": False,
+            "enable_ssl_verification": False,  # 内网自签场景
+        }
         for hook in await self.list_webhooks(client, project_id):
-            if hook.get("url") == url:
-                return False
+            if hook.get("url") != url:
+                continue
+            r = await client.put(
+                f"{self.api}/projects/{project_id}/hooks/{hook['id']}",
+                json=body,
+                headers=self._headers(),
+            )
+            r.raise_for_status()
+            return False
         r = await client.post(
             f"{self.api}/projects/{project_id}/hooks",
-            json={
-                "url": url,
-                "token": secret,
-                "push_events": "push" in events,
-                "merge_requests_events": "merge_request" in events,
-                "pipeline_events": "pipeline" in events,
-                "job_events": False,
-                "enable_ssl_verification": False,  # 内网自签场景
-            },
+            json=body,
             headers=self._headers(),
         )
         r.raise_for_status()

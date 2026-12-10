@@ -84,6 +84,20 @@ def test_plan_args_have_no_bare_bash():
     assert any("memory-bridge" in t for t in tools)
 
 
+def test_plan_args_allow_crg_read_tools_and_cap_turns():
+    """方案讨论要能查现有实现：放行 CRG 只读工具，同时不给建图/写工具。"""
+    args = plan_args("sid", False)
+    tools = args[args.index("--allowedTools") + 1].split(",")
+    assert "LSP" in tools
+    assert "Bash(git log *)" in tools
+    assert not any(t.startswith("Bash(git grep") for t in tools)
+    assert "mcp__code-review-graph__get_minimal_context_tool" in tools
+    assert "mcp__code-review-graph__semantic_search_nodes_tool" in tools
+    assert "mcp__code-review-graph__build_or_update_graph_tool" not in tools
+    assert args[args.index("--setting-sources") + 1] == "user"
+    assert args[args.index("--max-turns") + 1] == "80"
+
+
 def test_plan_args_permission_mode_opt_in():
     """默认不带 --permission-mode（plan 模式会把寒暄当任务）；操作者选了才加。"""
     assert "--permission-mode" not in plan_args("sid", False)

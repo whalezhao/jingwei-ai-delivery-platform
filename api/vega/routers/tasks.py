@@ -62,6 +62,7 @@ def task_to_out(t: DevTask, runner_name: str | None = None, can_open: bool = Tru
         mr_url=t.mr_url,
         runner_name=runner_name,
         error=t.error,
+        dispatch_error=t.dispatch_error,
         created_at=str(t.created_at) if t.created_at else None,
         can_open=can_open,
     ).model_dump()
@@ -245,7 +246,10 @@ async def task_events(
 
 GIT_RULES = """## Git 门禁（必须遵守）
 - 只在当前分支上提交，不要切换/创建其他分支，不要 push
-- 提交信息按 Angular 规范：<type>(<scope>): <subject>，scope 用需求编号，如 feat(REQ-XXX-2610-001): 实现xx
+- 提交信息按 Angular 规范：<type>(<scope>): <subject>。**目标仓库自己的提交校验优先**：
+  提交前先看仓库的 commitlint / .gitlab-ci.yml / .git/hooks 里的提交信息规则。
+  仓库要求 feat/fix 必须带 ID（如 `feat(#123): ...`）时，用**任务编号的最后一段**作为 ID：
+  任务 TASK-…-1 → `feat(#1): <主题>`；没有这类要求时 scope 用需求编号，如 feat(REQ-XXX-2610-001): 实现xx
 - 主题用中文、命令式、句尾无句号
 - 完成后 git commit 即可，MR 与 push 由系统执行
 """
@@ -279,16 +283,20 @@ async def _creator_gitlab(
 
 async def enqueue_dev_task(
     db: AsyncSession, task: DevTask, req: Requirement, project: System, group: DevGroup
-) -> str | None:
+) -> tuple[str | None, str | None]:
     """构造每任务独立的 prompt/分支并入队（confirm 自动入池与手工派发共用）。
-    组 GitLab 未配置时返回 None（任务留 pending，配置好后手工派发）。"""
+
+    返回 (branch, error)：没有可用的 GitLab 身份时 branch 为空、error 写明原因，
+    任务留 pending 并把原因写到 task.dispatch_error，界面上能直接看到为什么没动。
+    """
     creator = await db.get(Person, task.creator_id)
     gm = await db.scalar(
         select(GroupMember).where(GroupMember.group_id == group.id, GroupMember.person_id == creator.id)
     )
-    token, acc, _err = await _creator_gitlab(db, group, creator)
+    token, acc, err = await _creator_gitlab(db, group, creator)
     if not token:
-        return None
+        task.dispatch_error = err or "研发组未配置 GitLab"
+        return None, task.dispatch_error
 
     username = (acc.username if acc else None) or creator.gitlab_username or creator.name
     # 每任务独立分支（t<n}）：同需求多任务并行 push 不会互相覆盖
@@ -342,6 +350,7 @@ async def enqueue_dev_task(
     }
     task.branch = branch
     task.status = "queued"
+    task.dispatch_error = None
     # 运行快照：模型/prompt/AM 绑定固定下来，事后才能解释「为什么这次是这个结果」
     task.snapshot = {
         "model": target.model or "",
@@ -360,7 +369,7 @@ async def enqueue_dev_task(
         dev_task_id=task.id,
         requirement_id=req.id,
     )
-    return branch
+    return branch, None
 
 
 @router.post("/{task_id}/dispatch")
@@ -383,6 +392,8 @@ async def dispatch_task(
     if err:
         raise HTTPException(400, err)
 
-    branch = await enqueue_dev_task(db, task, req, project, group)
+    branch, err = await enqueue_dev_task(db, task, req, project, group)
     await db.commit()
+    if err:
+        raise HTTPException(400, err)
     return {"ok": True, "branch": branch}

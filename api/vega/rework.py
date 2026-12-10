@@ -239,7 +239,7 @@ async def _finalize_and_dispatch(db: AsyncSession, req: Requirement, version: Pl
     group = await db.get(DevGroup, project.group_id)
     from .routers.tasks import enqueue_dev_task
 
-    await enqueue_dev_task(db, task, req, project, group)
+    await enqueue_dev_task(db, task, req, project, group)  # 失败原因写在 task.dispatch_error
 
 
 async def on_review_done(db: AsyncSession, review: PlanReview) -> None:

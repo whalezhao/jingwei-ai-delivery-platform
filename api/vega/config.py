@@ -29,9 +29,12 @@ class Settings(BaseSettings):
     am_default_model: str = "deepseek-v4.1-flash"
     # 兜底思考等级：人员/组都没选时
     am_default_effort: str = "xhigh"
-    # claude 默认 max_tokens 128000 会超 128144 总上下文
+    # 输出上限单独压到 32k：claude 默认 max_tokens 128000，会和输入抢上下文
     claude_max_output_tokens: int = 32000
-    claude_max_context_tokens: int = 128144  # 不声明时 CLI 拒识自定义模型名
+    # deepseek-v4.1-flash 原生 1M 窗口；不声明时 CLI 拒识自定义模型名
+    claude_max_context_tokens: int = 1048576
+    # 自动压缩阈值：远早于 1M 才压，给工具结果和输出留余量
+    claude_auto_compact_tokens: int = 400_000
 
     # octo bot API。地址与 token 都只走 .env（VEGA_OCTO_API_URL / VEGA_OCTO_BOT_TOKEN），
     # 仓库里不留内部服务域名；任一为空则通知全部记 notify_log 不外发。

@@ -25,6 +25,8 @@ interface Task {
   mr_url: string | null;
   runner_name: string | null;
   error: string | null;
+  /** 派发失败的原因（未绑定 GitLab 等）；有值说明任务还停在 pending */
+  dispatch_error?: string | null;
   created_at: string | null;
   /** 详情页含需求文档/方案正文，非认领人后端 403 —— 入口直接灰掉 */
   can_open: boolean;
@@ -133,10 +135,25 @@ export default function Tasks() {
     {
       title: t("common.status"),
       dataIndex: "status",
-      width: 110,
-      render: (v) => {
+      width: 150,
+      render: (v, r) => {
         const pair = STATUS[v];
-        return <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : v}</Badge>;
+        const blocked = v === "pending" && !!r.dispatch_error;
+        return (
+          <span className="flex flex-col gap-0.5">
+            <Badge tone={blocked ? "danger" : (pair?.[0] ?? "neutral")}>
+              {pair ? t(pair[1]) : v}
+            </Badge>
+            {blocked ? (
+              <span
+                className="truncate text-[11px] text-destructive"
+                title={r.dispatch_error ?? ""}
+              >
+                {r.dispatch_error}
+              </span>
+            ) : null}
+          </span>
+        );
       },
     },
     {

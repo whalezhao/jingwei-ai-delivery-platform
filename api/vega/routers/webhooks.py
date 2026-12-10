@@ -176,8 +176,14 @@ async def _enqueue_mr_review_if_needed(group_id: int, gitlab_project_id, payload
             sha = (attrs.get("last_commit") or {}).get("id") or ""
             async with client_ctx() as client:
                 changes = await gl.mr_changes(client, project.gitlab_project_id, iid)
-                if not sha:
-                    sha = (await gl.mr_detail(client, project.gitlab_project_id, iid)).get("sha", "")
+                detail = await gl.mr_detail(client, project.gitlab_project_id, iid)
+            # MR hook 的顶层没有 author 字段（只有 user / object_attributes），
+            # 外部 MR 要按「MR 作者」匹配人员，只能取详情里的 author.username；
+            # 取不到就落回研发组 → proxy 默认，评审会用错模型甚至打不出去
+            author = ((detail.get("author") or {}).get("username")) or (
+                (payload.get("author") or {}).get("username")
+            )
+            sha = sha or detail.get("sha") or ""
             if not sha:
                 return
             # 熔断：同一 MR 24h 内最多审 5 次，高频推分支不再持续烧初审 token
@@ -249,13 +255,13 @@ async def _enqueue_mr_review_if_needed(group_id: int, gitlab_project_id, payload
                 )
             ).first()
             reviewer = row.Person if row else None
-            if not reviewer:
-                author = (payload.get("author") or {}).get("username")
-                if author:
-                    reviewer = await person_by_gitlab(s, group, username=author)
+            if not reviewer and author:
+                reviewer = await person_by_gitlab(s, group, username=author)
             owners = await project_owners(s, project.id)
             token = decrypt(get_settings().secret_key, group.gitlab_token_enc)
-            target = resolve_llm(None, group, person_first=False)
+            # 评审也是「这个人提的改动」，用本人配置的模型（p-url/p-api-key 随请求下发）；
+            # 外部 MR 匹配不到人时 reviewer 为空，自然落到研发组 → proxy 默认
+            target = resolve_llm(reviewer, group)
             # 项目级 team/agent 绑定直选注入团队资产；稳定 conv-id 让 proxy 的
             # 「是否关联资产」提问至多发生在该 MR 的首次评审
             env = build_claude_env(

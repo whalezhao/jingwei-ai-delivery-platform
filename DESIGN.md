@@ -157,7 +157,8 @@ daily_stat        每日提交统计（项目×人）：date, project_id, person
 | plan 会话（需求认领对话） | **认领人 LLM → 研发组 LLM → proxy 默认（Qwen3.8）** |
 | 开发任务（AI 写代码） | **认领人 LLM → 研发组 LLM → proxy 默认** |
 | CI 失败分析 | **研发组 LLM → proxy 默认**（按项目归属的研发组） |
-| 组级分析（MR 初审、日报摘要等） | **研发组 LLM → proxy 默认** |
+| MR 初审 | **任务审核人 LLM → 研发组 LLM → proxy 默认**（外部 MR 匹配不到人时退回研发组） |
+| 组级分析（日报摘要等） | **研发组 LLM → proxy 默认** |
 
 实现为一个纯函数 `resolve_llm(scope) → (base_url, api_key, model)`：命中人员/组配置时拼 `p-url`/`p-api-key` 头 + `ANTHROPIC_MODEL`；未命中则不发 p-* 头走 proxy 默认上游。LLM 配置优先级：**人员 > 研发组 > proxy 默认**，三层都是「配了就用、没配就往下落」。
 

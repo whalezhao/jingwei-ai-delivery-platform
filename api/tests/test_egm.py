@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from vega import runner as runner_mod
-from vega.claude import egm_job_args, egm_plan_args, egm_review_args
+from vega.claude import egm_job_args, egm_plan_args, egm_review_args, light_review_args
 from vega.config import get_settings
 from vega.runner import Runner
 
@@ -33,11 +33,64 @@ def test_egm_args_are_shaped_for_the_skills():
         assert plugin in [args[i + 1] for i, a in enumerate(args) if a == "--add-dir"]
         assert any("EGM artifact directory:" in a for a in args)
 
+    # 方案轮放开 git 只读（查历史/跨分支），评审与项目任务不开
+    assert "Bash(git log *)" in _tools(egm_plan_args("sid", False, "/tmp/art"))
+
     # 写权限只落在产物目录；bootstrap 另外只放任务独占 worktree
     assert any(t.startswith("Write(") and t.endswith("/art/**)") for t in _tools(egm_plan_args("sid", False, "/tmp/art")))
     job = _tools(egm_job_args("sid", "/tmp/art", work_dir="/tmp/wt"))
     assert any("/art/**)" in t for t in job)
     assert any(t.startswith("Write(") and "/wt/**)" in t for t in job)
+
+
+def test_review_args_allow_lsp_and_crg_read_tools():
+    """方案评审要能查现有实现：两种评审档都放行 LSP + CRG 只读工具，只加载用户设置。"""
+    for args in (egm_review_args("sid", "/tmp/art"), light_review_args("sid", "/tmp/art")):
+        tools = _tools(args)
+        assert "LSP" in tools
+        assert "mcp__code-review-graph__semantic_search_nodes_tool" in tools
+        assert "mcp__code-review-graph__query_graph_tool" in tools
+        assert "mcp__code-review-graph__build_or_update_graph_tool" not in tools
+        assert args[args.index("--setting-sources") + 1] == "user"
+        assert any("code-review-graph" in a for a in args)
+
+
+async def test_egm_review_points_crg_at_baseline(tmp_path, monkeypatch):
+    """评审在 worktree 里跑，CRG 必须显式指向常驻仓，否则所有工具都是 not_ready。"""
+    import contextlib
+
+    from vega.runner import Runner
+
+    runner = Runner(workdir=tmp_path / "home")
+    seen: dict = {}
+    payload = {
+        "requirement_id": 9106,
+        "egm_review_id": 3,
+        "design_md": "# 方案\n",
+        "claude_env": {},
+        "git_http_url": "file:///repo",
+        "default_branch": "main",
+    }
+
+    @contextlib.asynccontextmanager
+    async def fake_wt(task_id, payload, ref, *, tag, new_branch=None):
+        yield tmp_path / "wt", tmp_path
+
+    async def fake_run_claude(args, env, *, cwd=None, prompt=None, partial=False):
+        seen["env"] = dict(env)
+        yield {"kind": "result", "text": ""}
+
+    async def noop(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(runner, "_worktree_at", fake_wt)
+    monkeypatch.setattr(Runner, "_crg_ready", noop)
+    monkeypatch.setattr(runner, "_emit", noop)
+    monkeypatch.setattr(runner, "_result", noop)
+    monkeypatch.setattr(runner_mod, "run_claude", fake_run_claude)
+
+    await runner._exec_egm_review(1, payload)
+    assert seen["env"]["CRG_REPO_ROOT"] == str(tmp_path)
 
 
 def _egm_payload(req_id: int, **kw) -> dict:

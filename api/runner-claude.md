@@ -11,6 +11,7 @@
 ## 跨文件结构与检索
 
 - code-review-graph MCP：任务开始先 get_minimal_context_tool(task=...)；影响面 get_impact_radius_tool；review 用 detect_changes_tool / get_review_context_tool。空结果只代表未索引，不等于不存在。
+- 方案讨论按「semantic_search_nodes 找候选 → query_graph 看调用方 → Read 读实现」的顺序查；图谱里的路径是基线仓，按行编辑一律读当前工作区。
 - serena MCP：符号级编辑、跨文件重命名（replace_symbol_body / rename_symbol）。
 - ast-grep：跨文件结构化搜索与批量改写；先不带 --rewrite 看命中，确认后再改。
 - 纯文本、配置、日志：用普通检索（Grep）。

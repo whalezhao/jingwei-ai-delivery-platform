@@ -958,6 +958,8 @@ export const en = {
     hostPhase2: "EGM hosting: your next message is the answer; EGM will then draft the design doc",
     draftPrompt: "Draft the concept brief into a design document",
     draft: "Draft design",
+    startReviewEgm: "Full EGM review (slower)",
+    reviewElapsed: "running {{n}} min",
     startReview: "Start review",
     hasBlockers: "The latest completed review has blockers",
     revisePrompt: "Revise the plan according to the review findings",

@@ -365,6 +365,8 @@ class DevTask(Base):
     snapshot: Mapped[dict | None] = mapped_column(JSON)
     # 0 = 首轮；>0 = 第几次返工派发的任务（工作台据此分两段画执行顺序）
     rework_round: Mapped[int] = mapped_column(Integer, default=0)
+    # 为什么没派发出去（例如认领人没绑定本组的 GitLab 账号）；派发成功时清空
+    dispatch_error: Mapped[str | None] = mapped_column(Text)
 
     requirement: Mapped[Requirement] = relationship(back_populates="tasks")
 
