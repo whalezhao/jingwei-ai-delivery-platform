@@ -421,8 +421,8 @@ export const zh = {
     llmModel: "组 LLM Model",
     llmEffort: "组思考等级",
     llmEffortTooltip:
-      "透传 claude --effort；默认 Qwen 上游只认 xhigh/medium/low，high/max 适合 claude 系或自定义上游",
-    effortUnset: "未设置（兜底 xhigh）",
+      "透传 claude --effort；留空则不下发，由模型使用自身默认思考强度",
+    effortUnset: "未设置（跟随模型默认）",
     scanEnabled: "定时扫描项目",
     autoWebhook: "自动补配 webhook",
     membersDrawer: "成员与对配 · {{name}}",
@@ -677,8 +677,8 @@ export const zh = {
     llmModel: "LLM Model",
     effort: "思考等级",
     effortTooltip:
-      "透传 claude --effort；默认 Qwen 上游只认 xhigh/medium/low，high/max 适合 claude 系或自定义上游",
-    effortUnset: "未设置（继承研发组/兜底 xhigh）",
+      "透传 claude --effort；留空则不下发，由模型使用自身默认思考强度",
+    effortUnset: "未设置（继承研发组，最终跟随模型默认）",
     effortLow: "低（low）",
     effortMedium: "中（medium）",
     effortHigh: "高（high · claude 默认）",

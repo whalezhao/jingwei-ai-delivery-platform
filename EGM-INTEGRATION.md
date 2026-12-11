@@ -220,8 +220,8 @@ class EgmReport(Base):
 
 | 风险 | 影响 | 处置 |
 |---|---|---|
-| **模型能力** | 默认走 agent-memory proxy 的 27B 级模型（`am_default_model`）。Goldfish 的价值来自「新上下文」，不是「更强模型」；弱模型给出的批评会很水 | 给研发组单独配 EGM 专用 `llm_model`（现有三级解析链已支持），并在方案里标注「评审质量取决于该模型」 |
-| **上下文窗口** | 128144 tokens 上限（`claude_max_context_tokens`）。5 阶段 × 多名评委 × 读仓库文件，极易撑爆 | 上下文清单限定**具体文件**而非目录；设计文档超过阈值时先拆；单评委失败按 `incomplete` 记，不算通过 |
+| **模型能力** | 默认走 agent-memory proxy 的兜底模型（`am_default_model`，当前 qwen4-35b-a3b）。Goldfish 的价值来自「新上下文」，不是「更强模型」；弱模型给出的批评会很水 | 给研发组单独配 EGM 专用 `llm_model`（现有三级解析链已支持），并在方案里标注「评审质量取决于该模型」 |
+| **上下文窗口** | 按模型真实窗口（`context_window_for`：qwen 256K / deepseek 1M），不再是固定 128K。5 阶段 × 多名评委 × 读仓库文件，仍可能撑爆 | 上下文清单限定**具体文件**而非目录；设计文档超过阈值时先拆；单评委失败按 `incomplete` 记，不算通过 |
 | **权限与基线** | draft 要写文件，而 plan 模式禁写、基线仓库禁写 | 5.3 的 artifact 目录 + 写权限白名单 + `git status` 断言 |
 | **子代理可用性** | EGM 的全部评审价值依赖子代理。`plan` 权限档当前**不允许** Agent | 新增专门的 `egm_plan_args`；开发任务已证明子代理链可用（`CLAUDE_CODE_FORWARD_SUBAGENT_TEXT`、`parent_tool_use_id` 都在用） |
 | **无头读插件** | 评委读不到 persona 会停止 | 把插件目录加入 Read 允许范围；把「未完成评审」当失败而不是通过 |

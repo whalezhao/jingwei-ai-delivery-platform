@@ -120,6 +120,19 @@ def test_build_claude_env():
     assert "accept-encoding: identity" in env["ANTHROPIC_CUSTOM_HEADERS"].splitlines()
 
 
+def test_context_window_per_model():
+    """窗口按模型真实值下发：256K 的模型不能声明成 1M，否则撞上游 400 才发现。"""
+
+    def win(model: str) -> str:
+        env = build_claude_env(LLMTarget(model=model), team_id=None, agent_id=None, user_key="k")
+        return env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"]
+
+    assert win("qwen4-35b-a3b") == "262144"
+    assert win("qwen3.8-flash-next") == "262144"
+    assert win("deepseek-v4.1-flash") == "1048576"
+    assert win("未登记模型") == str(get_settings().claude_max_context_tokens)
+
+
 def test_build_claude_env_conversation_headers():
     """conversation_id 触发 proxy 全局会话直选四头；不传则完全不带（现网行为不变）。"""
     env = build_claude_env(
@@ -496,8 +509,8 @@ async def test_run_claude_emits_usage_before_result(tmp_path, monkeypatch):
     assert evts[0]["parent"] == ""
 
 
-async def test_run_claude_sets_autocompact_400k(monkeypatch):
-    """平台统一自动压缩阈值，避免各任务按默认窗口漂移。"""
+async def test_run_claude_sets_autocompact_auto(monkeypatch):
+    """自动压缩交给 CLI（auto），按模型真实窗口自行决定。"""
     from vega import claude as claude_mod
     from vega.config import get_settings
 
@@ -527,3 +540,34 @@ async def test_run_claude_sets_autocompact_400k(monkeypatch):
 
     argv = seen["argv"]
     assert argv[argv.index("--autocompact") + 1] == str(get_settings().claude_auto_compact_tokens)
+
+
+async def test_run_claude_omits_effort_when_unset(monkeypatch):
+    """effort 为空时不下发 --effort，让各模型用自己的默认思考强度。"""
+    from vega import claude as claude_mod
+
+    class _Lines:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+    class _Proc:
+        stdout = _Lines()
+        stderr = None
+        returncode = 0
+
+        async def wait(self):
+            return 0
+
+    seen: dict = {}
+
+    async def fake_exec(*argv, **kw):
+        seen["argv"] = list(argv)
+        return _Proc()
+
+    monkeypatch.setattr(claude_mod.asyncio, "create_subprocess_exec", fake_exec)
+    [e async for e in claude_mod.run_claude([], {"VEGA_CLAUDE_EFFORT": ""}, prompt="p")]
+
+    assert "--effort" not in seen["argv"]

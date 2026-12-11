@@ -13,7 +13,7 @@ import os
 from dataclasses import dataclass
 from urllib.parse import quote
 
-from .config import get_settings
+from .config import context_window_for, get_settings
 from .crypto import decrypt
 from .models import DevGroup, Person
 
@@ -23,7 +23,7 @@ class LLMTarget:
     base_url: str | None = None
     api_key: str | None = None
     model: str | None = None
-    effort: str | None = None  # 思考等级，链路解析后必有值（兜底 am_default_effort）
+    effort: str | None = None  # 思考等级；空 = 不传 --effort，用模型默认
     source: str = "default"  # person / group / default
 
 
@@ -106,6 +106,8 @@ def build_claude_env(
     # 显式要 identity，让上游不压缩。
     headers.append("accept-encoding: identity")
 
+    # 兜底层：proxy 不认 claude 原生模型名，须显式指定其默认模型
+    model = target.model or s.am_default_model
     env = {
         "ANTHROPIC_BASE_URL": f"{s.am_base_url.rstrip('/')}/claude-code/{s.am_space_id}",
         "ANTHROPIC_API_KEY": user_key,
@@ -117,12 +119,10 @@ def build_claude_env(
         # 输出单独限量：claude 默认 max_tokens 128000 会和输入抢上下文
         "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(s.claude_max_output_tokens),
         # 自定义模型名 claude CLI 不识别，不显式声明窗口会 -p 直接退出 1（unrecognized_model）
-        "CLAUDE_CODE_MAX_CONTEXT_TOKENS": str(s.claude_max_context_tokens),
+        "CLAUDE_CODE_MAX_CONTEXT_TOKENS": str(context_window_for(model)),
         # 思考等级随 claude_env 通道下发（解析链产物），run_claude 取走组装 --effort
         "VEGA_CLAUDE_EFFORT": target.effort or s.am_default_effort,
     }
-    # 兜底层：proxy 不认 claude 原生模型名，须显式指定其默认模型
-    model = target.model or s.am_default_model
     # claude 的后台调用（生成会话标题等）走 haiku/sonnet 映射，不一起改掉会 404 → claude -p 退出 1
     for k in ("ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL"):
         env[k] = model

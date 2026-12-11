@@ -26,15 +26,21 @@ class Settings(BaseSettings):
     am_user_key: str = ""  # 平台公共业务用户 user_key（sk-mem-…），人员未绑定 am_user_key 时兜底
     # 兜底层模型（person/group 均未配置时）：am proxy 不映射 claude 原生模型名，
     # 必须显式给它能认的名字，否则 404 model not found
-    am_default_model: str = "deepseek-v4.1-flash"
-    # 兜底思考等级：人员/组都没选时
-    am_default_effort: str = "xhigh"
+    am_default_model: str = "qwen4-35b-a3b"
+    # 兜底思考等级：空 = 不传 --effort，让各模型用自己的默认思考强度
+    am_default_effort: str = ""
     # 输出上限单独压到 32k：claude 默认 max_tokens 128000，会和输入抢上下文
     claude_max_output_tokens: int = 32000
-    # deepseek-v4.1-flash 原生 1M 窗口；不声明时 CLI 拒识自定义模型名
-    claude_max_context_tokens: int = 1048576
-    # 自动压缩阈值：远早于 1M 才压，给工具结果和输出留余量
-    claude_auto_compact_tokens: int = 400_000
+    # 各模型原生上下文窗口：CLI 靠它算用量、决定何时压缩。声明大于真实窗口
+    # 会等撞到上游 400 才发现；未登记的模型落到 claude_max_context_tokens 兜底。
+    claude_model_context_windows: dict[str, int] = {
+        "qwen4-35b-a3b": 262_144,          # 256K
+        "qwen3.8-flash-next": 262_144,     # 256K
+        "deepseek-v4.1-flash": 1_048_576,  # 1M
+    }
+    claude_max_context_tokens: int = 262_144
+    # 自动压缩交给 CLI：auto = 按模型真实窗口自行决定；也可填具体 token 数（>=100k）
+    claude_auto_compact_tokens: str = "auto"
 
     # octo bot API。地址与 token 都只走 .env（VEGA_OCTO_API_URL / VEGA_OCTO_BOT_TOKEN），
     # 仓库里不留内部服务域名；任一为空则通知全部记 notify_log 不外发。
@@ -71,3 +77,13 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
+def context_window_for(model: str | None = None) -> int:
+    """按模型名返回真实上下文窗口；未登记的模型用兜底窗口。"""
+    s = get_settings()
+    if model:
+        window = s.claude_model_context_windows.get(model)
+        if window:
+            return window
+    return s.claude_max_context_tokens

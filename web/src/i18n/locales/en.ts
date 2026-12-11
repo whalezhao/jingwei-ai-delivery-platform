@@ -426,8 +426,8 @@ export const en = {
     llmModel: "Group LLM Model",
     llmEffort: "Group reasoning effort",
     llmEffortTooltip:
-      "Passed through as claude --effort; the default Qwen upstream accepts only xhigh/medium/low — high/max fit Claude-family or custom upstreams",
-    effortUnset: "Not set (fallback xhigh)",
+      "Passed through as claude --effort; leave unset to omit it and use the model's own default reasoning",
+    effortUnset: "Not set (model default)",
     scanEnabled: "Scan projects on a schedule",
     autoWebhook: "Auto-configure webhooks",
     membersDrawer: "Members and matching · {{name}}",
@@ -685,8 +685,8 @@ export const en = {
     llmModel: "LLM Model",
     effort: "Reasoning effort",
     effortTooltip:
-      "Passed through as claude --effort; the default Qwen upstream accepts only xhigh/medium/low — high/max fit Claude-family or custom upstreams",
-    effortUnset: "Not set (inherit group / fallback xhigh)",
+      "Passed through as claude --effort; leave unset to omit it and use the model's own default reasoning",
+    effortUnset: "Not set (inherit group, then model default)",
     effortLow: "Low (low)",
     effortMedium: "Medium (medium)",
     effortHigh: "High (high · claude default)",

@@ -20,7 +20,7 @@ import logging
 import os
 from collections.abc import AsyncIterator
 
-from .config import get_settings
+from .config import context_window_for, get_settings
 
 log = logging.getLogger(__name__)
 
@@ -105,6 +105,8 @@ async def run_claude(
     s = get_settings()
     # 复制一份再 pop：同一个 payload 的重试轮（会话重建）还要用原始 claude_env
     env_extra = dict(env_extra)
+    # 用量展示按本任务实际模型的真实窗口算，不能再用全局常量
+    window = context_window_for(env_extra.get("ANTHROPIC_MODEL"))
     # effort 是解析链（人员→组→兜底）的产物，随 claude_env 下发；pop 掉避免混进子进程 env
     effort = env_extra.pop("VEGA_CLAUDE_EFFORT", "")
     argv = [s.claude_bin, "-p", "--output-format", "stream-json", "--verbose"]
@@ -113,7 +115,7 @@ async def run_claude(
         argv.append("--include-partial-messages")
     if effort:
         argv += ["--effort", effort]
-    # 自动压缩阈值统一由平台定（400K），不让各任务自己漂
+    # 自动压缩交给 CLI 按模型真实窗口决定（auto），不再由平台写死阈值
     argv += ["--autocompact", str(s.claude_auto_compact_tokens)]
     argv += args
     if prompt is not None:
@@ -232,7 +234,7 @@ async def run_claude(
                     yield {
                         "kind": "usage",
                         "usage": used,
-                        "window": s.claude_max_context_tokens,
+                        "window": window,
                         "parent": parent,
                     }
                 yield {
