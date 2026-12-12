@@ -1,0 +1,14 @@
+scripts:
+  # Runs in every fresh worktree on the SSH host (see scripts/orca-vm/README.md).
+  setup: ./scripts/orca-vm/setup-workspace.sh
+
+environmentRecipes:
+  - id: vega-ssh
+    name: Vega on 192.168.254.246 (SSH)
+    create: ./scripts/orca-vm/vega-ssh-create.sh
+    # Persistent host: Orca's own SSH relay is the only thing to disconnect.
+    destroy: none
+    timeoutSeconds:
+      create: 900
+    # create only needs the local ssh/node binaries; no tokens from the desktop env.
+    passEnv: []

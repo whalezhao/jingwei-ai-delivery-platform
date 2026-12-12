@@ -1,0 +1,13 @@
+{
+  "label": "vega-ssh-host",
+  "host": "192.168.254.246",
+  "ssh_port": 22,
+  "ssh_username": "ai",
+  "identity_file": "/Users/han/.ssh/id_ed25519",
+  "project_root": "/home/ai/vega",
+  "repo_url": "https://github.com/whalezhao/jingwei-ai-delivery-platform.git",
+  "repo_push_url": "git@github.com:whalezhao/jingwei-ai-delivery-platform.git",
+  "repo_ref": "main",
+  "git_user_name": "赵寒",
+  "git_user_email": "15066651193@cisdi.com.cn"
+}
