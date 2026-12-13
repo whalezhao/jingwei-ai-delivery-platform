@@ -152,7 +152,7 @@ def _workspace() -> Path:
 
 
 def _crg_env() -> dict[str, str]:
-    """CRG 子进程的嵌入配置：OpenAI 兼容内网服务（CRG 要求 key 非空）。"""
+    """CRG 子进程的嵌入配置：OpenAI 兼容自建服务（CRG 要求 key 非空）。"""
     s = get_settings()
     env = dict(os.environ)
     env.update(
@@ -160,7 +160,7 @@ def _crg_env() -> dict[str, str]:
             "CRG_OPENAI_BASE_URL": s.crg_embedding_base_url,
             "CRG_OPENAI_API_KEY": s.crg_embedding_api_key or "local",
             "CRG_OPENAI_MODEL": s.crg_embedding_model,
-            # 内网地址不是 localhost，CRG 默认会打「云外发」警告
+            # 非 localhost 地址，CRG 默认会打「云外发」警告
             "CRG_ACCEPT_CLOUD_EMBEDDINGS": "1",
         }
     )

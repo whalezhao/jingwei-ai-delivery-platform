@@ -134,7 +134,7 @@ LoopForge 到 code review / PR 为止。我们的链路是 **需求 → 方案 �
 ### ① CRG（code-review-graph）：结构图 + 向量
 
 - runner 每次接到仓库就同步：无图则 build，有图按 commit 漂移 update，向量按节点增量补（`api/vega/runner.py::_crg_sync`）
-- 嵌入走内网 OpenAI 兼容服务（`qwen3-embedding-0.6b`，`api/vega/config.py:60`），不依赖公网
+- 嵌入走自建 OpenAI 兼容服务（`qwen3-embedding-0.6b`，`api/vega/config.py:60`），不依赖公网
 - 以 MCP server 形式合进 claude 的 `.claude.json`（`runner.py:1018`），模型可查调用链、影响面、社区、桥梁节点
 - MR 审计按 `audit_prefixes` 触发（`models.py:184`），把「这次改动炸到哪」变成可查询事实
 

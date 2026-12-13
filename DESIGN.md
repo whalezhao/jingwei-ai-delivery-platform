@@ -20,10 +20,10 @@
 | **agent-memory proxy** | `127.0.0.1:8096`，URL 形如 `http://…:8096/claude-code/<spaceId>/v1/messages` | ① 身份绑定头：`x-team-id` + `x-agent-id`，**源码已确认 task 可选**（team+agent 齐即可直接注册 session，无表单）② 大模型直连头：`p-url` + `p-api-key`（hdr2 镜像已上线，p-* 头不透传上游）③ 客户端鉴权：`ANTHROPIC_AUTH_TOKEN` = 业务用户 user_key（sk-mem-…） |
 | **Claude Code 接线方式** | cc-switch 的 Agent-Memory provider 已在用 | `ANTHROPIC_BASE_URL` + `ANTHROPIC_API_KEY` + `ANTHROPIC_CUSTOM_HEADERS`（换行分隔的 `name: value`）+ `ANTHROPIC_MODEL`，即插即用，`claude -p` 同样吃这套 env |
 | **octo** | bot HTTP API（`OCTO_API_URL` + `OCTO_BOT_TOKEN`），`GET /v1/bot/groups/{group_no}/members` 拿群成员 uid→昵称，发消息带 mention entities（UTF-16 offset）实现 @ | 成员同步、@通知都有现成协议，`im_send.py` 是可移植参考实现 |
-| **aster-qa 前端** | React 18.3.1 + Vite + antd 5 + pro-layout（从镜像 bundle 指纹核实） | 新系统用 antd5/ProLayout 同一设计语言，风格天然一致 |
+| **既有内部系统前端** | React + Vite + antd 5 + pro-layout | 新系统沿用 antd5/ProLayout 设计语言 |
 | **Hermes 脚本库** | `gitlab_daily_commit_stats.py`（aiohttp 并发 32，实测 68 项目 6s）、`mr_blockers.py`、`mr_autoflow.py`（AI 初审+自动放行）、`ci_fix*.py`（CI 失败修复闭环）、`mr-merge-watch`（merge 轮询兜底） | 业务逻辑直接移植，不是从零写 |
 | **Git 门禁** | `~/.ai/git-flow.sh`：feature 分支规范、Angular 提交规范、载体分支 FF 合入 nightly、AI 不得自行 merge | runner 内置同样的门禁逻辑，AI 只能 commit + 建 MR，合并留给人 |
-| **内网主机 服务器** | Docker 就绪，已跑 memory 栈/deepwiki/new-api/aster-qa；**宿主机无 node**（node 相关构建要走容器） | api/web/db 部署落点；首个 runner 节点也放这，后续可加任意节点 |
+| **部署主机** | Docker 就绪，已跑若干其他服务；**宿主机无 node**（node 相关构建要走容器） | api/web/db 部署落点；首个 runner 节点也放这，后续可加任意节点 |
 
 ---
 
@@ -42,7 +42,7 @@
 | GitLab 客户端 | 自研 httpx 薄客户端（`vega/gitlab.py`，PRIVATE-TOKEN） | 13.12 老版本字段自己控；统计类并发沿用既有 gather 模式 |
 | IM | octo bot API 直连（移植 im_send.py 核心逻辑为模块） | 已验证协议；不依赖 Hermes 网关进程存活 |
 | AI 执行 | **Claude Code CLI**（`claude -p`，装在每个 runner 节点内） | 需求原文指定；plan 会话与开发任务同一套 CLI |
-| 部署 | api/web/db 跑 内网主机（compose）；**runner 独立镜像，可部署任意多节点** | 容量 = 加 runner 节点，api 不动 |
+| 部署 | api/web/db 跑 部署主机（compose）；**runner 独立镜像，可部署任意多节点** | 容量 = 加 runner 节点，api 不动 |
 
 **明确不引入的**：消息队列（Redis/Kafka）、微服务拆分、k8s。规模用不上，出问题全是运维成本。
 
@@ -55,7 +55,7 @@
                        ├─ 静态 SPA (Vite + React 18 + antd 5 + Ant Design X)
                        └─ /api 反代 → api
 
- GitLab webhook ─────▶ api (FastAPI, 内网主机)
+ GitLab webhook ─────▶ api (FastAPI, 部署主机)
  (push/MR/pipeline)    ├─ REST: 人员/组/项目/需求/任务 CRUD
                        ├─ /webhooks/gitlab（全局单址，X-Gitlab-Token
                        │   = 组 webhook_secret 识别归属组）
@@ -72,12 +72,12 @@
         ┌─────────────────────┼──────────────────────┐
         │ 长轮询拉任务 + 回传日志（只需出网访问 api）     │
    runner 节点 #1          runner 节点 #2         runner 节点 #N
-   (内网主机, 首个)             (任意服务器/机器)        (团队扩容=加机器)
+   (部署主机, 首个)             (任意服务器/机器)        (团队扩容=加机器)
    node:22 + claude CLI + git
    常驻项目 clone + worktree + CRG daemon
         │
         ▼
-   agent-memory proxy (内网主机:8096, 复用现有)
+   agent-memory proxy（复用现有部署）
    x-team-id / x-agent-id / p-url / p-api-key
 ```
 
@@ -164,7 +164,7 @@ daily_stat        每日提交统计（项目×人）：date, project_id, person
 
 ### 4.1 研发组 GitLab 扫描（定时，每 30 分钟）
 
-1. 用组 token `GET /projects?min_access_level=40` 拉有管理权的项目，新项目入库并**自动配置 webhook**（push / merge_request / pipeline 事件，URL=`http://内网主机:8180/webhooks/gitlab` **全局单址**，secret_token=组的 webhook_secret，靠 secret 识别归属组；幂等：已存在同 URL 的 hook 跳过；扫到历史单组地址（`/webhooks/gitlab/{id}`）的旧 hook 顺手清掉）。
+1. 用组 token `GET /projects?min_access_level=40` 拉有管理权的项目，新项目入库并**自动配置 webhook**（push / merge_request / pipeline 事件，URL=`http://<host>:8180/webhooks/gitlab` **全局单址**，secret_token=组的 webhook_secret，靠 secret 识别归属组；幂等：已存在同 URL 的 hook 跳过；扫到历史单组地址（`/webhooks/gitlab/{id}`）的旧 hook 顺手清掉）。
 2. **每日提交排行**（每日 09:05）：移植 `gitlab_daily_commit_stats.py` 的 aiohttp 并发统计，写 daily_stat，推 octo 群 + 私发项目经理。
 3. **阻塞 MR 扫描**（每日 09:00 + 每小时增量）：open 超 N 天无 approve/无动态 → @assignee；超 M 天 → 兜底 @项目经理（移植 `mr_blockers.py` 逻辑）。
 4. 扩展分析（二期）：代码活动简报、死代码扫描——Hermes 都有现成脚本。
@@ -336,7 +336,7 @@ POST /runner/tasks/{id}/result  {status, branch?, mr_ready?}
 - **拉取式**：runner 只需能出网访问 api（NAT 后的机器也能当节点），无需暴露端口。
 - **容量模型**：runner 不设并发上限——领取即执行，一个任务一个 claude 子进程，能同时跑几个由上游模型（agent-memory proxy）的并发决定。api 按优先级 + FIFO 派发，**不做全局并发节流**。每个任务（含 MR 评审）各自一个 worktree，共享仓库只做 fetch；**只读问答例外**：直接跑在常驻基线目录（CRG 图按绝对路径索引，worktree 借不到图），基线 HEAD 恒钉默认分支，工具白名单只给 Read/Grep/Glob/LS + memory-bridge 检索 curl，仓库拉不下来就退到需求文档目录；同仓库的 git 操作、同一需求的会话轮次在节点内串行（共享资源，不是限额）。
 - 任务超时（runner 心跳在、任务卡死）→ `claimed/running` 超过阈值回收重派或标 failed。
-- **安全**：runner 注册凭证 + api↔runner 走内网/VPN；组 GitLab token 只随任务 payload 下发给正在执行该任务的 runner（内存态，不落盘）。
+- **安全**：runner 注册凭证 + api↔runner 走私有网络/VPN；组 GitLab token 只随任务 payload 下发给正在执行该任务的 runner（内存态，不落盘）。
 
 ### 4.6 CI 闭环
 
@@ -375,7 +375,7 @@ POST /runner/tasks/{id}/result  {status, branch?, mr_ready?}
 ## 5. 部署方案
 
 ```
-内网主机（控制面 + 首个 runner）            任意其他节点（按需扩容）
+部署主机（控制面 + 首个 runner）            任意其他节点（按需扩容）
 ┌──────────────────────────┐          ┌──────────────────────┐
 │ db:        postgres:17   │          │ vega-runner:latest  │
 │ api:       vega-api     │ ◀──────  │  node:22-slim        │
@@ -385,10 +385,10 @@ POST /runner/tasks/{id}/result  {status, branch?, mr_ready?}
                                       └──────────────────────┘
 ```
 
-- 端口：web `:8180`（内网主机 上空闲）；GitLab 服务器需能回访该地址配 webhook（同为内网，可达）。
+- 端口：web `:8180`（部署主机上空闲）；GitLab 服务器需能回访该地址配 webhook（同一网络内可达）。
 - 密钥：gitlab_token / llm_api_key / octo_bot_token / am_user_key 用 Fernet 加密落库，主密钥在 api 容器 env；webhook_secret 每组独立（单址识别的唯一凭据）。
 - **备份**：SQLite 每日 03:17 自动备份（sqlite3 backup API，热备 + 轮换保留）；切 PG 后备份方案另定（pg_dump 定时）。
-- 前端构建：宿主机无 node → `docker run node:22-slim` 挂源码 build（内网主机 已有此模式先例）。
+- 前端构建：宿主机无 node → `docker run node:22-slim` 挂源码 build（部署主机已有此模式先例）。
 - runner 镜像一份，`docker run -e VEGA_API_URL=… -e VEGA_TOKEN=… vega-runner` 即扩容一个节点。
 
 ---
@@ -404,7 +404,7 @@ POST /runner/tasks/{id}/result  {status, branch?, mr_ready?}
 7. **am_team_id / am_agent_id 的创建**：研发组创建时通过 core 的 /v3 API（或面板手工）在 agent-memory 里建 team/agent 并存映射；两边删改不同步属预期，以后台映射表为准。
 8. **octo @匹配**：昵称≠gitlab 用户名是常态。AI 对配负责把人工工作量压到「扫一眼确认」，但不追求全对——置信度不足就进待确认，人工永远可改且 manual 结果锁定不被覆盖。
 9. **13.12 merge 偶发 406**（hermes 已实测）：merge 失败分类处理——冲突类进 `conflict_notified` 终态 @人，其他进 `hold_not_mergeable` 由 sweep 重试，不盲重放。
-10. **CORS 当前 `*` + credentials**：内网开发期可接受，公网/生产部署前必须收紧到实际域名。
+10. **CORS 当前 `*` + credentials**：内部试用期可接受，公网/生产部署前必须收紧到实际域名。
 11. **留存清理未做**：gitlab_event / notify_log / runner_task / daily_stat 只增不删，量大后需要清理任务（当前靠 SQLite 备份轮换兜底）。
 12. **datetime 约定**：全链 aware UTC；SQLite 读回 naive 的历史坑已在展示层防御（心跳已修），新代码不得混用 naive/aware。
 13. **通知密度**：单个 AI 任务全流程 3~4 条群消息，接入多组后需做降噪（合并播报或汇总日报）。

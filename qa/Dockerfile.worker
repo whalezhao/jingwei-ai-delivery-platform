@@ -6,7 +6,7 @@
 
 FROM python:3.13-slim-bookworm
 
-# 国内网络构建时再传镜像源；默认留空走官方源（GitHub Actions 等海外构建不受影响）
+# 受限网络构建时再传镜像源；默认留空走官方源（GitHub Actions 等海外构建不受影响）
 #   --build-arg DEBIAN_MIRROR=https://mirrors.aliyun.com
 #   --build-arg PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright
 ARG DEBIAN_MIRROR=
@@ -29,7 +29,7 @@ RUN if [ -n "$DEBIAN_MIRROR" ]; then \
     && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/*
 
-# ghcr.io 在部分内网/国内直连不通，装 PyPI 上的 uv（走构建时镜像源）
+# ghcr.io 在部分网络环境下直连不通，装 PyPI 上的 uv（走构建时镜像源）
 RUN if [ -n "$UV_INDEX_URL" ]; then pip install --no-cache-dir uv -i "$UV_INDEX_URL"; else pip install --no-cache-dir uv; fi
 
 WORKDIR /app

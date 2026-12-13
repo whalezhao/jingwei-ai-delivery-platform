@@ -8,7 +8,7 @@ x-logging: &logging
       max-file: "5"
 
 # Docker 会把本机代理配置注入容器（当前指向已停用的 127.0.0.1:7897），容器内连不通。
-# 统一清空，容器访问内网/外网一律直连。
+# 统一清空，容器访问内外网一律直连。
 x-no-proxy: &no-proxy
   HTTP_PROXY: ""
   HTTPS_PROXY: ""
@@ -50,7 +50,7 @@ services:
     env_file: .env
     environment:
       <<: *no-proxy
-      # 必填：外部 PG（如 内网主机 上现成的实例）或内置 db（--profile bundled-db）都填这里；
+      # 必填：外部 PG（连接串由部署机的 .env 配置）或内置 db（--profile bundled-db）都填这里；
       # 沿用现成 SQLite 文件也行：sqlite+aiosqlite:////data/vega.db
       VEGA_DATABASE_URL: ${VEGA_DATABASE_URL:-postgresql+asyncpg://vega:${POSTGRES_PASSWORD:?请在 .env 设置 POSTGRES_PASSWORD}@db:5432/vega}
     volumes:

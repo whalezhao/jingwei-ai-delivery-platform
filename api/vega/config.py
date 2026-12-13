@@ -8,7 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="VEGA_", env_file=".env", extra="ignore")
 
-    # dev 默认 SQLite；部署 内网主机 时切 postgresql+asyncpg://…
+    # dev 默认 SQLite；部署到服务器时切 postgresql+asyncpg://…
     database_url: str = "sqlite+aiosqlite:///./vega.db"
 
     # Fernet 密钥与登录 token 签名都从它派生，部署时必须换
@@ -66,7 +66,7 @@ class Settings(BaseSettings):
     runner_home: str = ""  # 空 = ~/vega-runner；测试/部署可指到别的目录
     # 项目常驻仓库统一根目录（空 = ~/vega-workspace）；worktree/docs 仍在 runner_home
     workspace_home: str = ""
-    # CRG 向量：内网 OpenAI 兼容嵌入服务（llama-server，qwen3-embedding 原生 1024 维，不校验模型名）
+    # CRG 向量：自建 OpenAI 兼容嵌入服务（llama-server，qwen3-embedding 原生 1024 维，不校验模型名）
     crg_embedding_base_url: str = "http://127.0.0.1:18083/v1"
     crg_embedding_model: str = "qwen3-embedding-0.6b-q8_0.gguf"
     crg_embedding_api_key: str = "local"  # 服务不鉴权，CRG 只要求非空

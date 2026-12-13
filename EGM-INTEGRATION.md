@@ -2,7 +2,7 @@
 
 > 目标：把 [google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model)（Apache-2.0）的**全部 7 个技能**接进 Vega 的「需求 → 方案 → 开发 → 评审 → 合入」链路，而不是只在聊天框里多一个 `/egm-draft`。
 >
-> 本文基于 EGM `main` 分支的实际 SKILL.md / 插件清单，以及 Vega 当前实现（`api/vega/runner.py`、`claude.py`、`routers/requirements.py`）。文中标 **[待验证]** 的条目是没有在 246 runner 上实测过的假设，落地前必须先用第 7 节的 spike 确认。
+> 本文基于 EGM `main` 分支的实际 SKILL.md / 插件清单，以及 Vega 当前实现（`api/vega/runner.py`、`claude.py`、`routers/requirements.py`）。文中标 **[待验证]** 的条目是没有在真实 runner 上实测过的假设，落地前必须先用第 7 节的 spike 确认。
 
 ---
 
@@ -233,7 +233,7 @@ class EgmReport(Base):
 **验证方式（不是「跑通测试」就算完）**：
 1. 单元层：`api/tests` 加 `egm_plan_args` / `egm_review_args` 的 argv 断言、artifact 目录越界写的失败用例；
 2. 集成层：mock claude 产出一份伪 `design_draft.md`，验证「读回 → 候选版本 → 人确认才定稿」；
-3. 真机：在 246 上跑一次完整 draft + review，人工核对报告里是否真的引用了设计文档的行号与仓库文件——这是唯一能判断「评委有没有真读」的证据；
+3. 真机：在部署好的 runner 上跑一次完整 draft + review，人工核对报告里是否真的引用了设计文档的行号与仓库文件——这是唯一能判断「评委有没有真读」的证据；
 4. 基线保护：故意让模型往仓库里写，确认任务失败且基线 `git status` 干净。
 
 ---
@@ -244,7 +244,7 @@ class EgmReport(Base):
 2. **slash 参数能否传 `Step=uninterrupted`**：不行就在 prompt 里用自然语言显式写「执行 preset 1：uninterrupted 全流程」，不要赌参数解析。
 3. **子代理在受限 `--allowedTools` 下能否继承只读工具**：用 `egm-review` 跑一份两页的假设计文档，确认 5 个评审员都产出了报告而不是「读不到文件」。
 
-> 本机当前无法执行 spike 1/3：本机 `claude` CLI 未登录（`Not logged in`），且 GitHub 直连 TLS 被断，EGM 源码只能经 `gh api` 读取。spike 必须在 246 runner 上做。
+> 本机当前无法执行 spike 1/3：本机 `claude` CLI 未登录（`Not logged in`），且 GitHub 直连 TLS 被断，EGM 源码只能经 `gh api` 读取。spike 必须在真实 runner 上做。
 
 ---
 

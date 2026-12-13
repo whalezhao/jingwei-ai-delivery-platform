@@ -57,7 +57,7 @@ ENV JAVA_HOME=/opt/java/openjdk \
     CLAUDE_CONFIG_DIR=/root/.claude-vega \
     IS_SANDBOX=1
 # claude 的 LSP 能力只从插件加载（settings.json 的 lspServers 运行时并不生效）。
-# 官方 marketplace 走 GitHub，内网主机 等环境连不上，所以只把这三个插件的定义内置进镜像；
+# 官方 marketplace 走 GitHub，受限网络等环境连不上，所以只把这三个插件的定义内置进镜像；
 # anthropics 市场名是官方保留名，本地副本改名 vega-plugins。
 COPY vendor/claude-plugins /opt/claude-plugins
 RUN mkdir -p "$CLAUDE_CONFIG_DIR" \

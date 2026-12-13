@@ -62,7 +62,7 @@ async def _rpc(method: str, body: dict, key: str, base: str) -> dict:
         "X-Tdai-User-Key": key,
     }
     try:
-        # hub 是内网服务，别走系统 HTTP 代理（mihomo 转发该请求直接回空 502）
+        # hub 是自建服务，别走系统 HTTP 代理（mihomo 转发该请求直接回空 502）
         async with httpx.AsyncClient(timeout=8.0, trust_env=False) as client:
             r = await client.post(
                 f"{base}/api/v1/meta/{method}",

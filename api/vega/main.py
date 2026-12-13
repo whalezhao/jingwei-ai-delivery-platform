@@ -79,7 +79,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="Vega 织女", version="1.0.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],  # 内网工具；web 与 api 同 nginx 部署后收紧
+        allow_origins=["*"],  # 内部工具；web 与 api 同 nginx 部署后收紧
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

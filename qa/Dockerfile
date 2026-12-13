@@ -4,7 +4,7 @@
 
 FROM python:3.13-slim-bookworm
 
-# ghcr.io 在部分内网/国内直连不通，装 PyPI 上的 uv（走构建时镜像源）
+# ghcr.io 在部分网络环境下直连不通，装 PyPI 上的 uv（走构建时镜像源）
 ARG UV_INDEX_URL=
 RUN if [ -n "$UV_INDEX_URL" ]; then pip install --no-cache-dir uv -i "$UV_INDEX_URL"; else pip install --no-cache-dir uv; fi
 

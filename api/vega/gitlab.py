@@ -104,7 +104,7 @@ class GitlabClient:
             "merge_requests_events": "merge_request" in events,
             "pipeline_events": "pipeline" in events,
             "job_events": False,
-            "enable_ssl_verification": False,  # 内网自签场景
+            "enable_ssl_verification": False,  # 私有网络自签场景
         }
         for hook in await self.list_webhooks(client, project_id):
             if hook.get("url") != url:
@@ -320,4 +320,4 @@ async def gather_concurrently(coro_factories: list, limit: int = _CONCURRENCY) -
 
 
 def client_ctx():
-    return httpx.AsyncClient(timeout=_TIMEOUT, verify=False)  # 内网自签；13.12 环境已知如此
+    return httpx.AsyncClient(timeout=_TIMEOUT, verify=False)  # 私有网络自签；13.12 环境已知如此
