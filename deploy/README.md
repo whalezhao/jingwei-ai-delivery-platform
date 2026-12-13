@@ -141,7 +141,7 @@ env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY docker compose bui
 - 全局 `client_max_body_size 20m`；`/api/v1/` 提到 32m，与 hub `MEMORY_MAX_BODY_BYTES` 对齐 [nginx.conf:client_max_body_size]。
 - `/api/` 必须保持 `proxy_http_version 1.1`、`Connection ""`、`proxy_buffering off`、`proxy_cache off`，SSE 才能逐条下发；3600s 超时防默认 60s 掐断 [nginx.conf:proxy_buffering]。
 - `/api/v1/` 是更长前缀，**不继承** `/api/` 的 SSE 设置（只设 Host，默认缓冲、600s 读超时）——需流式的接口不要挂 `/api/v1/` 下。
-- `/assets/` 本地优先经 `@am` 回源，避免面板静态资源与 VEGA `/assets` 冲突 [nginx.conf:try_files $uri $uri/ @am]。
+- `/assets/` 本地优先经 `@am` 回源，避免面板静态资源与 VEGA `/assets` 冲突 [nginx.conf:try_files $uri @am]。
 - 精确匹配 `= /am`、`= /logo.png` 优先于前缀；`/` 兜底 index.html [nginx.conf:location = /logo.png]。
 - 只有 `/api/` 与 `/webhooks/` 设 `X-Real-IP`/`X-Forwarded-For`；其余反代只有 Host。
 - 迁移脚本不随 api 启动执行，必须按 `./migrations/README.md` 日期顺序手工执行；是 `create_all` 不加列的补偿机制。

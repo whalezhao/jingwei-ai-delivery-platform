@@ -275,12 +275,17 @@ check() {
 }
 
 manual_rollback() {
-  local missing=$1
+  local missing=$1 step1
+  if [[ $MODE == ssh ]]; then
+    step1="ssh $SSH_TARGET"
+  else
+    step1="在目标机本机执行（无需 ssh）"
+  fi
   cat >&2 <<EOF
 
 无法用镜像 tag 自动回滚（缺少 rollback tag: ${missing}）。
 人工回滚步骤：
-  1) ssh $SSH_TARGET
+  1) $step1
   2) cd $REMOTE_DIR
   3) docker images | grep -E 'vega-(api|web|runner)'   # 找上一个可用镜像 ID
   4) docker tag <旧镜像ID或tag> vega-api:latest        # web、runner 同理

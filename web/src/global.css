@@ -110,7 +110,7 @@ body {
 /* ---------- 页面骨架 ----------
    页头交给 PageContainer ghost（标题/副标题/动作），这里只剩列表卡。 */
 
-/* 表格卡：白底 + 细边，同 aster-qa 的 ProTable 卡片 */
+/* 表格卡：白底 + 细边，同既有内部系统的 ProTable 卡片 */
 .page-card {
   background: var(--surface);
   border-radius: 14px;
