@@ -81,7 +81,10 @@ def test_plan_args_have_no_bare_bash():
     tools = args[args.index("--allowedTools") + 1].split(",")
     assert "Bash" not in tools
     assert {"Read", "Grep", "Glob", "LS"} <= set(tools)
+    # AM proxy 注入的 <knowledge_tools>/<skill_tools> 都要求用 Bash curl，不放行会每轮被审批拒
     assert any("memory-bridge" in t for t in tools)
+    assert any("skill-bridge" in t for t in tools)
+    assert f"Bash(curl *{get_settings().am_knowledge_base_url}/v3/tools/*)" in tools
 
 
 def test_plan_args_allow_crg_read_tools_and_cap_turns():
@@ -99,11 +102,13 @@ def test_plan_args_allow_crg_read_tools_and_cap_turns():
 
 
 def test_plan_args_permission_mode_opt_in():
-    """默认不带 --permission-mode（plan 模式会把寒暄当任务）；操作者选了才加。"""
+    """默认不带 --permission-mode（plan 模式会把寒暄当任务）；plan 也不透传。"""
     assert "--permission-mode" not in plan_args("sid", False)
     assert "--permission-mode" not in plan_args("sid", False, permission_mode="default")
-    args = plan_args("sid", False, permission_mode="plan")
-    assert args[args.index("--permission-mode") + 1] == "plan"
+    # CLI 2.1.3xx 无头 plan 的 auto 审批认不出自定义模型名，整轮工具被拦
+    assert "--permission-mode" not in plan_args("sid", False, permission_mode="plan")
+    args = plan_args("sid", False, permission_mode="acceptEdits")
+    assert args[args.index("--permission-mode") + 1] == "acceptEdits"
 
 
 async def test_plan_turn_runs_in_baseline(tmp_path, monkeypatch):

@@ -20,6 +20,7 @@ from ..jobs import (
     scan_projects,
     sync_members_and_match,
 )
+from ..llm import unsupported_model_message
 from ..reports import build_code_report, report_range
 from ..models import (
     DevGroup,
@@ -83,6 +84,11 @@ def group_to_out(
 def _apply(body: GroupIn | GroupUpd, group: DevGroup) -> None:
     s = get_settings().secret_key
     data = body.model_dump(exclude_unset=True, exclude={"regenerate_webhook_secret"})
+    # 与人员同一规则：proxy 只认部署登记过的模型，坏名字会让整轮 claude -p api_error
+    if data.get("llm_model"):
+        err = unsupported_model_message(data["llm_model"])
+        if err:
+            raise HTTPException(400, err)
     for k in (
         "name",
         "gitlab_base_url",

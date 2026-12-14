@@ -5,9 +5,15 @@ from __future__ import annotations
 from urllib.parse import quote
 
 from vega.auth import hash_password, parse_token, sign_token, verify_password
-from vega.config import get_settings
+from vega.config import context_window_for, get_settings
 from vega.crypto import decrypt, encrypt
-from vega.llm import LLMTarget, build_claude_env, resolve_llm
+from vega.llm import (
+    LLMTarget,
+    build_claude_env,
+    resolve_llm,
+    resolve_model,
+    unsupported_model_message,
+)
 from vega.models import DevGroup, Person
 from vega.octo import build_mentions
 
@@ -82,7 +88,7 @@ def test_resolve_llm_chain():
 
 
 def test_build_claude_env():
-    target = LLMTarget("http://up.llm/v1", "sk-up", "deepseek-x", "low", "person")
+    target = LLMTarget("http://up.llm/v1", "sk-up", "deepseek-v4.1-flash", "low", "person")
     env = build_claude_env(
         target, team_id="team-9", agent_id="agent-1", user_key="sk-mem-xxx"
     )
@@ -93,8 +99,8 @@ def test_build_claude_env():
     assert "x-agent-id: agent-1" in headers
     assert "p-url: http://up.llm/v1" in headers
     assert "p-api-key: sk-up" in headers
-    assert env["ANTHROPIC_MODEL"] == "deepseek-x"
-    assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "deepseek-x"  # 后台调用映射也要对齐，否则 404
+    assert env["ANTHROPIC_MODEL"] == "deepseek-v4.1-flash"
+    assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "deepseek-v4.1-flash"  # 后台调用映射也要对齐，否则 404
     assert env["VEGA_CLAUDE_EFFORT"] == "low"
 
     # 中文 team id 不能裸进 HTTP 头（claude CLI 会拒掉非 ASCII 头直接退出 1）
@@ -130,7 +136,25 @@ def test_context_window_per_model():
     assert win("qwen4-35b-a3b") == "262144"
     assert win("qwen3.8-flash-next") == "262144"
     assert win("deepseek-v4.1-flash") == "1048576"
-    assert win("未登记模型") == str(get_settings().claude_max_context_tokens)
+    # 未登记模型不走 env（会回退默认模型），窗口函数本身仍保留兜底窗口
+    assert win("未登记模型") == str(context_window_for(get_settings().am_default_model))
+    assert context_window_for("未登记模型") == get_settings().claude_max_context_tokens
+
+
+def test_unsupported_model_falls_back_and_is_rejected():
+    """未登记模型：运行期回退默认（避免整轮 api_error），保存期给可读错误。"""
+    assert resolve_model("workbuddy/deepseek-v4.1-flash") == get_settings().am_default_model
+    assert resolve_model("deepseek-v4.1-flash") == "deepseek-v4.1-flash"
+    assert resolve_model(None) == get_settings().am_default_model
+    env = build_claude_env(
+        LLMTarget(model="workbuddy/deepseek-v4.1-flash"), team_id=None, agent_id=None, user_key="k"
+    )
+    assert env["ANTHROPIC_MODEL"] == get_settings().am_default_model
+
+    msg = unsupported_model_message("workbuddy/deepseek-v4.1-flash")
+    assert msg and "workbuddy/deepseek-v4.1-flash" in msg
+    assert unsupported_model_message("deepseek-v4.1-flash") is None
+    assert unsupported_model_message(None) is None
 
 
 def test_build_claude_env_conversation_headers():

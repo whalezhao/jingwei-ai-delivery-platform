@@ -266,14 +266,23 @@ def plan_args(
     flag = "--resume" if resume else "--session-id"
     # 问答跑在常驻仓基线目录（多个任务共用的检出），Bash 不能整体放行：
     # 一条写命令就把基线弄脏，后续 fetch/checkout 全被本地改动挡住。
-    # 只留只读工具 + memory-bridge 的检索 curl（限定 agent-memory 代理地址）。
+    # 只留只读工具 + agent-memory 的检索 curl：memory-bridge（记忆）、skill-bridge
+    # （技能检索，proxy 默认只注入只读工具）、知识服务 /v3/tools（Wiki/CodeGraph 只读）。
+    # 后两个由 proxy 注入的 <skill_tools>/<knowledge_tools> 要求用 Bash curl，不放行
+    # 模型会反复试探、每次都被审批拒掉，白耗轮次。
     # 不用 --permission-mode plan：plan 模式的系统提示会要求「先调研仓库、产出计划」，
     # 一句「你好」也会被当成任务（实测跑 30 分钟去读 pom.xml）。只读由白名单保证。
     # am_url 由 runner 从任务 payload 的 claude_env 推出来，跟集成中心配置保持一致。
     am = (am_url or get_settings().am_base_url).rstrip("/")
+    kn = get_settings().am_knowledge_base_url.rstrip("/")
     argv = [
         "--allowedTools",
-        f"Read,Grep,Glob,LS,LSP,{_CRG_READ_TOOLS},{_GIT_READ},Bash(curl *{am}/memory-bridge/*)",
+        (
+            f"Read,Grep,Glob,LS,LSP,{_CRG_READ_TOOLS},{_GIT_READ},"
+            f"Bash(curl *{am}/memory-bridge/*),"
+            f"Bash(curl *{am}/skill-bridge/*),"
+            f"Bash(curl *{kn}/v3/tools/*)"
+        ),
         *_SETTING_SOURCES,
         "--max-turns",
         "80",
@@ -324,6 +333,7 @@ def egm_plan_args(
     """
     flag = "--resume" if resume else "--session-id"
     am = (am_url or get_settings().am_base_url).rstrip("/")
+    kn = get_settings().am_knowledge_base_url.rstrip("/")
     art = _rule_path(artifact_dir)
     return [
         "--allowedTools",
@@ -339,7 +349,10 @@ def egm_plan_args(
                 _GIT_READ,
                 f"Write({art}/**)",
                 f"Edit({art}/**)",
+                # 与 plan_args 同理：proxy 注入的检索通道都用 Bash curl
                 f"Bash(curl *{am}/memory-bridge/*)",
+                f"Bash(curl *{am}/skill-bridge/*)",
+                f"Bash(curl *{kn}/v3/tools/*)",
             ]
         ),
         *_SETTING_SOURCES,

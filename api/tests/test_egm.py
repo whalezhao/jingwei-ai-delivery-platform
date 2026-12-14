@@ -35,6 +35,10 @@ def test_egm_args_are_shaped_for_the_skills():
 
     # 方案轮放开 git 只读（查历史/跨分支），评审与项目任务不开
     assert "Bash(git log *)" in _tools(egm_plan_args("sid", False, "/tmp/art"))
+    # AM proxy 注入的技能/知识检索通道同样是 Bash curl，不放行会被反复拒绝
+    egm_tools = _tools(egm_plan_args("sid", False, "/tmp/art"))
+    assert any("skill-bridge" in t for t in egm_tools)
+    assert f"Bash(curl *{get_settings().am_knowledge_base_url}/v3/tools/*)" in egm_tools
 
     # 写权限只落在产物目录；bootstrap 另外只放任务独占 worktree
     assert any(t.startswith("Write(") and t.endswith("/art/**)") for t in _tools(egm_plan_args("sid", False, "/tmp/art")))
@@ -449,7 +453,7 @@ async def test_project_egm_job_uses_triggering_person_llm(client, db, seeded):
     await _login(client, db, seeded)
     person = seeded["person"]
     person.llm_base_url = "http://person.llm/v1"
-    person.llm_model = "p-model"
+    person.llm_model = "deepseek-v4.1-flash"
     person.llm_api_key_enc = encrypt(get_settings().secret_key, "sk-person")
     await db.commit()
 
@@ -463,7 +467,7 @@ async def test_project_egm_job_uses_triggering_person_llm(client, db, seeded):
     env = json.loads(decrypt(get_settings().secret_key, task.secrets))["claude_env"]
     assert "p-url: http://person.llm/v1" in env["ANTHROPIC_CUSTOM_HEADERS"]
     assert "p-api-key: sk-person" in env["ANTHROPIC_CUSTOM_HEADERS"]
-    assert env["ANTHROPIC_MODEL"] == "p-model"
+    assert env["ANTHROPIC_MODEL"] == "deepseek-v4.1-flash"
     task.status = "done"
     await db.commit()
 

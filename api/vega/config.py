@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     am_base_url: str = "http://127.0.0.1:8096"
     # agent-memory hub（面板/管理 API：团队与专家列表）
     am_hub_base_url: str = "http://127.0.0.1:8125"
+    # agent-memory 知识服务（Wiki / CodeGraph）：proxy 注入的 <knowledge_tools>
+    # 让模型 curl {base}/v3/tools/*；plan 白名单按此地址放行（服务端只读）。
+    # 必须与 AM 侧 KNOWLEDGE_PUBLIC_BASE_URL 同址（不含 /v3）。
+    am_knowledge_base_url: str = "http://127.0.0.1:8424"
     am_space_id: str = "default"
     am_user_key: str = ""  # 平台公共业务用户 user_key（sk-mem-…），人员未绑定 am_user_key 时兜底
     # 兜底层模型（person/group 均未配置时）：am proxy 不映射 claude 原生模型名，

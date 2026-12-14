@@ -1,16 +1,31 @@
 """agent-memory 下拉数据源：转发 hub meta RPC 的薄代理。"""
 
+import pytest
+
+from vega.models import AppSetting
 from vega.routers import am as am_router
 
 
-async def test_am_teams_and_agents(client, admin_client, monkeypatch):
+@pytest.fixture
+async def am_on(db):
+    """集成中心开关默认关；下拉接口只在开启后才转发 RPC。"""
+    db.add(AppSetting(key=am_router.AM_ENABLED_KEY, value="1"))
+    await db.commit()
+    yield
+    row = await db.get(AppSetting, am_router.AM_ENABLED_KEY)
+    if row:
+        await db.delete(row)
+        await db.commit()
+
+
+async def test_am_teams_and_agents(client, admin_client, monkeypatch, am_on):
     # 未登录 401
     r = await client.get("/api/am/teams")
     assert r.status_code == 401
 
     calls = []
 
-    async def fake_rpc(method, body, key):
+    async def fake_rpc(method, body, key, base):
         calls.append((method, body))
         if method == "team/list":
             return {
@@ -39,8 +54,8 @@ async def test_am_teams_and_agents(client, admin_client, monkeypatch):
     assert calls[1][1]["team_id"] == "team-a"
 
 
-async def test_am_rpc_error_maps_502(admin_client, monkeypatch):
-    async def bad_rpc(method, body, key):
+async def test_am_rpc_error_maps_502(admin_client, monkeypatch, am_on):
+    async def bad_rpc(method, body, key, base):
         from fastapi import HTTPException
 
         raise HTTPException(502, "agent-memory team/list 失败：upstream down")

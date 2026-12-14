@@ -9,6 +9,7 @@ p-url/p-api-key 由 proxy 决定上游协议与鉴权头，本系统不感知。
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from urllib.parse import quote
@@ -16,6 +17,8 @@ from urllib.parse import quote
 from .config import context_window_for, get_settings
 from .crypto import decrypt
 from .models import DevGroup, Person
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -65,6 +68,39 @@ def am_user_key(person: Person | None) -> str:
     return get_settings().am_user_key
 
 
+def supported_model_names() -> list[str]:
+    """部署认可的模型名：兜底模型 + 已登记上下文窗口的模型。
+
+    窗口表不只是用量口径——proxy 只认它定价表里登记的名字，未登记的名字会让
+    claude -p 整轮 api_error。两者都靠 .env 声明，这里合并成一份校验清单。
+    """
+    s = get_settings()
+    return [s.am_default_model, *s.claude_model_context_windows]
+
+
+def unsupported_model_message(model: str | None) -> str | None:
+    """不在部署支持列表时返回可读错误（含模型名）；空值和已登记模型返回 None。"""
+    if not model:
+        return None
+    known = supported_model_names()
+    if model in known:
+        return None
+    return (
+        f"模型 {model!r} 不在部署支持的模型列表中（可用: {', '.join(known)}）；"
+        f"请改选已支持的模型、清空 llm_model 使用默认 {known[0]}，"
+        f"或先在 VEGA_CLAUDE_MODEL_CONTEXT_WINDOWS 登记该模型"
+    )
+
+
+def resolve_model(model: str | None) -> str:
+    """未登记的模型名回退默认，避免 claude -p 整轮 api_error。"""
+    s = get_settings()
+    if model and model != s.am_default_model and model not in s.claude_model_context_windows:
+        log.warning("模型 %r 不在部署支持列表，回退默认 %r", model, s.am_default_model)
+        return s.am_default_model
+    return model or s.am_default_model
+
+
 def build_claude_env(
     target: LLMTarget,
     *,
@@ -106,8 +142,9 @@ def build_claude_env(
     # 显式要 identity，让上游不压缩。
     headers.append("accept-encoding: identity")
 
-    # 兜底层：proxy 不认 claude 原生模型名，须显式指定其默认模型
-    model = target.model or s.am_default_model
+    # 兜底层：proxy 不认 claude 原生模型名，须显式指定其默认模型。
+    # 人员/组配了未登记的模型名会让整轮 claude -p api_error，这里回退默认。
+    model = resolve_model(target.model)
     env = {
         "ANTHROPIC_BASE_URL": f"{s.am_base_url.rstrip('/')}/claude-code/{s.am_space_id}",
         "ANTHROPIC_API_KEY": user_key,

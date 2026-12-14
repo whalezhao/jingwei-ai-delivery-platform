@@ -19,10 +19,15 @@ async def test_full_crud_flow(admin_client, client, db, seeded):
     assert lisi["has_llm_key"] is False
 
     # 人员 LLM 配置：写不读（key 不回显）
-    r = await c.put(f"/api/people/{lisi['id']}", json={"llm_base_url": "http://x/v1", "llm_api_key": "sk-x", "llm_model": "m1"})
+    r = await c.put(f"/api/people/{lisi['id']}", json={"llm_base_url": "http://x/v1", "llm_api_key": "sk-x", "llm_model": "deepseek-v4.1-flash"})
     assert r.status_code == 200
     assert "llm_api_key" not in r.json()
     assert r.json()["has_llm_key"] is True
+
+    # 未登记的模型名保存即报错，错误里点名模型（避免运行期整轮 api_error）
+    r = await c.put(f"/api/people/{lisi['id']}", json={"llm_model": "workbuddy/deepseek-v4.1-flash"})
+    assert r.status_code == 400
+    assert "workbuddy/deepseek-v4.1-flash" in r.text
 
     # 研发组
     r = await c.post(
@@ -263,7 +268,7 @@ async def test_octo_global_bot_token_roundtrip(admin_client):
     # 群列表：没 token 时直接给原因，不发网络请求
     r = await admin_client.get("/api/integrations/octo-groups")
     assert r.status_code == 200, r.text
-    assert r.json()["items"] == [] and "token" in (r.json()["error"] or "")
+    assert r.json()["items"] == [] and "VEGA_OCTO_API_URL" in (r.json()["error"] or "")
 
 
 async def test_self_service_edit_scope(admin_client, client, db, seeded):

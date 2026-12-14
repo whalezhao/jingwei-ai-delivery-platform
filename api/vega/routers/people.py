@@ -12,6 +12,7 @@ from ..config import get_settings
 from ..crypto import decrypt, encrypt
 from ..db import get_db
 from ..gitlab import GitlabClient
+from ..llm import unsupported_model_message
 from ..models import GroupMember, Person, PersonGitlabAccount
 from ..schemas import GitlabAccountIn, GitlabAccountOut, PersonIn, PersonOut, PersonUpd
 from . import person_to_out
@@ -25,6 +26,11 @@ AVATARS = {f"a{i}" for i in range(1, 13)}
 def _apply(body: PersonIn | PersonUpd, person: Person) -> None:
     s = get_settings().secret_key
     data = body.model_dump(exclude_unset=True)
+    # 保存即校验模型名：proxy 只认部署登记过的模型，坏名字会让整轮 claude -p api_error
+    if data.get("llm_model"):
+        err = unsupported_model_message(data["llm_model"])
+        if err:
+            raise HTTPException(400, err)
     for k in ("name", "username", "gitlab_username", "gitlab_email", "is_admin", "llm_base_url", "llm_model", "octo_uid"):
         if k in data and data[k] is not None:
             setattr(person, k, data[k])
