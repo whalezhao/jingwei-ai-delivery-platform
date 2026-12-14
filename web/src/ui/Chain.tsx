@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Check, ChevronDown, CircleStop, FileText, LoaderCircle, X } from "lucide-react";
+import i18n from "../i18n";
 
 /**
  * 思考链（替代旧 ThoughtChain）：一行一个过程节点，可折叠节点点开看
@@ -26,6 +27,10 @@ const STATUS_ICON: Record<ChainStatus, ReactNode> = {
   abort: <CircleStop size={14} />,
 };
 
+/** 一次最多上屏的过程行数：几百条工具/思考事件全量挂 DOM 会拖慢滚动与展开，
+ *  更早的行先收起来，点一行按钮再全量展开。 */
+const ROWS_WINDOW = 120;
+
 export function Chain({
   items,
   expandedKeys = [],
@@ -35,9 +40,17 @@ export function Chain({
   expandedKeys?: string[];
   onExpand?: (keys: string[]) => void;
 }) {
+  const [showAll, setShowAll] = useState(false);
+  const hidden = !showAll && items.length > ROWS_WINDOW ? items.length - ROWS_WINDOW : 0;
+  const shown = hidden ? items.slice(hidden) : items;
   return (
     <div className="tc-chain">
-      {items.map((it) => {
+      {hidden > 0 && (
+        <button type="button" className="tc-chain-more" onClick={() => setShowAll(true)}>
+          {i18n.t("reqChat.chainEarlier", { n: hidden })}
+        </button>
+      )}
+      {shown.map((it) => {
         const open = expandedKeys.includes(it.key);
         const collapsible = !!it.collapsible && it.content != null;
         const toggle = () => {

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import Page from "../Page";
 import {
@@ -97,6 +97,9 @@ interface Msg {
 
 const MAX_ATTACHMENTS = 10;
 const MAX_ATTACHMENT_MB = 10;
+
+/** 回复里带可点提问块（最后一条可点的 ask 消息判定用）。 */
+const ASK_BLOCK_RE = /<!--\s*vega:ask:begin\s*-->/i;
 
 /** 问答选择框（Claude ask 的前端呈现）：一个问题 + 若干可点选项，悬在输入框上方。 */
 interface Ask {
@@ -1136,6 +1139,33 @@ export function splitPlanBlocks(text: string): Block[] {
   return out;
 }
 
+/** SSE 重连的全量回放 → 状态：按消息 id 复用未变化的对象，未变的历史消息
+ *  保持引用，memo 边界才不会因一次重连把所有 Markdown/思考链全部重渲。
+ *  shortcut: 只比浅字段（内容/事件数/附件数）；后端消息创建后不再改写才成立。 */
+export function mergeReplay(prev: Msg[], replay: Msg[]): Msg[] {
+  const byId = new Map(prev.map((m) => [m.id, m]));
+  let changed = prev.length !== replay.length;
+  const out = replay.map((m, i) => {
+    const p = byId.get(m.id);
+    const same =
+      p &&
+      p.role === m.role &&
+      p.content === m.content &&
+      (p.events?.length ?? 0) === (m.events?.length ?? 0) &&
+      (p.attachments?.length ?? 0) === (m.attachments?.length ?? 0) &&
+      p.team_id === m.team_id &&
+      p.agent_id === m.agent_id;
+    if (same) {
+      // 顺序也一致时整条数组可以直接复用，让 React 的 setState 直接 bail out
+      if (prev[i] !== p) changed = true;
+      return p;
+    }
+    changed = true;
+    return m;
+  });
+  return changed ? out : prev;
+}
+
 /** AI 回复正文：方案 / 需求文档块渲染成卡片（带「采用」按钮），提问块渲染成可选项卡片。 */
 const AssistantBody = memo(function AssistantBody({
   text,
@@ -1249,6 +1279,135 @@ export const TurnChain = memo(function TurnChain({
   return (
     <div className="rc-process">
       <Chain items={items} expandedKeys={expandedKeys} onExpand={onExpand} />
+    </div>
+  );
+});
+
+/** 消息气泡外壳：历史与实时气泡共用，头像/名字/气泡结构保持一致。 */
+function MsgShell({
+  role,
+  me,
+  children,
+}: {
+  role: string;
+  me: { name: string; avatar: string | null } | null;
+  children: React.ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className={`rc-msg ${role}`}>
+      <span className="rc-msg-avatar">
+        {role === "user" ? (
+          <PersonAvatar name={me?.name} avatar={me?.avatar} size={26} />
+        ) : (
+          <LogoMark size={26} simplified />
+        )}
+      </span>
+      <div className="rc-msg-body">
+        <div className="rc-bubble-name">
+          {role === "assistant"
+            ? t("reqChat.aiName")
+            : me?.name || localStorage.getItem("vega_user") || ""}
+        </div>
+        <div className="rc-msg-content">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+type MsgRowProps = {
+  m: Msg;
+  canPick: boolean;
+  onPick: (label: string) => void;
+  onAdopt?: (md: string) => Promise<void>;
+  onAdoptDoc?: (md: string) => Promise<void>;
+  me: { name: string; avatar: string | null } | null;
+};
+
+/** 单条历史消息：memo 到消息级，流式增量与实时事件不再重渲历史。
+ *  回调必须传父组件的稳定引用（pickStable / adoptPlanStable），memo 才生效。 */
+const MsgRow = memo(function MsgRow({ m, canPick, onPick, onAdopt, onAdoptDoc, me }: MsgRowProps) {
+  return (
+    <MsgShell role={m.role} me={me}>
+      {m.role === "assistant" ? (
+        <>
+          {!!m.events?.length && <TurnChain evts={m.events} prefix={`m${m.id}`} />}
+          <AssistantBody
+            text={m.content}
+            onAdopt={onAdopt}
+            onAdoptDoc={onAdoptDoc}
+            onPick={canPick ? onPick : undefined}
+          />
+        </>
+      ) : (
+        <div>
+          {m.content}
+          {!!m.attachments?.length && (
+            <div style={{ marginTop: 6, display: "flex", gap: 4, flexWrap: "wrap" }}>
+              {m.attachments.map((a, i) => (
+                <Badge key={`${a.id}-${a.filename}-${i}`} tone="neutral">
+                  <Paperclip size={12} />
+                  {a.filename}
+                </Badge>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </MsgShell>
+  );
+});
+
+/** 历史消息列表：msgs 及其标量开关不变时整段跳过渲染，
+ *  流式 tick / 实时事件 / 工具进度只更新它们自己的状态。 */
+const MsgList = memo(function MsgList({
+  msgs,
+  askId,
+  canPick,
+  onPick,
+  onAdopt,
+  onAdoptDoc,
+  me,
+}: {
+  msgs: Msg[];
+  askId?: number;
+  canPick: boolean;
+  onPick: (label: string) => void;
+  onAdopt?: (md: string) => Promise<void>;
+  onAdoptDoc?: (md: string) => Promise<void>;
+  me: { name: string; avatar: string | null } | null;
+}) {
+  return (
+    <>
+      {msgs.map((m) => (
+        <MsgRow
+          key={m.id}
+          m={m}
+          canPick={canPick && m.id === askId}
+          onPick={onPick}
+          onAdopt={onAdopt}
+          onAdoptDoc={onAdoptDoc}
+          me={me}
+        />
+      ))}
+    </>
+  );
+});
+
+/** 右侧方案预览正文：memo 住 react-markdown，流式 tick / 实时事件
+ *  不再重解析整份方案（内容与批注 components 不变就跳过）。 */
+const PreviewMarkdown = memo(function PreviewMarkdown({
+  content,
+  components,
+}: {
+  content: string;
+  components?: any;
+}) {
+  return (
+    <div className="md-body">
+      <Markdown remarkPlugins={[remarkGfm]} components={components}>
+        {content}
+      </Markdown>
     </div>
   );
 });
@@ -1508,7 +1667,8 @@ export default function RequirementChat() {
               failures = 0;
               if (evt.type === "message") replay.push(evt);
               else if (evt.type === "ready") {
-                setMsgs(replay);
+                // 增量合并：重连回来的消息内容没变就沿用旧对象，不把整段历史重新渲染
+                setMsgs((prev) => mergeReplay(prev, replay));
                 setErr("");
                 // 上下文环：回放里最后一条 usage 事件即本模式最新的用量
                 let lastUsage: any = null;
@@ -1945,6 +2105,12 @@ export default function RequirementChat() {
   const adoptDocRef = useRef(adoptDoc);
   adoptDocRef.current = adoptDoc;
   const adoptDocStable = useCallback((c: string) => adoptDocRef.current(c), []);
+  // 「点提问选项 = 发言」同理：回调不稳定的那一轮会让全部历史气泡的 memo 失效
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const pickStable = useCallback((label: string) => {
+    void sendRef.current(label);
+  }, []);
 
   const doFinalizePlan = async (v: any) => {
     try {
@@ -2005,10 +2171,15 @@ export default function RequirementChat() {
         ? t("reqChat.claimHintFinalized")
         : t("reqChat.claimHintUnfinalized");
 
-  // 只有最后一条带提问的 AI 回复可点：之后的失败提示等消息不该把还挂着的提问锁死
-  const lastAskId = [...msgs]
-    .reverse()
-    .find((m) => m.role === "assistant" && /<!--\s*vega:ask:begin\s*-->/i.test(m.content || ""))?.id;
+  // 只有最后一条带提问的 AI 回复可点：之后的失败提示等消息不该把还挂着的提问锁死。
+  // 每条内容可达 1MB，不能每次流式 tick 都正则在全部历史上扫一遍。
+  const lastAskId = useMemo(() => {
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if (m.role === "assistant" && ASK_BLOCK_RE.test(m.content || "")) return m.id;
+    }
+    return undefined;
+  }, [msgs]);
   // 评审是独立任务：主对话的 busy 不亮，靠 running 的评审记录判断这批事件还在跑
   const reviewRunning = reviews.some((r) => r.status === "running");
   const liveTurn = !!(busy || streaming || (reviewRunning && liveEvts.length > 0));
@@ -2122,82 +2293,16 @@ export default function RequirementChat() {
     ? ctxUsage.input + ctxUsage.cache_read + ctxUsage.cache_create + ctxUsage.output
     : 0;
   const ctxPct = ctxUsage?.window ? Math.min(100, Math.round((ctxUsed / ctxUsage.window) * 100)) : 0;
-  // 消息 → 气泡：一轮 AI 回复只占一个气泡，思考链在上、回答在下（同 Claude 等主流对话形态）
-  const bubbles: any[] = [];
-  msgs.forEach((m) => {
-    const body =
-      m.role === "assistant" ? (
-        <AssistantBody
-          text={m.content}
-          onAdopt={chatMode === "plan" ? adoptPlanStable : undefined}
-          onAdoptDoc={chatMode === "requirement" ? adoptDocStable : undefined}
-          onPick={
-            chatable && !busy && !streaming && m.id === lastAskId ? (label) => send(label) : undefined
-          }
-        />
-      ) : (
-        <div>
-          {m.content}
-          {!!m.attachments?.length && (
-            <div style={{ marginTop: 6, display: "flex", gap: 4, flexWrap: "wrap" }}>
-              {m.attachments.map((a, i) => (
-                <Badge key={`${a.id}-${a.filename}-${i}`} tone="neutral">
-                  <Paperclip size={12} />
-                  {a.filename}
-                </Badge>
-              ))}
-            </div>
-          )}
-        </div>
-      );
-    bubbles.push({
-      key: String(m.id),
-      role: m.role,
-      content:
-        m.role === "assistant" && m.events?.length ? (
-          <>
-            <TurnChain evts={m.events} prefix={`m${m.id}`} />
-            {body}
-          </>
-        ) : (
-          body
-        ),
-    });
-  });
-
-  // 本轮直播：等待首字节 / 流式回答 / 实时思考链同处一个气泡，答案直接长在链下面；
-  // 本轮结束（plan_done）后清空实时态，改由落库事件随消息回放，刷新也不丢
-  if (busy || streaming || liveEvts.length > 0 || subs.length > 0) {
-    bubbles.push({
-      key: "__live",
-      role: "assistant",
-      content: (
-        <>
-          {(liveEvts.length > 0 || subs.length > 0) && (
-            <TurnChain
-              evts={liveEvts}
-              prefix="live"
-              live={liveTurn}
-              subs={subs}
-              thinkTokens={thinkTokens}
-            />
-          )}
-          {streaming ? (
-            <AssistantBody
-              text={streaming}
-              onAdopt={chatMode === "plan" ? adoptPlan : undefined}
-              onAdoptDoc={chatMode === "requirement" ? adoptDoc : undefined}
-            />
-          ) : (
-            busy && <LoadingWait />
-          )}
-        </>
-      ),
-    });
-  }
+  // 采用回调按当前阶段固定引用；流式/实时事件期间不变，历史消息的 memo 才不失效
+  const msgOnAdopt = chatMode === "plan" ? adoptPlanStable : undefined;
+  const msgOnAdoptDoc = chatMode === "requirement" ? adoptDocStable : undefined;
 
   // 主/子代理状态板：本轮有子代理才占地方；只有主会话时仅在被拦/等人时露出
-  const agentRows = agentBoard(liveEvts, liveTurn);
+  const agentRows = useMemo(
+    () => agentBoard(liveEvts, liveTurn),
+    // 事件与等待态之外，语言切换也要重算（标签是翻译文案）
+    [liveEvts, liveTurn, i18n.language],
+  );
   const showAgentBoard =
     chatable &&
     liveEvts.length > 0 &&
@@ -2216,15 +2321,24 @@ export default function RequirementChat() {
           r.findings.length > 0,
       )
     : null;
-  const planAnno = annoReview ? groupFindings(previewPlan.content, annoReview.findings as Finding[]) : null;
-  const annoComponents = planAnno
-    ? {
-        h1: headingWithAnno("h1", planAnno.byHeading, annoOpen, setAnnoOpen),
-        h2: headingWithAnno("h2", planAnno.byHeading, annoOpen, setAnnoOpen),
-        h3: headingWithAnno("h3", planAnno.byHeading, annoOpen, setAnnoOpen),
-        h4: headingWithAnno("h4", planAnno.byHeading, annoOpen, setAnnoOpen),
-      }
-    : undefined;
+  // 方案正文可能上百万字符：批注分组与 components 都按内容/展开态缓存，
+  // 否则每次流式 tick 都会让右侧 react-markdown 重解析整份方案
+  const planAnno = useMemo(
+    () => (annoReview ? groupFindings(previewPlan.content, annoReview.findings as Finding[]) : null),
+    [annoReview, previewPlan?.content],
+  );
+  const annoComponents = useMemo(
+    () =>
+      planAnno
+        ? {
+            h1: headingWithAnno("h1", planAnno.byHeading, annoOpen, setAnnoOpen),
+            h2: headingWithAnno("h2", planAnno.byHeading, annoOpen, setAnnoOpen),
+            h3: headingWithAnno("h3", planAnno.byHeading, annoOpen, setAnnoOpen),
+            h4: headingWithAnno("h4", planAnno.byHeading, annoOpen, setAnnoOpen),
+          }
+        : undefined,
+    [planAnno, annoOpen],
+  );
 
   // 注入 AI 上下文的文件卡片：定稿文档（无定稿取最新版）+ 最新方案快照
   const ctxDoc = docs.find((d) => d.is_final) || docs[docs.length - 1];
@@ -2428,25 +2542,39 @@ export default function RequirementChat() {
               )}
               {(msgs.length > 0 || busy || streaming) && (
                 <div className="rc-msgs" ref={msgsRef}>
-                  {bubbles.map((b) => (
-                    <div key={b.key} className={`rc-msg ${b.role}`}>
-                      <span className="rc-msg-avatar">
-                        {b.role === "user" ? (
-                          <PersonAvatar name={me?.name} avatar={me?.avatar} size={26} />
-                        ) : (
-                          <LogoMark size={26} simplified />
-                        )}
-                      </span>
-                      <div className="rc-msg-body">
-                        <div className="rc-bubble-name">
-                          {b.role === "assistant"
-                            ? t("reqChat.aiName")
-                            : me?.name || localStorage.getItem("vega_user") || ""}
-                        </div>
-                        <div className="rc-msg-content">{b.content}</div>
-                      </div>
-                    </div>
-                  ))}
+                  <MsgList
+                    msgs={msgs}
+                    askId={lastAskId}
+                    canPick={chatable && !busy && !streaming}
+                    onPick={pickStable}
+                    onAdopt={msgOnAdopt}
+                    onAdoptDoc={msgOnAdoptDoc}
+                    me={me}
+                  />
+                  {/* 本轮直播：等待首字节 / 流式回答 / 实时思考链同处一个气泡，
+                      答案直接长在链下面；plan_done 后清空实时态，改由落库事件回放 */}
+                  {(busy || streaming || liveEvts.length > 0 || subs.length > 0) && (
+                    <MsgShell role="assistant" me={me}>
+                      {(liveEvts.length > 0 || subs.length > 0) && (
+                        <TurnChain
+                          evts={liveEvts}
+                          prefix="live"
+                          live={liveTurn}
+                          subs={subs}
+                          thinkTokens={thinkTokens}
+                        />
+                      )}
+                      {streaming ? (
+                        <AssistantBody
+                          text={streaming}
+                          onAdopt={msgOnAdopt}
+                          onAdoptDoc={msgOnAdoptDoc}
+                        />
+                      ) : (
+                        busy && <LoadingWait />
+                      )}
+                    </MsgShell>
+                  )}
                 </div>
               )}
               {err && (
@@ -2985,9 +3113,7 @@ export default function RequirementChat() {
                         )}
                       </div>
                     )}
-                    <div className="md-body">
-                      <Markdown remarkPlugins={[remarkGfm]} components={annoComponents as any}>{previewPlan.content}</Markdown>
-                    </div>
+                    <PreviewMarkdown content={previewPlan.content} components={annoComponents} />
                   </div>
                 </>
               ) : req.status === "pool" ? (

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Loader } from "./motion/loader";
@@ -16,7 +16,7 @@ export interface DocMeta {
   version?: number;
 }
 
-export default function DocPreview({ reqId, doc }: { reqId: number; doc: DocMeta }) {
+function DocPreview({ reqId, doc }: { reqId: number; doc: DocMeta }) {
   const [md, setMd] = useState<string | null>(null);
   const [html, setHtml] = useState<string | null>(null);
   const [text, setText] = useState<string | null>(null);
@@ -74,3 +74,6 @@ export default function DocPreview({ reqId, doc }: { reqId: number; doc: DocMeta
     <pre className="txt-body">{text}</pre>
   );
 }
+
+/** 请求文档内容一次、渲染一版：props 不变时父页面的流式刷新不再重渲（避免 Markdown 重解析）。 */
+export default memo(DocPreview);

@@ -861,6 +861,7 @@ export const en = {
     answerAfterTurn: "You can answer after this turn ends",
     thinkingTokens: "Thinking · ~{{n}} tokens",
     toolUsage: "{{n}} tools · {{tokens}}k tokens",
+    chainEarlier: "Show {{n}} earlier steps",
     organizing: "Preparing the question…",
     blockDoc: "📄 Requirement doc",
     blockPlan: "📋 Plan",

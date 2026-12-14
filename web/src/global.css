@@ -2355,6 +2355,20 @@ a.wb-chip.live:hover {
   border-radius: 0;
   background: transparent;
 }
+/* 长链窗口化后「展开更早」的行，样式贴近普通链头 */
+.tc-chain-more {
+  display: block;
+  width: 100%;
+  padding: 2px 0 10px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+}
+.tc-chain-more:hover { color: var(--accent); }
 .tc-chain-node {
   display: flex;
   align-items: flex-start;

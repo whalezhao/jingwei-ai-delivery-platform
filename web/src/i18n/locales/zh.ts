@@ -853,6 +853,7 @@ export const zh = {
     answerAfterTurn: "本轮结束后可回答",
     thinkingTokens: "思考中 · ~{{n}} tokens",
     toolUsage: "{{n}} 工具 · {{tokens}}k tokens",
+    chainEarlier: "展开更早的 {{n}} 条过程记录",
     organizing: "正在整理问题…",
     blockDoc: "📄 需求文档",
     blockPlan: "📋 方案",
