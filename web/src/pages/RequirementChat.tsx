@@ -2112,6 +2112,56 @@ export default function RequirementChat() {
     void sendRef.current(label);
   }, []);
 
+  // 以下 hook 必须在所有 early return 之前执行：首屏 req 未到会提前 return，
+  // 若 hook 排在 return 之后，数据到达时 hook 数量变化会触发 React #310。
+  // 只有最后一条带提问的 AI 回复可点：之后的失败提示等消息不该把还挂着的提问锁死。
+  // 每条内容可达 1MB，不能每次流式 tick 都正则在全部历史上扫一遍。
+  const lastAskId = useMemo(() => {
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const m = msgs[i];
+      if (m.role === "assistant" && ASK_BLOCK_RE.test(m.content || "")) return m.id;
+    }
+    return undefined;
+  }, [msgs]);
+  // 评审是独立任务：主对话的 busy 不亮，靠 running 的评审记录判断这批事件还在跑
+  const reviewRunning = reviews.some((r) => r.status === "running");
+  const liveTurn = !!(busy || streaming || (reviewRunning && liveEvts.length > 0));
+  // 主/子代理状态板：本轮有子代理才占地方；只有主会话时仅在被拦/等人时露出
+  const agentRows = useMemo(
+    () => agentBoard(liveEvts, liveTurn),
+    // 事件与等待态之外，语言切换也要重算（标签是翻译文案）
+    [liveEvts, liveTurn, i18n.language],
+  );
+  const previewPlan = preview?.type === "plan" ? preview.data : null;
+  // 当前预览版本的最近一次完成评审 → 文档批注；范围对不上章节的归入文档级。
+  const annoReview = previewPlan
+    ? reviews.find(
+        (r) =>
+          r.status === "done" &&
+          r.plan_version_id === previewPlan.id &&
+          Array.isArray(r.findings) &&
+          r.findings.length > 0,
+      )
+    : null;
+  // 方案正文可能上百万字符：批注分组与 components 都按内容/展开态缓存，
+  // 否则每次流式 tick 都会让右侧 react-markdown 重解析整份方案
+  const planAnno = useMemo(
+    () => (annoReview ? groupFindings(previewPlan.content, annoReview.findings as Finding[]) : null),
+    [annoReview, previewPlan?.content],
+  );
+  const annoComponents = useMemo(
+    () =>
+      planAnno
+        ? {
+            h1: headingWithAnno("h1", planAnno.byHeading, annoOpen, setAnnoOpen),
+            h2: headingWithAnno("h2", planAnno.byHeading, annoOpen, setAnnoOpen),
+            h3: headingWithAnno("h3", planAnno.byHeading, annoOpen, setAnnoOpen),
+            h4: headingWithAnno("h4", planAnno.byHeading, annoOpen, setAnnoOpen),
+          }
+        : undefined,
+    [planAnno, annoOpen],
+  );
+
   const doFinalizePlan = async (v: any) => {
     try {
       await api(`/api/requirements/${reqId}/plan-versions/${v.id}/finalize`, { method: "POST" });
@@ -2171,18 +2221,6 @@ export default function RequirementChat() {
         ? t("reqChat.claimHintFinalized")
         : t("reqChat.claimHintUnfinalized");
 
-  // 只有最后一条带提问的 AI 回复可点：之后的失败提示等消息不该把还挂着的提问锁死。
-  // 每条内容可达 1MB，不能每次流式 tick 都正则在全部历史上扫一遍。
-  const lastAskId = useMemo(() => {
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      const m = msgs[i];
-      if (m.role === "assistant" && ASK_BLOCK_RE.test(m.content || "")) return m.id;
-    }
-    return undefined;
-  }, [msgs]);
-  // 评审是独立任务：主对话的 busy 不亮，靠 running 的评审记录判断这批事件还在跑
-  const reviewRunning = reviews.some((r) => r.status === "running");
-  const liveTurn = !!(busy || streaming || (reviewRunning && liveEvts.length > 0));
   // EGM 能力收进输入框旁的悬浮下拉：每项一个独立图标，不再占一整行
   const latestDoneReview = reviews.find((r) => r.status === "done");
   const egmMenu: EgmItem[] = [
@@ -2297,48 +2335,12 @@ export default function RequirementChat() {
   const msgOnAdopt = chatMode === "plan" ? adoptPlanStable : undefined;
   const msgOnAdoptDoc = chatMode === "requirement" ? adoptDocStable : undefined;
 
-  // 主/子代理状态板：本轮有子代理才占地方；只有主会话时仅在被拦/等人时露出
-  const agentRows = useMemo(
-    () => agentBoard(liveEvts, liveTurn),
-    // 事件与等待态之外，语言切换也要重算（标签是翻译文案）
-    [liveEvts, liveTurn, i18n.language],
-  );
   const showAgentBoard =
     chatable &&
     liveEvts.length > 0 &&
     (agentRows.length > 1 || agentRows[0]?.state === "wait" || agentRows[0]?.state === "block");
 
   const previewDoc = preview?.type === "doc" ? preview.data : null;
-  const previewPlan = preview?.type === "plan" ? preview.data : null;
-
-  // 当前预览版本的最近一次完成评审 → 文档批注；范围对不上章节的归入文档级。
-  const annoReview = previewPlan
-    ? reviews.find(
-        (r) =>
-          r.status === "done" &&
-          r.plan_version_id === previewPlan.id &&
-          Array.isArray(r.findings) &&
-          r.findings.length > 0,
-      )
-    : null;
-  // 方案正文可能上百万字符：批注分组与 components 都按内容/展开态缓存，
-  // 否则每次流式 tick 都会让右侧 react-markdown 重解析整份方案
-  const planAnno = useMemo(
-    () => (annoReview ? groupFindings(previewPlan.content, annoReview.findings as Finding[]) : null),
-    [annoReview, previewPlan?.content],
-  );
-  const annoComponents = useMemo(
-    () =>
-      planAnno
-        ? {
-            h1: headingWithAnno("h1", planAnno.byHeading, annoOpen, setAnnoOpen),
-            h2: headingWithAnno("h2", planAnno.byHeading, annoOpen, setAnnoOpen),
-            h3: headingWithAnno("h3", planAnno.byHeading, annoOpen, setAnnoOpen),
-            h4: headingWithAnno("h4", planAnno.byHeading, annoOpen, setAnnoOpen),
-          }
-        : undefined,
-    [planAnno, annoOpen],
-  );
 
   // 注入 AI 上下文的文件卡片：定稿文档（无定稿取最新版）+ 最新方案快照
   const ctxDoc = docs.find((d) => d.is_final) || docs[docs.length - 1];
