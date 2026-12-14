@@ -26,8 +26,9 @@ AVATARS = {f"a{i}" for i in range(1, 13)}
 def _apply(body: PersonIn | PersonUpd, person: Person) -> None:
     s = get_settings().secret_key
     data = body.model_dump(exclude_unset=True)
-    # 保存即校验模型名：proxy 只认部署登记过的模型，坏名字会让整轮 claude -p api_error
-    if data.get("llm_model"):
+    # 保存即校验模型名：仅平台内建端点受登记表约束；自定义上游可用任意模型名。
+    # PUT 只传 llm_model 时按记录现值判断 base_url。
+    if data.get("llm_model") and not data.get("llm_base_url", person.llm_base_url):
         err = unsupported_model_message(data["llm_model"])
         if err:
             raise HTTPException(400, err)

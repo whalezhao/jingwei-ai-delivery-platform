@@ -9,7 +9,7 @@ from __future__ import annotations
 import httpx
 
 from .config import get_settings
-from .llm import LLMTarget, am_user_key, resolve_model
+from .llm import LLMTarget, am_user_key, model_for
 from .models import DevGroup, Person
 
 
@@ -46,8 +46,8 @@ async def ask_llm(
     }
     if system:
         body["system"] = system
-    # 未登记的模型名回退默认（与 claude -p 同一条规则）
-    body["model"] = resolve_model(target.model)
+    # 与 claude -p 同一条规则：平台端点未登记回退默认，自定义上游原样透传
+    body["model"] = model_for(target)
 
     url = f"{s.am_base_url.rstrip('/')}/claude-code/{s.am_space_id}/v1/messages"
     async with httpx.AsyncClient(timeout=timeout, verify=False) as client:

@@ -10,6 +10,7 @@ from vega.crypto import decrypt, encrypt
 from vega.llm import (
     LLMTarget,
     build_claude_env,
+    model_for,
     resolve_llm,
     resolve_model,
     unsupported_model_message,
@@ -153,8 +154,22 @@ def test_unsupported_model_falls_back_and_is_rejected():
 
     msg = unsupported_model_message("workbuddy/deepseek-v4.1-flash")
     assert msg and "workbuddy/deepseek-v4.1-flash" in msg
+    assert "自定义 base_url" in msg  # 给自定义上游用户指明出路
     assert unsupported_model_message("deepseek-v4.1-flash") is None
     assert unsupported_model_message(None) is None
+
+
+def test_custom_upstream_model_passthrough():
+    """自定义上游（base_url 有值）：未登记模型名原样下发；平台端点仍回退默认。"""
+    target = LLMTarget("http://up.llm/v1", "sk-up", "workbuddy/deepseek-v4.1-flash", None, "person")
+    assert model_for(target) == "workbuddy/deepseek-v4.1-flash"
+    env = build_claude_env(target, team_id=None, agent_id=None, user_key="k")
+    assert env["ANTHROPIC_MODEL"] == "workbuddy/deepseek-v4.1-flash"
+    assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "workbuddy/deepseek-v4.1-flash"
+    # 自定义上游没填模型名仍落兜底
+    assert model_for(LLMTarget("http://up.llm/v1")) == get_settings().am_default_model
+    # 平台端点（无 base_url）保持旧回退语义
+    assert model_for(LLMTarget(model="workbuddy/deepseek-v4.1-flash")) == get_settings().am_default_model
 
 
 def test_build_claude_env_conversation_headers():

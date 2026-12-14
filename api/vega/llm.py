@@ -88,7 +88,8 @@ def unsupported_model_message(model: str | None) -> str | None:
     return (
         f"模型 {model!r} 不在部署支持的模型列表中（可用: {', '.join(known)}）；"
         f"请改选已支持的模型、清空 llm_model 使用默认 {known[0]}，"
-        f"或先在 VEGA_CLAUDE_MODEL_CONTEXT_WINDOWS 登记该模型"
+        f"或先在 VEGA_CLAUDE_MODEL_CONTEXT_WINDOWS 登记该模型；"
+        f"配置自定义 base_url + api_key 后可用任意模型名"
     )
 
 
@@ -99,6 +100,21 @@ def resolve_model(model: str | None) -> str:
         log.warning("模型 %r 不在部署支持列表，回退默认 %r", model, s.am_default_model)
         return s.am_default_model
     return model or s.am_default_model
+
+
+def model_for(target: LLMTarget) -> str:
+    """自定义上游（base_url 有值）模型名原样透传；平台内建端点沿用回退规则。
+
+    登记表只约束 proxy 自己定价/路由的名字；自定义上游的名字由用户负责，
+    未登记仅告警，不能替换——否则用户配的模型会被悄悄换成平台默认。
+    """
+    if target.base_url:
+        s = get_settings()
+        model = target.model or s.am_default_model
+        if target.model and target.model != s.am_default_model and target.model not in s.claude_model_context_windows:
+            log.warning("自定义上游模型 %r 未在部署登记，按原样透传", target.model)
+        return model
+    return resolve_model(target.model)
 
 
 def build_claude_env(
@@ -143,8 +159,8 @@ def build_claude_env(
     headers.append("accept-encoding: identity")
 
     # 兜底层：proxy 不认 claude 原生模型名，须显式指定其默认模型。
-    # 人员/组配了未登记的模型名会让整轮 claude -p api_error，这里回退默认。
-    model = resolve_model(target.model)
+    # 平台端点未登记的模型名会回退默认；自定义上游的名字原样透传。
+    model = model_for(target)
     env = {
         "ANTHROPIC_BASE_URL": f"{s.am_base_url.rstrip('/')}/claude-code/{s.am_space_id}",
         "ANTHROPIC_API_KEY": user_key,

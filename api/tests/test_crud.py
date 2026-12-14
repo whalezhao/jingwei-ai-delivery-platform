@@ -18,16 +18,21 @@ async def test_full_crud_flow(admin_client, client, db, seeded):
     lisi = r.json()
     assert lisi["has_llm_key"] is False
 
-    # 人员 LLM 配置：写不读（key 不回显）
+    # 平台内建端点（无 base_url）：未登记的模型名保存即报错，错误里点名模型
+    r = await c.put(f"/api/people/{lisi['id']}", json={"llm_model": "workbuddy/deepseek-v4.1-flash"})
+    assert r.status_code == 400
+    assert "workbuddy/deepseek-v4.1-flash" in r.text
+
+    # 人员 LLM 配置：写不读（key 不回显）；自定义上游不校验模型名
     r = await c.put(f"/api/people/{lisi['id']}", json={"llm_base_url": "http://x/v1", "llm_api_key": "sk-x", "llm_model": "deepseek-v4.1-flash"})
     assert r.status_code == 200
     assert "llm_api_key" not in r.json()
     assert r.json()["has_llm_key"] is True
 
-    # 未登记的模型名保存即报错，错误里点名模型（避免运行期整轮 api_error）
+    # 已配置自定义 base_url 后，PUT 只带未登记的 llm_model 也放行（按记录现值判断）
     r = await c.put(f"/api/people/{lisi['id']}", json={"llm_model": "workbuddy/deepseek-v4.1-flash"})
-    assert r.status_code == 400
-    assert "workbuddy/deepseek-v4.1-flash" in r.text
+    assert r.status_code == 200
+    assert r.json()["llm_model"] == "workbuddy/deepseek-v4.1-flash"
 
     # 研发组
     r = await c.post(
@@ -362,3 +367,27 @@ async def test_delete_requirement(client, db, seeded):
     r = await client.delete(f"/api/requirements/{stuck['id']}")
     assert r.status_code == 400 and "不能删除" in r.json()["detail"]
     assert await db.get(Requirement, stuck["id"]) is not None
+
+
+async def test_llm_model_only_validated_for_platform_endpoint(admin_client):
+    """自定义上游（有 llm_base_url）可用任意模型名；平台端点仍只收登记过的名字。"""
+    r = await admin_client.post("/api/groups", json={"name": "模型校验组"})
+    assert r.status_code == 200, r.text
+    gid = r.json()["id"]
+
+    # 平台端点：未登记名 400
+    r = await admin_client.put(f"/api/groups/{gid}", json={"llm_model": "workbuddy/deepseek-v4.1-flash"})
+    assert r.status_code == 400
+
+    # 带自定义 base_url：同一次保存里的任意模型名放行
+    r = await admin_client.put(
+        f"/api/groups/{gid}",
+        json={"llm_base_url": "http://up.llm/v1", "llm_model": "workbuddy/deepseek-v4.1-flash"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["llm_model"] == "workbuddy/deepseek-v4.1-flash"
+
+    # PUT 只带 llm_model：按记录现值 base_url 判断，仍然放行
+    r = await admin_client.put(f"/api/groups/{gid}", json={"llm_model": "another/private-model"})
+    assert r.status_code == 200, r.text
+    assert r.json()["llm_model"] == "another/private-model"
