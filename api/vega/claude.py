@@ -109,6 +109,11 @@ def _usage(u: dict | None) -> dict[str, int]:
     }
 
 
+def _dump_usage(u: dict | None) -> str:
+    """VEGA_DEBUG_USAGE 排查用：只打 usage 字段，单行截断。"""
+    return json.dumps(u or {}, ensure_ascii=False)[:500]
+
+
 async def run_claude(
     args: list[str],
     env_extra: dict[str, str],
@@ -119,6 +124,8 @@ async def run_claude(
 ) -> AsyncIterator[dict]:
     """spawn claude -p …，逐行解析 stream-json 并归一化产出。"""
     s = get_settings()
+    # 排查「用了 0 token / 用量不对」：只打三条 usage 原始帧，默认关闭
+    debug_usage = os.environ.get("VEGA_DEBUG_USAGE") == "1"
     # 复制一份再 pop：同一个 payload 的重试轮（会话重建）还要用原始 claude_env
     env_extra = dict(env_extra)
     # 用量展示按本任务实际模型的真实窗口算，不能再用全局常量
@@ -170,7 +177,7 @@ async def run_claude(
     # 本消息已经逐帧下发的块类型：整块事件仍产出（落库回放要用），但标 streamed 让直播端去重
     streamed: set[tuple[str, str]] = set()
     # 最后一次 API 调用的 input/usage：一轮里可能有多次（工具来回），最后一条才是
-    # 当前上下文占用量；message_delta 补上最终的 output_tokens
+    # 当前上下文占用量；message_delta 补齐（代理会给完整用量，标准 API 只有 output）
     usage: dict[str, int] = {}
     # result 事件自带的上游原文 usage：partial 流里的 message_start 是 CLI 本地估算
     # (把全部 MCP 工具定义也算进 input、cache 恒 0)，跟 proxy trace 的 15k/155k 命中对不上，
@@ -255,13 +262,20 @@ async def run_claude(
                     if it == "message_start":
                         msg = inner.get("message") or {}
                         usage = _usage(msg.get("usage"))
+                        if debug_usage:
+                            log.info("usage.message_start %s", _dump_usage(msg.get("usage")))
                         mid = str(msg.get("id") or "")
                         if mid and mid not in api_ids:
                             api_ids.append(mid)
                 elif it == "message_delta":
-                    out = (inner.get("usage") or {}).get("output_tokens")
-                    if out is not None and usage:
-                        usage["output"] = int(out)
+                    # 代理（AM）把完整用量放在 message_delta；标准 API 这里只有
+                    # output_tokens。非零字段覆盖，delta 里缺的字段保留 start 的值。
+                    raw = inner.get("usage") or {}
+                    if debug_usage:
+                        log.info("usage.message_delta %s", _dump_usage(raw))
+                    for key, val in _usage(raw).items():
+                        if val:
+                            usage[key] = val
                 elif it == "content_block_delta":
                     d = inner.get("delta") or {}
                     dt = d.get("type")
@@ -278,8 +292,12 @@ async def run_claude(
                     {k: evt.get(k) for k in ("subtype", "terminal_reason", "num_turns", "errors")},
                     ensure_ascii=False,
                 )[:500]
+                if debug_usage:
+                    log.info("usage.result %s", _dump_usage(evt.get("usage")))
                 # 上下文用量以 result.usage（上游原文）为准；它缺字段时才退回
-                # partial 流里最后一次 message_start
+                # partial 流（message_delta 的完整用量 > 最后一次 message_start）。
+                # message_start 是 CLI 本地估算（MCP 工具定义也算进 input、cache 恒 0），
+                # 只当兜底。
                 used = result_usage if any(result_usage.values()) else usage
                 if any(used.values()):
                     yield {

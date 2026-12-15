@@ -579,6 +579,163 @@ async def test_run_claude_prefers_result_usage(tmp_path, monkeypatch):
     assert timing["usage"]["input"] == 29826
 
 
+async def test_run_claude_result_usage_beats_full_message_delta(tmp_path, monkeypatch):
+    """代理在 message_delta 给了完整用量，但 result.usage 是上游原文：仍以 result 为准。"""
+    import sys
+
+    stub = tmp_path / "claude-usage-result-vs-delta"
+    stub.write_text(
+        f"#!{sys.executable}\n"
+        "import json\n"
+        "def out(x): print(json.dumps(x), flush=True)\n"
+        "out({'type': 'stream_event', 'event': {'type': 'message_start', 'message': "
+        "{'usage': {'input_tokens': 29826, 'cache_read_input_tokens': 0, "
+        "'cache_creation_input_tokens': 0, 'output_tokens': 1}}}})\n"
+        "out({'type': 'stream_event', 'event': {'type': 'message_delta', 'usage': "
+        "{'input_tokens': 44, 'output_tokens': 15, 'cache_creation_input_tokens': 0, "
+        "'cache_read_input_tokens': 11968}}})\n"
+        "out({'type': 'result', 'result': 'ok', 'is_error': False, 'subtype': 'success', "
+        "'usage': {'input_tokens': 590, 'cache_read_input_tokens': 15488, "
+        "'cache_creation_input_tokens': 0, 'output_tokens': 3}})\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    monkeypatch.setattr(get_settings(), "claude_bin", str(stub))
+
+    from vega.claude import run_claude
+
+    evts = [e async for e in run_claude([], {}, prompt="hi", partial=True)]
+    usage_evt = next(e for e in evts if e["kind"] == "usage")
+    assert usage_evt["usage"] == {"input": 590, "cache_read": 15488, "cache_create": 0, "output": 3}
+
+
+async def test_run_claude_usage_falls_back_to_message_delta(tmp_path, monkeypatch):
+    """result.usage 缺失（开发任务等）时，用 message_delta 的完整用量。"""
+    import sys
+
+    stub = tmp_path / "claude-usage-delta"
+    stub.write_text(
+        f"#!{sys.executable}\n"
+        "import json\n"
+        "def out(x): print(json.dumps(x), flush=True)\n"
+        "out({'type': 'stream_event', 'event': {'type': 'message_start', 'message': "
+        "{'usage': {'input_tokens': 0, 'cache_read_input_tokens': 0, "
+        "'cache_creation_input_tokens': 0, 'output_tokens': 0}}}})\n"
+        "out({'type': 'stream_event', 'event': {'type': 'message_delta', 'usage': "
+        "{'input_tokens': 44, 'output_tokens': 15, 'cache_creation_input_tokens': 0, "
+        "'cache_read_input_tokens': 11968}}})\n"
+        "out({'type': 'result', 'result': 'ok', 'is_error': False, 'usage': {}})\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    monkeypatch.setattr(get_settings(), "claude_bin", str(stub))
+
+    from vega.claude import run_claude
+
+    evts = [e async for e in run_claude([], {}, prompt="hi", partial=True)]
+    usage_evt = next(e for e in evts if e["kind"] == "usage")
+    assert usage_evt["usage"] == {"input": 44, "cache_read": 11968, "cache_create": 0, "output": 15}
+
+
+async def test_run_claude_usage_falls_back_to_message_start(tmp_path, monkeypatch):
+    """message_delta 不带 input/缓存时，保留 message_start 的值。"""
+    import sys
+
+    stub = tmp_path / "claude-usage-start"
+    stub.write_text(
+        f"#!{sys.executable}\n"
+        "import json\n"
+        "def out(x): print(json.dumps(x), flush=True)\n"
+        "out({'type': 'stream_event', 'event': {'type': 'message_start', 'message': "
+        "{'usage': {'input_tokens': 100, 'cache_read_input_tokens': 2000, "
+        "'cache_creation_input_tokens': 30, 'output_tokens': 1}}}})\n"
+        "out({'type': 'stream_event', 'event': {'type': 'message_delta', "
+        "'usage': {'output_tokens': 456}}})\n"
+        "out({'type': 'result', 'result': 'ok', 'is_error': False, 'usage': {}})\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    monkeypatch.setattr(get_settings(), "claude_bin", str(stub))
+
+    from vega.claude import run_claude
+
+    evts = [e async for e in run_claude([], {}, prompt="hi", partial=True)]
+    usage_evt = next(e for e in evts if e["kind"] == "usage")
+    assert usage_evt["usage"] == {"input": 100, "cache_read": 2000, "cache_create": 30, "output": 456}
+
+
+async def test_run_claude_usage_falls_back_to_result(tmp_path, monkeypatch):
+    """partial 流没有任何计数时，退回 result.usage。"""
+    import sys
+
+    stub = tmp_path / "claude-usage-result-only"
+    stub.write_text(
+        f"#!{sys.executable}\n"
+        "import json\n"
+        "def out(x): print(json.dumps(x), flush=True)\n"
+        "out({'type': 'stream_event', 'event': {'type': 'message_start', 'message': "
+        "{'usage': {'input_tokens': 0, 'cache_read_input_tokens': 0, "
+        "'cache_creation_input_tokens': 0, 'output_tokens': 0}}}})\n"
+        "out({'type': 'result', 'result': 'ok', 'is_error': False, 'usage': "
+        "{'input_tokens': 44, 'cache_read_input_tokens': 11968, "
+        "'cache_creation_input_tokens': 0, 'output_tokens': 15}})\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    monkeypatch.setattr(get_settings(), "claude_bin", str(stub))
+
+    from vega.claude import run_claude
+
+    evts = [e async for e in run_claude([], {}, prompt="hi", partial=True)]
+    usage_evt = next(e for e in evts if e["kind"] == "usage")
+    assert usage_evt["usage"] == {"input": 44, "cache_read": 11968, "cache_create": 0, "output": 15}
+
+
+async def test_run_claude_debug_usage_logs_three_frames(tmp_path, monkeypatch, caplog):
+    """VEGA_DEBUG_USAGE=1 时打三条 usage 原始帧；默认关闭。"""
+    import json
+    import logging
+    import sys
+
+    stub = tmp_path / "claude-usage-log"
+    stub.write_text(
+        f"#!{sys.executable}\n"
+        "import json\n"
+        "def out(x): print(json.dumps(x), flush=True)\n"
+        "out({'type': 'stream_event', 'event': {'type': 'message_start', 'message': "
+        "{'usage': {'input_tokens': 0}}}})\n"
+        "out({'type': 'stream_event', 'event': {'type': 'message_delta', "
+        "'usage': {'input_tokens': 44, 'output_tokens': 15}}})\n"
+        "out({'type': 'result', 'result': 'ok', 'is_error': False, "
+        "'usage': {'input_tokens': 44}})\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    monkeypatch.setattr(get_settings(), "claude_bin", str(stub))
+
+    from vega.claude import run_claude
+
+    monkeypatch.setenv("VEGA_DEBUG_USAGE", "1")
+    with caplog.at_level(logging.INFO, logger="vega.claude"):
+        [e async for e in run_claude([], {}, prompt="hi", partial=True)]
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("usage.")]
+    assert [x.split()[0] for x in lines] == ["usage.message_start", "usage.message_delta", "usage.result"]
+    # 只打 usage 字段，不带正文
+    for x in lines:
+        assert set(json.loads(x.split(" ", 1)[1])) <= {
+            "input_tokens",
+            "output_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+        }
+
+    monkeypatch.delenv("VEGA_DEBUG_USAGE")
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="vega.claude"):
+        [e async for e in run_claude([], {}, prompt="hi", partial=True)]
+    assert not [r for r in caplog.records if r.getMessage().startswith("usage.")]
+
+
 async def test_run_claude_sets_autocompact_auto(monkeypatch):
     """自动压缩交给 CLI（auto），按模型真实窗口自行决定。"""
     from vega import claude as claude_mod
