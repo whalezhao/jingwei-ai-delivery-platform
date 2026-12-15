@@ -550,6 +550,35 @@ async def test_run_claude_emits_usage_before_result(tmp_path, monkeypatch):
     assert evts[0]["parent"] == ""
 
 
+async def test_run_claude_prefers_result_usage(tmp_path, monkeypatch):
+    """result.usage 是上游原文，message_start 是 CLI 本地估算（cache 恒 0）：以 result 为准。"""
+    import sys
+
+    stub = tmp_path / "claude-usage-result"
+    stub.write_text(
+        f"#!{sys.executable}\n"
+        "import json\n"
+        "def out(x): print(json.dumps(x), flush=True)\n"
+        "out({'type': 'stream_event', 'event': {'type': 'message_start', 'message': "
+        "{'usage': {'input_tokens': 29826, 'cache_read_input_tokens': 0, "
+        "'cache_creation_input_tokens': 0, 'output_tokens': 1}}}})\n"
+        "out({'type': 'result', 'result': 'ok', 'is_error': False, 'subtype': 'success', "
+        "'usage': {'input_tokens': 590, 'cache_read_input_tokens': 15488, "
+        "'cache_creation_input_tokens': 0, 'output_tokens': 3}})\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    monkeypatch.setattr(get_settings(), "claude_bin", str(stub))
+
+    from vega.claude import run_claude
+
+    evts = [e async for e in run_claude([], {}, prompt="hi", partial=True)]
+    assert evts[0]["usage"] == {"input": 590, "cache_read": 15488, "cache_create": 0, "output": 3}
+    timing = evts[-1]["timing"]
+    assert timing["usage_result"]["cache_read"] == 15488
+    assert timing["usage"]["input"] == 29826
+
+
 async def test_run_claude_sets_autocompact_auto(monkeypatch):
     """自动压缩交给 CLI（auto），按模型真实窗口自行决定。"""
     from vega import claude as claude_mod

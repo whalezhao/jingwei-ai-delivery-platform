@@ -172,6 +172,10 @@ async def run_claude(
     # 最后一次 API 调用的 input/usage：一轮里可能有多次（工具来回），最后一条才是
     # 当前上下文占用量；message_delta 补上最终的 output_tokens
     usage: dict[str, int] = {}
+    # result 事件自带的上游原文 usage：partial 流里的 message_start 是 CLI 本地估算
+    # (把全部 MCP 工具定义也算进 input、cache 恒 0)，跟 proxy trace 的 15k/155k 命中对不上，
+    # 上下文环要按上游真实计数走，两边都留在 timing 里方便比对
+    result_usage: dict[str, int] = {}
     # 本轮实际打了哪几次上游（message id）：缓存命中的争论要靠它跟 proxy 侧 trace 对上号，
     # 也能看出 result.usage 是不是把多次调用加在了一起
     api_ids: list[str] = []
@@ -269,13 +273,14 @@ async def run_claude(
                         yield {"kind": "thinking_delta", "text": d["thinking"], "parent": parent}
             elif kind == "result":
                 result_ok = not evt.get("is_error") and evt.get("subtype") == "success"
+                result_usage = _usage(evt.get("usage"))
                 terminal = json.dumps(
                     {k: evt.get(k) for k in ("subtype", "terminal_reason", "num_turns", "errors")},
                     ensure_ascii=False,
                 )[:500]
-                # 上下文用量：优先 partial 流里最后一次 message_start（准确反映本轮
-                # 结束时的占用），没有 partial（开发任务等）时退回 result.usage
-                used = usage if any(usage.values()) else _usage(evt.get("usage"))
+                # 上下文用量以 result.usage（上游原文）为准；它缺字段时才退回
+                # partial 流里最后一次 message_start
+                used = result_usage if any(result_usage.values()) else usage
                 if any(used.values()):
                     yield {
                         "kind": "usage",
@@ -314,6 +319,7 @@ async def run_claude(
             # init 里的 model / mcp（MCP server 数）/ tools（可用工具定义数）
             **first_at,
             "usage": usage,
+            "usage_result": result_usage,
         },
     }
     if rc != 0 and result_ok:
