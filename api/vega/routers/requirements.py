@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from datetime import timedelta
 from typing import Literal
 
@@ -85,12 +86,76 @@ def _system_out(r: Requirement, s: System) -> dict:
     }
 
 
-def _plan_coverage(r: Requirement, systems: list[System]) -> list[dict]:
+_PLAN_BLOCK = re.compile(
+    r"<!--\s*vega:plan:begin\s*-->(.*?)<!--\s*vega:plan:end\s*-->", re.DOTALL
+)
+
+
+def _plan_from_message(text: str | None) -> str:
+    """assistant 消息里的方案块正文（与 rework 的标记约定一致）。"""
+    match = _PLAN_BLOCK.search(text or "")
+    return match.group(1).strip() if match else ""
+
+
+async def _plan_fallbacks(db: AsyncSession, reqs: list[Requirement]) -> dict[int, str]:
+    """定稿前的方案正文：最新 PlanVersion → 最近一条 assistant 方案消息里的方案块。
+
+    plan_md 只有 finalize 才写，但方案对话早就产出了正文；不兜底的话前端在定稿前
+    永远拿不到「某仓未覆盖」提示。列表接口一次批量取回，避免 N+1。
+    """
+    ids = [r.id for r in reqs if not (r.plan_md or "").strip()]
+    if not ids:
+        return {}
+    latest_version = (
+        select(PlanVersion.requirement_id, func.max(PlanVersion.id).label("id"))
+        .where(PlanVersion.requirement_id.in_(ids))
+        .group_by(PlanVersion.requirement_id)
+        .subquery()
+    )
+    texts = {
+        v.requirement_id: v.content or ""
+        for v in (
+            await db.scalars(
+                select(PlanVersion).join(latest_version, PlanVersion.id == latest_version.c.id)
+            )
+        ).all()
+    }
+    missing = [i for i in ids if not (texts.get(i) or "").strip()]
+    if missing:
+        latest_message = (
+            select(PlanMessage.requirement_id, func.max(PlanMessage.id).label("id"))
+            .where(
+                PlanMessage.requirement_id.in_(missing),
+                PlanMessage.role == "assistant",
+                PlanMessage.mode == "plan",
+            )
+            .group_by(PlanMessage.requirement_id)
+            .subquery()
+        )
+        for msg in (
+            await db.scalars(
+                select(PlanMessage).join(latest_message, PlanMessage.id == latest_message.c.id)
+            )
+        ).all():
+            text = _plan_from_message(msg.content)
+            if text:
+                texts[msg.requirement_id] = text
+    return {i: t for i, t in texts.items() if (t or "").strip()}
+
+
+async def _plan_fallback(db: AsyncSession, req: Requirement) -> str | None:
+    return (await _plan_fallbacks(db, [req])).get(req.id)
+
+
+def _plan_coverage(
+    r: Requirement, systems: list[System], plan_text: str | None = None
+) -> list[dict]:
     """方案对每个仓的覆盖情况：优先看「## 改动点（按仓库）」一节，没这节就全文找路径/名称。
 
+    plan_md 为空时用定稿前的方案正文（plan_text）兜底。
     只是给前端的粗判提示（方案是自然语言，做不到精确验证），未覆盖的仓由人决定是否返工。
     """
-    plan = r.plan_md or ""
+    plan = (r.plan_md or "").strip() or (plan_text or "").strip()
     if not plan or not systems:
         return []
     low = plan.lower()
@@ -200,6 +265,7 @@ def req_to_out(
     project: System | None = None,
     proposer: Person | None = None,
     systems: list[System] | None = None,
+    plan_text: str | None = None,
 ) -> dict:
     linked = systems if systems is not None else ([project] if project else [])
     return {
@@ -208,7 +274,7 @@ def req_to_out(
         "system_name": project.name if project else None,
         "systems": [_system_out(r, s) for s in linked],
         "system_ids": [s.id for s in linked if s.id != r.system_id],
-        "plan_coverage": _plan_coverage(r, linked),
+        "plan_coverage": _plan_coverage(r, linked, plan_text),
         "code": r.code,
         "title": r.title,
         "description": r.description,
@@ -306,6 +372,7 @@ async def list_requirements(
         ).all()
     }
     linked = await _systems_by_req(db, rows)
+    plan_texts = await _plan_fallbacks(db, rows)
     # 一次取全量定稿文档的需求 id，避免 N 次查
     finalized = set(
         await db.scalars(
@@ -320,7 +387,9 @@ async def list_requirements(
         # 列表照旧全量可见（只读摘要）；can_open / can_claim 告诉前端能不能点进详情、能不能认领
         out.append(
             {
-                **req_to_out(r, claimant, projects.get(r.system_id), proposer, systems),
+                **req_to_out(
+                    r, claimant, projects.get(r.system_id), proposer, systems, plan_texts.get(r.id)
+                ),
                 "can_open": _can_open(r, me),
                 "can_claim": _can_claim(r, me, r.id in finalized),
             }
@@ -338,7 +407,7 @@ async def get_requirement(
     project = await db.get(System, req.system_id)
     systems = await _linked_systems(db, req)
     return {
-        **req_to_out(req, claimant, project, proposer, systems),
+        **req_to_out(req, claimant, project, proposer, systems, await _plan_fallback(db, req)),
         "can_open": True,
         "can_claim": _can_claim(req, me, await _has_final_doc(db, req.id)),
     }
@@ -399,7 +468,13 @@ async def update_requirement(
     await db.refresh(req)
     claimant = await db.get(Person, req.claimant_id) if req.claimant_id else None
     project = await db.get(System, req.system_id)
-    return req_to_out(req, claimant, project, systems=await _linked_systems(db, req))
+    return req_to_out(
+        req,
+        claimant,
+        project,
+        systems=await _linked_systems(db, req),
+        plan_text=await _plan_fallback(db, req),
+    )
 
 
 @router.put("/{req_id}/tags", response_model=RequirementOut)
@@ -418,7 +493,13 @@ async def update_requirement_tags(
     await db.refresh(req)
     claimant = await db.get(Person, req.claimant_id) if req.claimant_id else None
     project = await db.get(System, req.system_id)
-    return req_to_out(req, claimant, project, systems=await _linked_systems(db, req))
+    return req_to_out(
+        req,
+        claimant,
+        project,
+        systems=await _linked_systems(db, req),
+        plan_text=await _plan_fallback(db, req),
+    )
 
 
 @router.delete("/{req_id}")
@@ -778,17 +859,24 @@ async def claim(
     req.claimant_id = me.id
     req.status = "claimed"
     await db.commit()
-    return req_to_out(req, me, systems=await _linked_systems(db, req))
+    return req_to_out(
+        req,
+        me,
+        systems=await _linked_systems(db, req),
+        plan_text=await _plan_fallback(db, req),
+    )
 
 
 # ---------- plan 会话 ----------
 
 
 _PLAN_RULE = """[先判断意图] 只有纯问候、致谢、确认（如「你好」「谢谢」「收到」）才按普通对话简短回答、不调用工具。
-只要在问技术问题或让做事，回答前必须先查团队知识（按系统提示里 <knowledge_tools> 给的 curl 方式调 memory-bridge）：
+只要在问技术问题或让做事，回答前必须先查团队知识：
+- 系统提示里有 <knowledge_tools> 时，严格按块里给的资源 url 和 x-tdai-service-id 头用 curl 调 tools/list、tools/call；不要去找 MCP 工具或资源列表，也不要猜地址、换 host 试探。
+- 没有 <knowledge_tools> 说明本会话未绑定团队知识库：直接回退仓库检索（Read/Grep/Glob/LSP/code-graph），不要尝试 MCP、不要 curl 探测、不要停下来等授权；这不影响本轮方案质量，也不算不合格。
 - 设计意图 / 背景 / 用法 / 规范（「怎么用」「为什么这么设计」）→ 先查 wiki 资源；
 - 结构 / 符号 / 调用链 / 影响面 → 先查 code-graph 资源。
-查过再答；只读 README、pom 或凭印象就下结论算不合格。资源没有命中或调不通时才回退仓库检索。
+有知识工具时查过再答；只读 README、pom 或凭印象就下结论算不合格。资源没有命中或调不通时才回退仓库检索。
 [多仓要求] 需求可能关联多个仓库（见下方仓库清单），改动可能落在任一仓：
 - 逐仓列出目录、逐仓检索；查 code-graph 时 repo_root 传该仓在本机的基线路径，不要只查主仓就下结论。
 - 方案必须包含「## 改动点（按仓库）」一节：每个仓库一个 ### 小节（标题写仓库 path），列出该仓要改的文件/符号与原因；确定无改动的仓也要写一节并注明「无改动」。
@@ -818,10 +906,12 @@ _EGM_RULE = """[EGM 设计模式]
 
 
 _DOC_RULE = """[先判断意图] 只有纯问候、致谢、确认（如「你好」「谢谢」「收到」）才按普通对话简短回答、不调用工具。
-只要在问技术问题或让做事，回答前必须先查团队知识（按系统提示里 <knowledge_tools> 给的 curl 方式调 memory-bridge）：
+只要在问技术问题或让做事，回答前必须先查团队知识：
+- 系统提示里有 <knowledge_tools> 时，严格按块里给的资源 url 和 x-tdai-service-id 头用 curl 调 tools/list、tools/call；不要去找 MCP 工具或资源列表，也不要猜地址、换 host 试探。
+- 没有 <knowledge_tools> 说明本会话未绑定团队知识库：直接回退仓库检索（Read/Grep/Glob/LSP/code-graph），不要尝试 MCP、不要 curl 探测、不要停下来等授权；这不影响本轮方案质量，也不算不合格。
 - 设计意图 / 背景 / 用法 / 规范（「怎么用」「为什么这么设计」）→ 先查 wiki 资源；
 - 结构 / 符号 / 调用链 / 影响面 → 先查 code-graph 资源。
-查过再答；只读 README、pom 或凭印象就下结论算不合格。资源没有命中或调不通时才回退仓库检索。
+有知识工具时查过再答；只读 README、pom 或凭印象就下结论算不合格。资源没有命中或调不通时才回退仓库检索。
 [多仓要求] 需求可能关联多个仓库：写需求文档时按仓给出证据（仓库 path → 现状/影响点），
 不要用一个仓的结论代表全部仓；没读过的仓标注「未核实」。
 [输出约定]

@@ -15,7 +15,7 @@ from datetime import timezone
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..bus import bus
@@ -94,6 +94,7 @@ async def heartbeat(
 async def next_task(
     request: Request,
     wait: float = 25.0,
+    x_runner_boot: str = Header(default="", alias="X-Runner-Boot"),
     node: RunnerNode = Depends(_auth_node),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
@@ -104,8 +105,13 @@ async def next_task(
     node.last_heartbeat = utcnow()
     node.status = "online"
     await db.commit()
+    # runner 每次领任务前都会先到这里：顺手收掉上一进程遗留的 running
+    if x_runner_boot:
+        await _fail_orphan_tasks(db, node.id, x_runner_boot)
 
-    claimed = await claim_next(node.id, wait_s=min(wait, 50.0), alive=alive)
+    claimed = await claim_next(
+        node.id, wait_s=min(wait, 50.0), alive=alive, boot_id=x_runner_boot
+    )
     if not claimed:
         return {"task": None}
     task_id = claimed["id"]
@@ -316,6 +322,54 @@ async def task_state(
     return {"status": task.status}
 
 
+async def _apply_result(db: AsyncSession, task: RunnerTask, body: TaskResultIn) -> None:
+    """按任务类型收尾：post_result 与「runner 重启清理」共用，保证两边动作一致。"""
+    if task.type == "plan_turn":
+        await _finish_plan_turn(db, task, body)
+    elif task.type == "dev_task":
+        await _finish_dev_task(db, task, body)
+    elif task.type == "mr_review":
+        await _finish_mr_review(db, task, body)
+    elif task.type == "egm_review":
+        await _finish_egm_review(db, task, body)
+    elif task.type == "egm_job":
+        await _finish_egm_job(db, task, body)
+
+
+_ORPHAN_ERROR = "runner 重启，任务中断，请重试本轮"
+
+
+async def _fail_orphan_tasks(db: AsyncSession, node_id: int, boot_id: str) -> int:
+    """收掉本节点上一个 runner 进程遗留的 claimed/running 任务。
+
+    同名 runner 重启会复用同一 node 行，requeue_dead_nodes 按心跳判活扫不到它们。
+    认领时把 boot_id 写进任务，这里只挑 boot 不同（或旧版 runner 没写）的任务：
+    重复调用幂等，也不会误伤本进程刚认领、正在执行的任务。
+    选 failed 而不是重新入队：被打断的轮次没有结果，plan_turn 还可能已经半写了
+    会话，自动重跑会重复烧模型；明确失败让用户决定是否重试更可控。
+    """
+    rows = (
+        await db.scalars(
+            select(RunnerTask).where(
+                RunnerTask.runner_id == node_id,
+                RunnerTask.status.in_(("claimed", "running")),
+                or_(RunnerTask.runner_boot_id.is_(None), RunnerTask.runner_boot_id != boot_id),
+            )
+        )
+    ).all()
+    if not rows:
+        return 0
+    body = TaskResultIn(status="failed", error=_ORPHAN_ERROR)
+    for task in rows:
+        task.status = "failed"
+        task.error = _ORPHAN_ERROR
+        task.finished_at = utcnow()
+        await _apply_result(db, task, body)
+    await db.commit()
+    log.warning("runner %s boot %s: failed %d orphan task(s)", node_id, boot_id, len(rows))
+    return len(rows)
+
+
 @router.post("/tasks/{task_id}/result")
 async def post_result(
     task_id: int,
@@ -332,17 +386,7 @@ async def post_result(
     task.status = "done" if body.status == "done" else "failed"
     task.error = body.error
     task.finished_at = utcnow()
-
-    if task.type == "plan_turn":
-        await _finish_plan_turn(db, task, body)
-    elif task.type == "dev_task":
-        await _finish_dev_task(db, task, body)
-    elif task.type == "mr_review":
-        await _finish_mr_review(db, task, body)
-    elif task.type == "egm_review":
-        await _finish_egm_review(db, task, body)
-    elif task.type == "egm_job":
-        await _finish_egm_job(db, task, body)
+    await _apply_result(db, task, body)
     await db.commit()
     return {"ok": True}
 

@@ -190,6 +190,55 @@ async def test_plan_payload_carries_all_repos(client, db, seeded):
     await _drain_runner_tasks(db, req_id)
 
 
+async def test_plan_coverage_before_finalize(client, db, seeded):
+    """定稿前 plan_md 为空：覆盖提示要从最新 PlanVersion / assistant 方案消息回退。"""
+    from vega.models import PlanMessage, PlanVersion
+
+    await _as_person(client, db, seeded)
+    svc = await _add_system(db, seeded["group"])
+    await db.commit()
+    r = await client.post(
+        "/api/requirements",
+        json={"system_id": seeded["project"].id, "title": "定稿前覆盖", "system_ids": [svc.id]},
+    )
+    req_id = r.json()["id"]
+
+    async def coverage() -> dict[int, bool]:
+        detail = (await client.get(f"/api/requirements/{req_id}")).json()
+        return {c["system_id"]: c["covered"] for c in detail["plan_coverage"]}
+
+    # 还没有任何方案内容 → 不给提示
+    assert await coverage() == {}
+
+    # assistant 方案消息里的方案块写了两个仓 → 都算覆盖
+    text = (
+        "方案如下\n<!-- vega:plan:begin -->\n"
+        "## 改动点（按仓库）\n### team/repo\n- a\n### team/svc2\n- b\n"
+        "<!-- vega:plan:end -->\n"
+    )
+    db.add(PlanMessage(requirement_id=req_id, role="assistant", content=text, mode="plan"))
+    await db.commit()
+    assert await coverage() == {seeded["project"].id: True, svc.id: True}
+
+    # 列表接口也走同一回退，不是只有详情页有提示
+    listed = {x["id"]: x for x in (await client.get("/api/requirements")).json()}
+    assert {c["system_id"]: c["covered"] for c in listed[req_id]["plan_coverage"]} == {
+        seeded["project"].id: True,
+        svc.id: True,
+    }
+
+    # 有 PlanVersion 时优先用版本内容：只写了主仓 → 关联仓未覆盖
+    db.add(
+        PlanVersion(
+            requirement_id=req_id,
+            version=1,
+            content="## 改动点（按仓库）\n### team/repo\n- a\n",
+        )
+    )
+    await db.commit()
+    assert await coverage() == {seeded["project"].id: True, svc.id: False}
+
+
 async def _finalize(client, db, req_id: int, content: str) -> dict:
     from sqlalchemy import func
 

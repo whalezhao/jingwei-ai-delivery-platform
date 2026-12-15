@@ -20,7 +20,7 @@ from .models import RunnerTask, utcnow
 # EGM 评审再次之，开发任务与项目级 EGM 任务（bootstrap/drift）垫底
 # :rid 赋值给 integer 列、:rid_txt 参与 JSON 文本比较——同一个参数两处用会让 PG 只能推断出一种类型
 _CLAIM_PG = """
-UPDATE runner_task SET status='claimed', runner_id=:rid, claimed_at=:now
+UPDATE runner_task SET status='claimed', runner_id=:rid, runner_boot_id=:boot, claimed_at=:now
 WHERE id = (
   SELECT id FROM runner_task
   WHERE status='queued'
@@ -35,7 +35,7 @@ WHERE id = (
 """
 
 _CLAIM_SQLITE = """
-UPDATE runner_task SET status='claimed', runner_id=:rid, claimed_at=:now
+UPDATE runner_task SET status='claimed', runner_id=:rid, runner_boot_id=:boot, claimed_at=:now
 WHERE id = (
   SELECT id FROM runner_task
   WHERE status='queued'
@@ -66,11 +66,13 @@ async def claim_next(
     runner_id: int,
     wait_s: float = 25.0,
     alive: Callable[[], Awaitable[bool]] | None = None,
+    boot_id: str = "",
 ) -> dict | None:
     """长轮询认领一条任务；wait_s 内无任务返回 None。
 
     alive 返回 False（客户端连接已断开）时立即放弃：
     否则 runner 重启后，遗留在服务端的轮询协程会把任务抢给死连接，任务永久卡在 claimed。
+    boot_id 是 runner 进程标识，随认领落库，用于识别同名 runner 重启前的遗留任务。
     """
     deadline = asyncio.get_event_loop().time() + wait_s
     is_pg = engine().dialect.name == "postgresql"
@@ -80,7 +82,15 @@ async def claim_next(
             return None
         async with engine().begin() as conn:
             row = (
-                await conn.execute(stmt, {"rid": runner_id, "rid_txt": str(runner_id), "now": utcnow()})
+                await conn.execute(
+                    stmt,
+                    {
+                        "rid": runner_id,
+                        "rid_txt": str(runner_id),
+                        "boot": boot_id or None,
+                        "now": utcnow(),
+                    },
+                )
             ).first()
         if row:
             payload = row[2]

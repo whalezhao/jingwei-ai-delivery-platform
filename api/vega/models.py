@@ -500,6 +500,8 @@ class RunnerTask(Base):
     # queued / claimed / running / done / failed / cancelled
     status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
     runner_id: Mapped[int | None] = mapped_column(ForeignKey("runner_node.id"))
+    # 认领它的 runner 进程标识：同名 runner 重启会复用同一 node 行，靠它区分重启前后的任务
+    runner_boot_id: Mapped[str | None] = mapped_column(String(64))
     requirement_id: Mapped[int | None] = mapped_column(ForeignKey("requirement.id"), index=True)
     dev_task_id: Mapped[int | None] = mapped_column(ForeignKey("dev_task.id"), index=True)
     error: Mapped[str | None] = mapped_column(Text)

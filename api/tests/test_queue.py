@@ -102,6 +102,57 @@ async def test_requeue_dead_nodes(db, seeded):
     assert row.status == "queued" and row.runner_id is None
 
 
+async def test_runner_restart_fails_orphan_tasks(admin_client, db, seeded):
+    """同名 runner 重启：上一进程遗留的 running 标 failed，本进程新领的任务不受影响。"""
+    await _clear_queue(db)
+    r = await admin_client.post("/api/runner-nodes", json={"name": "node-restart"})
+    assert r.status_code == 200, r.text
+    node_id, token = r.json()["id"], r.json()["token"]
+
+    old = await _mk_task(db, type="plan_turn", session_id="sess-orphan", prompt="被打断的轮次")
+    new = await _mk_task(db, type="dev_task", prompt="重启后的任务")
+    old_id, new_id = old.id, new.id
+    await db.execute(
+        RunnerTask.__table__.update()
+        .where(RunnerTask.id == old_id)
+        .values(status="running", runner_id=node_id, runner_boot_id="boot-old")
+    )
+    await db.commit()
+
+    headers = {"Authorization": f"Bearer {token}", "X-Runner-Boot": "boot-new"}
+    first = await admin_client.get("/api/runner/next", params={"wait": 0}, headers=headers)
+    assert first.status_code == 200, first.text
+    assert first.json()["task"]["id"] == new_id
+
+    old_row = (await db.execute(RunnerTask.__table__.select().where(RunnerTask.id == old_id))).one()
+    assert old_row.status == "failed" and "runner 重启" in old_row.error
+    new_row = (await db.execute(RunnerTask.__table__.select().where(RunnerTask.id == new_id))).one()
+    assert new_row.status == "claimed" and new_row.runner_boot_id == "boot-new"
+
+    # 再轮询一次：清理是幂等的，不会把本进程刚认领、正在跑的任务当遗留
+    again = await admin_client.get("/api/runner/next", params={"wait": 0}, headers=headers)
+    assert again.status_code == 200 and again.json()["task"] is None
+    new_row = (await db.execute(RunnerTask.__table__.select().where(RunnerTask.id == new_id))).one()
+    assert new_row.status == "claimed" and new_row.runner_boot_id == "boot-new"
+
+
+async def test_runner_boot_migration_is_idempotent(tmp_path):
+    """老库 runner_task 没有 runner_boot_id：启动迁移补列，重复执行不报错。"""
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from vega.db import _migrate_runner_boot
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/old.db")
+    async with engine.begin() as conn:
+        await conn.execute(text("CREATE TABLE runner_task (id INTEGER PRIMARY KEY)"))
+        await conn.run_sync(_migrate_runner_boot)
+        await conn.run_sync(_migrate_runner_boot)
+        cols = {c[1] for c in (await conn.execute(text("PRAGMA table_info(runner_task)"))).all()}
+    await engine.dispose()
+    assert "runner_boot_id" in cols
+
+
 async def test_delete_node_unbinds_sticky(admin_client, db, seeded):
     """删节点必须解绑粘性：sticky 只认已不存在的节点，会话任务会永远卡在 queued。"""
     r = await admin_client.post("/api/runner-nodes", json={"name": "node-del"})

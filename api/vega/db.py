@@ -51,6 +51,7 @@ async def init_db() -> None:
     async with _engine().begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await conn.run_sync(_migrate_multi_repo)
+        await conn.run_sync(_migrate_runner_boot)
 
 
 def _migrate_multi_repo(conn) -> None:
@@ -85,6 +86,15 @@ def _migrate_multi_repo(conn) -> None:
             ")"
         )
     )
+
+
+def _migrate_runner_boot(conn) -> None:
+    """runner 进程标识列：同名 runner 重启复用 node 行，靠它扫出上一进程遗留的 running。"""
+    from sqlalchemy import inspect, text
+
+    columns = {c["name"] for c in inspect(conn).get_columns("runner_task")}
+    if "runner_boot_id" not in columns:
+        conn.execute(text("ALTER TABLE runner_task ADD COLUMN runner_boot_id VARCHAR(64)"))
 
 
 async def backup_sqlite_db(keep: int = 7) -> str | None:

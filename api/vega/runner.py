@@ -19,6 +19,7 @@ import tempfile
 import time
 import socket
 import subprocess
+import uuid
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlparse
@@ -210,7 +211,13 @@ def _claude_config_dir() -> str:
 
 class Runner:
     def __init__(self, workdir: Path | None = None, workspace: Path | None = None) -> None:
-        self.client = httpx.AsyncClient(base_url=_base(), headers=_headers(), timeout=httpx.Timeout(60.0, read=60.0))
+        # 进程标识：每次启动都不同，API 靠它区分同名 runner 重启前后的任务
+        self.boot_id = uuid.uuid4().hex
+        self.client = httpx.AsyncClient(
+            base_url=_base(),
+            headers={**_headers(), "X-Runner-Boot": self.boot_id},
+            timeout=httpx.Timeout(60.0, read=60.0),
+        )
         self.pending_events: dict[int, list[dict]] = {}
         self.last_flush: dict[int, float] = {}
         self.workdir = workdir  # None → 默认 ~/vega-runner；测试注入临时目录
