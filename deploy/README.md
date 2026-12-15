@@ -14,6 +14,7 @@
 ## 前置
 
 - Docker 24+ / Compose v2.20+（`depends_on.required`），宿主机 8180 空闲。
+- 用 `remote.sh` 部署时目标机要有 `flock`（util-linux，发行版默认自带）和 `rsync`。
 - PostgreSQL 17（可选）：用外部实例时把连接串写进 `.env` 的 `VEGA_DATABASE_URL`；不想准备就 `--profile bundled-db` 起内置库。
 - api/runner 能访问 agent-memory（地址见 `.env` 的 `VEGA_AM_BASE_URL` / `VEGA_AM_HUB_BASE_URL`），runner 另需访问 GitLab 与 `VEGA_CRG_EMBEDDING_BASE_URL`。
 - GitLab 服务器能回访 `http://<host>:8180`（配 webhook 用）。
@@ -41,6 +42,12 @@ bash deploy/remote.sh --rollback --yes # 真正回滚
 ```
 
 也可以直接在目标机上运行（非 macOS 时自动跳过 rsync，构建当前目录的源码）；`DEPLOY_MODE=ssh|local` 可强制模式。
+
+### 部署一致性与互斥
+
+- **提交号注入与校验**：构建时把本次提交号通过 `GIT_SHA` build arg 写进镜像（api/web/runner 的 Dockerfile 落成环境变量 `VEGA_BUILD_SHA`），`up` 之后 `deploy/verify-build-sha.sh` 逐个 `docker exec` 读出来和本地比对；不一致、容器没起来或 `exec` 失败都会打印 expected/actual 并以 1 退出——**api 更新了但 runner 还是旧镜像这种半吊子部署会当场失败**。提交号取本机 `git rev-parse --short=12 HEAD`，也可用 `DEPLOY_GIT_SHA` 显式指定（目标机上直接跑、目录不是 git 仓库时必须给，否则跳过校验并提示）。
+- **互斥**：只有 `--yes` 加锁。本机一把（`${TMPDIR}` 下按目标机+目录命名的 `mkdir` 原子锁，同机重复触发立即失败），目标机一把（`$DEPLOY_DIR/.deploy.lock` 上的 `flock -w 10`，由后台进程持有到部署结束，退出时写 `.deploy.lock.release` 并释放）。拿不到锁直接报错退出，不排队。`--check` 与 dry-run 不加锁。
+- 回归测试：`bash deploy/tests/sandbox-test.sh`，用假 docker/flock/curl 在临时目录跑完整部署流程，不碰真实 Docker 与网络。
 
 ## 首次部署
 
@@ -109,6 +116,8 @@ SQLite 模式（`VEGA_DATABASE_URL=sqlite+aiosqlite:////data/vega.db`）直接�
 DOCKER_DEFAULT_PLATFORM=linux/amd64 docker compose build
 ```
 
+- 手工构建（不经 `remote.sh`）时带上提交号，之后才能通过一致性校验：`GIT_SHA=$(git rev-parse --short=12 HEAD) docker compose build`。
+
 - runner 构建需 `download.eclipse.org`（jdtls，48MB）。claude 官方插件市场三个 LSP 插件已内置 `api/vendor/claude-plugins`（市场名 `vega-plugins`），不依赖 GitHub。
 - 默认国内镜像作为 build args 透传：`PIP_INDEX_URL`（清华）、`NPM_REGISTRY`（npmmirror）、`APT_MIRROR`（清华）。
 - 慢网 jdtls 可本地起 HTTP 服务覆盖：`JDTLS_URL=http://<host>:18099/jdtls.tar.gz docker compose --profile runner build runner`。
@@ -130,6 +139,8 @@ env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY docker compose bui
 | 路径 | 作用 |
 |---|---|
 | `remote.sh` | 远程部署 / 健康检查 / 回滚（SSH + rsync + docker compose） |
+| `verify-build-sha.sh` | 部署后校验 api/runner/web 容器内 `VEGA_BUILD_SHA` 与本次提交一致 |
+| `tests/sandbox-test.sh` | 上述两者的沙箱回归测试（假 docker/flock/curl） |
 | `remote.env.example` | `remote.sh` 的连接信息模板 |
 | `nginx.conf` | web 容器站点配置：托管前端静态文件并反代 API |
 | `./migrations/README.md` | 数据库手工迁移脚本契约（按日期顺序执行） |

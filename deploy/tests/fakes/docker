@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# 沙箱用假 docker：只实现 remote.sh / verify-build-sha.sh 用到的子集。
+# 状态目录 $FAKE_STATE：
+#   containers/<svc>  存在 = 容器已 up
+#   sha/<svc>         该容器镜像里的 VEGA_BUILD_SHA（build 时写入）
+set -u
+
+S=${FAKE_STATE:?FAKE_STATE 未设置}
+mkdir -p "$S/containers" "$S/sha"
+
+sub=$1
+shift
+
+case $sub in
+  compose)
+    while [[ $# -gt 0 && $1 == -* ]]; do
+      case $1 in
+        --profile|-f|--file) shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    cmd=$1
+    shift
+    case $cmd in
+      version)
+        echo "Docker Compose version v2.29.0-sandbox"
+        ;;
+      build)
+        for svc in "$@"; do
+          case $svc in -*) continue ;; esac
+          [[ ${FAKE_SKIP_RUNNER:-0} == 1 && $svc == runner ]] && continue
+          printf '%s\n' "${GIT_SHA:-}" >"$S/sha/$svc"
+        done
+        printf 'sandbox compose build: %s (GIT_SHA=%s)\n' "$*" "${GIT_SHA:-}"
+        ;;
+      up)
+        for svc in "$@"; do
+          case $svc in -*) continue ;; esac
+          touch "$S/containers/$svc"
+        done
+        printf 'sandbox compose up: %s\n' "$*"
+        ;;
+      ps)
+        if [[ " $* " == *" -q "* ]]; then
+          svc=${!#}
+          [[ -f "$S/containers/$svc" ]] && echo "fakeid-$svc"
+        else
+          echo "NAME  IMAGE  STATUS"
+        fi
+        ;;
+      exec)
+        while [[ $# -gt 0 && $1 == -* ]]; do shift; done
+        shift # 服务名
+        case "$*" in
+          *urllib*|*openapi*) echo 200 ;;
+          *) echo "" ;;
+        esac
+        ;;
+    esac
+    ;;
+  inspect)
+    fmt=''
+    id=''
+    while [[ $# -gt 0 ]]; do
+      case $1 in
+        -f) fmt=$2; shift 2 ;;
+        *) id=$1; shift ;;
+      esac
+    done
+    svc=${id#fakeid-}
+    case $fmt in
+      *Health*) [[ -f "$S/containers/$svc" ]] && echo healthy || exit 1 ;;
+      *State.Status*) [[ -f "$S/containers/$svc" ]] && echo running || exit 1 ;;
+      *Image*) echo "sha256:0123456789abcdef0123456789abcdef01234567" ;;
+      *Created*) echo "2026-12-15T16:00:00Z" ;;
+    esac
+    ;;
+  exec)
+    id=$1
+    shift
+    svc=${id#fakeid-}
+    if [[ ${FAKE_EXEC_FAIL:-} == "$svc" ]]; then
+      echo "sandbox: docker exec 失败（${svc}）" >&2
+      exit 1
+    fi
+    if [[ -f "$S/sha/$svc" ]]; then
+      printf %s "$(cat "$S/sha/$svc")"
+    fi
+    ;;
+  tag|rmi|images|image)
+    :
+    ;;
+esac

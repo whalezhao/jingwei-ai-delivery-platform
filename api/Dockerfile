@@ -18,11 +18,16 @@ RUN uv sync --frozen --no-dev
 ENV PATH="/app/.venv/bin:$PATH"
 
 FROM base AS api
+# 部署提交号：remote.sh 构建时注入，部署后校验容器代码与提交一致（放最后，避免使前面层缓存失效）
+ARG GIT_SHA=""
 EXPOSE 8000
+ENV VEGA_BUILD_SHA=${GIT_SHA}
 # SSE 是无限流：不设优雅退出超时，SIGTERM 后会一直等旧连接
 CMD ["uvicorn", "vega.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "3"]
 
 FROM base AS runner
+# 部署提交号：remote.sh 构建时注入；ENV 放在末尾（见下），避免换提交就全量重建
+ARG GIT_SHA=""
 ARG NPM_REGISTRY=https://registry.npmjs.org
 ARG JDTLS_URL=https://download.eclipse.org/jdtls/snapshots/jdt-language-server-latest.tar.gz
 # 基础镜像是 trixie 的 deb822 源，两段 URI 都含 deb.debian.org，一并换掉
@@ -71,4 +76,5 @@ COPY vendor/egm /opt/egm
 # 全局记忆：告诉 claude 这四个能力分别管什么（MCP 由 runner 启动时按 .env 合并进 .claude.json）。
 # 内容在 api/runner-claude.md，改提示词改那个文件（claude-config 卷只在首次创建时从镜像播种）。
 COPY runner-claude.md $CLAUDE_CONFIG_DIR/CLAUDE.md
+ENV VEGA_BUILD_SHA=${GIT_SHA}
 CMD ["python", "-m", "vega.runner"]

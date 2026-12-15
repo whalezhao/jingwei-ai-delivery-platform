@@ -15,6 +15,9 @@ COPY web/ ./
 RUN pnpm build
 
 FROM nginx:1.27-alpine
+# 部署提交号：remote.sh 构建时注入，部署后校验容器代码与提交一致（放最后，避免使前面层缓存失效）
+ARG GIT_SHA=""
 COPY deploy/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
+ENV VEGA_BUILD_SHA=${GIT_SHA}
 EXPOSE 80

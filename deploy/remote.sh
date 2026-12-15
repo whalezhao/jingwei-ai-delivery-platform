@@ -24,6 +24,10 @@
 # - runner 在 compose profile 里，命令必须带 --profile runner。
 # - 目标机上的项目目录不要求是 git 仓库：源码由本脚本 rsync 过去，镜像在目标机上 build。
 # - 不 sudo、不写密码、只操作本项目的 api/runner/web 三个服务。
+# - 构建时把本机 HEAD（短 sha，可用 DEPLOY_GIT_SHA 覆盖）作为 GIT_SHA 注入 api/web/runner
+#   镜像（环境变量 VEGA_BUILD_SHA）；up 后逐个容器校验，不一致立即失败退出，不留半新半旧部署。
+# - 真部署/回滚（--yes）有两级互斥锁：本机 mkdir 锁目录 + 目标机 flock .deploy.lock，
+#   拿不到锁立即报错退出，避免两次部署交叉执行。
 
 set -Eeuo pipefail
 
@@ -94,6 +98,14 @@ if [[ $MODE == local ]]; then
   REMOTE_DIR="${REMOTE_DIR:-$ROOT}"
 fi
 
+# 本次部署的提交号：优先 DEPLOY_GIT_SHA（目标机本机跑、目录不是 git 仓库时），
+# 否则取本机仓库 HEAD。两者都没有时为空，校验步骤会明确提示并跳过（保持旧行为）。
+GIT_SHA="$(conf_value DEPLOY_GIT_SHA)"
+GIT_SHA="${GIT_SHA:-${DEPLOY_GIT_SHA:-}}"
+if [[ -z $GIT_SHA ]]; then
+  GIT_SHA="$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || true)"
+fi
+
 missing=()
 if [[ $MODE == ssh && -z $SSH_TARGET ]]; then missing+=(DEPLOY_SSH); fi
 if [[ -z $REMOTE_DIR ]]; then missing+=(DEPLOY_DIR); fi
@@ -142,6 +154,91 @@ capture_server() {
     bash -c "$cmd"
   fi
 }
+
+# ---- 部署互斥锁 ----
+# 目标机用 flock 把整个部署串行化（曾发生两次部署交叉执行：rollback tag 相邻几分钟）。
+# 锁由一个后台进程持有：拿到锁先打印 LOCKED，然后轮询 .deploy.lock.release 文件，
+# 该文件出现（脚本退出时 touch）或超过 1 小时就退出，flock 随进程退出自动释放。
+# 用释放文件而不是杀进程组，是因为 macOS/GNU 的 kill/flock/setsid 语义不一致；
+# 本机（macOS 自带 BSD 工具，没有 flock）另用 mkdir 原子目录加锁，目录里的 pid 识别陈旧锁。
+SERVER_LOCK_PID=''
+SERVER_LOCK_HELD=0
+SERVER_LOCK_OUT=''
+LOCAL_LOCK_DIR=''
+
+cleanup_locks() {
+  if [[ $SERVER_LOCK_HELD -eq 1 ]]; then
+    capture_server "touch .deploy.lock.release" 2>/dev/null || true
+    kill "$SERVER_LOCK_PID" 2>/dev/null || true
+    wait "$SERVER_LOCK_PID" 2>/dev/null || true
+    SERVER_LOCK_HELD=0
+  fi
+  [[ -z $SERVER_LOCK_OUT ]] || rm -f "$SERVER_LOCK_OUT"
+  if [[ -n $LOCAL_LOCK_DIR && -d $LOCAL_LOCK_DIR \
+        && "$(cat "$LOCAL_LOCK_DIR/pid" 2>/dev/null)" == "$$" ]]; then
+    rm -rf "$LOCAL_LOCK_DIR"
+  fi
+}
+
+acquire_local_lock() {
+  local key dir opid
+  key=$(printf '%s' "$SSH_TARGET:$REMOTE_DIR" | cksum | awk '{print $1}')
+  dir="${TMPDIR:-/tmp}/vega-deploy-$(id -u)-$key.lock"
+  if ! mkdir "$dir" 2>/dev/null; then
+    opid=$(cat "$dir/pid" 2>/dev/null || true)
+    if [[ -n $opid ]] && kill -0 "$opid" 2>/dev/null; then
+      note "本机已有部署在进行（pid ${opid}，锁 ${dir}），拒绝并发部署"
+      exit 1
+    fi
+    note "清理陈旧本机锁 ${dir}（原 pid ${opid:-未知} 已退出）"
+    rm -rf "$dir"
+    mkdir "$dir" 2>/dev/null || { note "无法创建本机锁 $dir"; exit 1; }
+  fi
+  echo "$$" >"$dir/pid"
+  LOCAL_LOCK_DIR=$dir
+  note "本机锁已获取：$dir"
+}
+
+acquire_server_lock() {
+  local holder i
+  SERVER_LOCK_OUT=$(mktemp "${TMPDIR:-/tmp}/vega-deploy-flock.XXXXXX")
+  # flock 命令形式：拿到锁才执行子命令。清残留释放文件必须在拿到锁之后（子命令第一句），
+  # 否则会和「上一次部署正在退出」抢：它 touch 的释放文件被我们删掉，它的 holder 要等满
+  # 1 小时；反过来我们拿到锁时又会看到它的释放文件而立即退出。
+  holder="cd $REMOTE_DIR && flock -w 10 .deploy.lock sh -c 'rm -f .deploy.lock.release; echo LOCKED; n=0; while [ ! -e .deploy.lock.release ] && [ \$n -lt 7200 ]; do sleep 1; n=\$((n+1)); done'"
+  if [[ $MODE == ssh ]]; then
+    ssh -o BatchMode=yes -o ConnectTimeout=10 "$SSH_TARGET" "$holder" >"$SERVER_LOCK_OUT" 2>&1 &
+  else
+    bash -c "$holder" >"$SERVER_LOCK_OUT" 2>&1 &
+  fi
+  SERVER_LOCK_PID=$!
+  # 最多等约 15s：flock -w 10 到点会自己退出，这里只等首行 LOCKED 或进程退出。
+  for i in $(seq 1 50); do
+    if grep -q LOCKED "$SERVER_LOCK_OUT" 2>/dev/null; then
+      SERVER_LOCK_HELD=1
+      break
+    fi
+    kill -0 "$SERVER_LOCK_PID" 2>/dev/null || break
+    sleep 0.3
+  done
+  if [[ $SERVER_LOCK_HELD -ne 1 ]]; then
+    note "目标机部署锁获取失败：$(tr '\n' ' ' <"$SERVER_LOCK_OUT" 2>/dev/null)"
+    note "通常是有另一次部署正在进行；确认无人部署后重试。锁文件：$REMOTE_DIR/.deploy.lock"
+    note "若确认是上次异常退出留下的锁：touch $REMOTE_DIR/.deploy.lock.release 后重试。"
+    exit 1
+  fi
+  note "目标机锁已获取：$REMOTE_DIR/.deploy.lock（后台进程 $SERVER_LOCK_PID 持有）"
+}
+
+# --check 只读；dry-run 只打印，都不加锁。
+acquire_locks() {
+  [[ $DRY_RUN -eq 1 ]] && return 0
+  step "部署锁"
+  acquire_local_lock
+  acquire_server_lock
+}
+
+trap cleanup_locks EXIT
 
 api_health_state() {
   capture_server "id=\$(docker compose ps -q api | head -n1); [[ -n \$id ]] && docker inspect -f '{{.State.Health.Status}}' \$id" 2>/dev/null || true
@@ -214,16 +311,21 @@ deploy() {
   local ts
   ts=$(date +%Y%m%d-%H%M%S)
 
-  step "1/6 给当前镜像打回滚 tag（rollback-${ts}）"
+  step "部署信息"
+  note "git sha: ${GIT_SHA:-<未知>}"
+  note "开始时间: $(date '+%F %T')"
+
+  step "1/7 给当前镜像打回滚 tag（rollback-${ts}）"
   on_server "for svc in api web runner; do if docker image inspect vega-\$svc:latest >/dev/null 2>&1; then docker tag vega-\$svc:latest vega-\$svc:rollback-$ts; fi; done"
 
-  step "2/6 同步源码到目标机"
+  step "2/7 同步源码到目标机"
   if [[ $MODE == ssh ]]; then
-    # .env、data/ 是目标机本机资产，排除且受 --delete 保护；--delete 只清理
-    # 源码目录里本机已删除的文件，避免旧文件混进镜像。
+    # .env、data/ 与 .deploy.lock* 是目标机本机资产，排除且受 --delete 保护；--delete 只清理
+    # 源码目录里本机已删除的文件，避免旧文件混进镜像。锁文件必须排除，否则 --delete
+    # 会在部署途中删掉正被 flock 的 inode，互斥就失效了。
     run rsync -az --delete \
       --exclude .git --exclude .env --exclude '.env.bak.*' \
-      --exclude data/ --exclude node_modules/ --exclude __pycache__/ \
+      --exclude '.deploy.lock*' --exclude data/ --exclude node_modules/ --exclude __pycache__/ \
       --exclude .venv/ --exclude .pytest_cache/ --exclude .ruff_cache/ \
       --exclude .serena/ --exclude .claude/ --exclude .code-review-graph/ \
       --exclude .mimocode/ --exclude .DS_Store --exclude vega.db \
@@ -233,22 +335,32 @@ deploy() {
     note "在目标机本机运行，跳过同步（构建 $ROOT 的当前源码）"
   fi
 
-  step "3/6 构建镜像（api web runner，不含 qa/db）"
-  on_server "$DC build api web runner"
+  step "3/7 构建镜像（api web runner，不含 qa/db；GIT_SHA 经 compose build args 注入镜像）"
+  on_server "GIT_SHA='$GIT_SHA' $DC build api web runner"
 
-  step "4/6 启动（--no-deps：不启动 db 等依赖，避免与外部数据库冲突）"
+  step "4/7 启动（--no-deps：不启动 db 等依赖，避免与外部数据库冲突）"
   on_server "$DC up -d --no-deps api runner web"
 
-  step "5/6 等待 api healthy"
+  step "5/7 校验容器内代码与本次提交一致"
+  if [[ -z $GIT_SHA ]]; then
+    note "未取得本地 git sha（非 git 目录且未设 DEPLOY_GIT_SHA），跳过一致性校验"
+  else
+    note "期望 VEGA_BUILD_SHA=$GIT_SHA"
+    on_server "bash deploy/verify-build-sha.sh '$GIT_SHA'" \
+      || { note "容器内代码与本次提交不一致（见上方 expected/actual）；修复后重试，或 --rollback --yes 回滚"; exit 1; }
+  fi
+
+  step "6/7 等待 api healthy"
   if [[ $DRY_RUN -eq 1 ]]; then
     note "[dry-run] 部署后轮询 api health，最多 180s"
   else
     wait_api_healthy || { note "可用 --rollback --yes 回到上一个版本"; exit 1; }
   fi
 
-  step "6/6 结果"
+  step "7/7 结果"
   health_report || { note "可用 --rollback --yes 回到上一个版本"; exit 1; }
   note "若本次含 deploy/migrations 新脚本，需按 deploy/migrations/README.md 手工执行（脚本不自动跑 DDL）。"
+  note "结束时间: $(date '+%F %T')"
 }
 
 check() {
@@ -332,7 +444,7 @@ if [[ $DRY_RUN -eq 1 && $ACTION != check ]]; then
 fi
 
 case "$ACTION" in
-  deploy)   preflight; deploy ;;
+  deploy)   preflight; acquire_locks; deploy ;;
   check)    check ;;
-  rollback) preflight; rollback ;;
+  rollback) preflight; acquire_locks; rollback ;;
 esac

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# 沙箱用假 flock：用 mkdir 模拟文件锁，只支持 `flock [-w N] <file> <cmd...>`。
+# 锁被占用时按 -w 短暂等待后以 1 退出（和 util-linux 行为一致：非 0 即没拿到）。
+set -u
+
+wait_secs=0
+while [[ $# -gt 0 && $1 == -* ]]; do
+  case $1 in
+    -w) wait_secs=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+
+file=$1
+shift
+guard="$file.sandbox-lock"
+
+if mkdir "$guard" 2>/dev/null; then
+  "$@"
+  rc=$?
+  rmdir "$guard" 2>/dev/null || true
+  exit "$rc"
+fi
+
+[[ $wait_secs -gt 0 ]] && sleep 0.2
+echo "flock: $file: 已被占用（沙箱模拟）" >&2
+exit 1

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# 沙箱用假 curl：remote.sh 只用它取 web 的 HTTP 状态码，一律回 200。
+for a in "$@"; do
+  if [[ $a == -w ]]; then
+    printf 200
+    exit 0
+  fi
+done
+exit 0
