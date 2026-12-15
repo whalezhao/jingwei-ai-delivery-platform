@@ -349,11 +349,14 @@ class Runner:
             if task["type"] == "plan_turn":
                 # 同一需求的轮次串行：多轮 --resume 同一个 session，并发会互相踩会话文件
                 async with self._req_lock(task["payload"].get("requirement_id")):
+                    # 等锁的时间单独记：连发几轮时它等于上一轮的时长，串进 prep 会看不出真实准备耗时
+                    t_lock = time.monotonic()
                     await self._exec_plan_turn(
                         tid,
                         task["payload"],
-                        t_task=t_task,
+                        t_task=t_lock,
                         queue_wait=task.get("queue_wait"),
+                        lock_wait=round(t_lock - t_task, 3),
                     )
             elif task["type"] == "dev_task":
                 await self._exec_dev_task(tid, task["payload"])
@@ -575,6 +578,7 @@ class Runner:
         *,
         t_task: float | None = None,
         queue_wait: float | None = None,
+        lock_wait: float | None = None,
     ) -> None:
         t_task = t_task or time.monotonic()
         payload["prompt"] = self._with_attachments(payload["prompt"], await self._attachment_paths(payload))
@@ -594,7 +598,10 @@ class Runner:
         if art:
             payload["prompt"] = self._egm_prompt(payload, art)
         # EGM 轮不走 --strict-mcp-config，crg_url 用不上
-        crg_url = None if art else await self._plan_crg_url(payload.get("cwd"), primary)
+        if art:
+            crg_url, crg_warm = None, "off"
+        else:
+            crg_url, crg_warm = await self._plan_crg_url(payload.get("cwd"), primary)
 
         def args(replay: bool) -> list[str]:
             am_url = self._am_base(payload)
@@ -628,10 +635,14 @@ class Runner:
                     "resume": resume,
                     "perm": payload.get("permission_mode") or "default",
                     "queue_wait": queue_wait,
+                    # 等同需求锁的时长（连发几轮时等于上一轮时长），不计入 prep
+                    "lock_wait": lock_wait,
                     "prep": round(prep, 3),
                     "prompt_chars": len(payload.get("prompt") or ""),
                     # CRG 走常驻 HTTP（命中）还是每轮 stdio（回退）；看命中率用
                     "mcp_transport": "http" if crg_url else "stdio",
+                    # 回退 stdio 时是「后台正在起」还是「刚失败在退避」，别混在一起看
+                    "crg_warm": crg_warm,
                     **(timing or {}),
                 },
                 ensure_ascii=False,
@@ -820,15 +831,17 @@ class Runner:
         self._crg_graph_tasks[key] = t
         return t
 
-    async def _plan_crg_url(self, cwd: str | None, primary: dict | None) -> str | None:
-        """对话轮 CRG 的常驻 HTTP URL；关开关 / 无仓库 / 起不来都返回 None（回退 stdio）。
+    async def _plan_crg_url(self, cwd: str | None, primary: dict | None) -> tuple[str | None, str]:
+        """对话轮 CRG 的常驻 HTTP URL + 预热状态；起不来就本轮回退 stdio。
 
-        必须在 _crg_ready 之后调用：server 每次工具调用重新打开 graph.db，
-        但冷启那 4.5s 不值得叠加在还没追上 HEAD 的图上。
+        冷启那 4.5s（超时上限 15s）不再压在本轮 prep 上：本轮只要不是 ready 就先走 stdio，
+        后台把 server 起到就绪，下一轮命中。返回 (url, crg_warm)，后者写进 plan_timing。
+
+        必须在 _crg_ready 之后调用：server 每次工具调用重新打开 graph.db。
         """
         if not primary or not cwd or not get_settings().plan_crg_http:
-            return None
-        return await asyncio.to_thread(self._crg_http.url_for, cwd)
+            return None, "off"
+        return await asyncio.to_thread(self._crg_http.url_if_ready, cwd)
 
     async def _crg_ready(self, repo: Path, timeout: float = 120) -> None:
         """开跑前等图追上 HEAD。没有图时不阻塞：冷建可能几分钟，本轮先降级。

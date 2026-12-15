@@ -1,6 +1,9 @@
-"""常驻 CRG HTTP server 池：复用 / 重启一次 / 失败回退 / LRU 回收。不起真实进程。"""
+"""常驻 CRG HTTP server 池：复用 / 重启一次 / 失败回退 / LRU 回收 / 后台预热。不起真实进程。"""
 
 from __future__ import annotations
+
+import threading
+import time
 
 from vega.crg_http import CrgHttpPool
 
@@ -86,6 +89,86 @@ def test_evicts_least_recently_used():
     assert spawned.procs[0].terminated  # 只有 1 个名额，a 被回收
     assert set(pool._servers) == {"/repo/b"}
     pool.close()
+
+
+def _wait(pred, timeout: float = 3.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return
+        time.sleep(0.01)
+    raise AssertionError("等待超时")
+
+
+def test_url_if_ready_warms_in_background_and_next_turn_hits():
+    """冷启不占本轮：先回 (None, starting)，后台起好后下一轮直接 ready，只起一份。"""
+    spawned = FakeSpawner()
+    pool = CrgHttpPool(probe=lambda url, timeout: True, spawn=spawned)
+
+    t0 = time.monotonic()
+    assert pool.url_if_ready("/repo/a") == (None, "starting")
+    assert time.monotonic() - t0 < 0.5  # 本轮不等冷启
+
+    _wait(lambda: pool.url_if_ready("/repo/a")[1] == "ready")
+    url, state = pool.url_if_ready("/repo/a")
+    assert state == "ready" and url.startswith("http://127.0.0.1:")
+    assert len(spawned.calls) == 1
+    pool.close()
+
+
+def test_url_if_ready_single_flight_per_repo():
+    """同一仓库后台只允许一个启动任务：起的过程中再来几轮都只返回 starting。"""
+    spawned = FakeSpawner()
+    gate = threading.Event()
+    pool = CrgHttpPool(probe=lambda url, timeout: gate.is_set(), spawn=spawned, ready_timeout=10)
+
+    assert pool.url_if_ready("/repo/a") == (None, "starting")
+    _wait(lambda: len(spawned.calls) == 1)  # 后台线程已经进了 spawn
+    for _ in range(3):
+        assert pool.url_if_ready("/repo/a") == (None, "starting")
+    assert len(spawned.calls) == 1
+
+    gate.set()
+    _wait(lambda: pool.url_if_ready("/repo/a")[1] == "ready")
+    assert len(spawned.calls) == 1
+    pool.close()
+
+
+def test_background_start_failure_backs_off():
+    """后台起失败 → 退避期内不再撞冷启（每轮撞一次等于每轮白等 15s）。"""
+    spawned = FakeSpawner()
+    pool = CrgHttpPool(
+        probe=lambda url, timeout: False, spawn=spawned, ready_timeout=0.2, start_backoff=30
+    )
+
+    assert pool.url_if_ready("/repo/a") == (None, "starting")
+    _wait(lambda: "/repo/a" not in pool._starting)
+
+    assert pool.url_if_ready("/repo/a") == (None, "backoff")
+    assert len(spawned.calls) == 1
+    assert spawned.procs[0].terminated  # 没起好的进程收掉，不留孤儿
+
+    # 退避到期后允许再试一次
+    pool._retry_at["/repo/a"] = 0.0
+    assert pool.url_if_ready("/repo/a") == (None, "starting")
+    _wait(lambda: len(spawned.calls) == 2)
+
+
+def test_unhealthy_server_is_replaced_by_background_start():
+    """已在池里的 server 健康检查失败：本轮回退 stdio，同时杀掉旧的、后台起新的。"""
+    spawned = FakeSpawner()
+    health = {"ok": True}
+    pool = CrgHttpPool(
+        probe=lambda url, timeout: health["ok"], spawn=spawned, ready_timeout=0.3
+    )
+    assert pool.url_for("/repo/a") is not None
+
+    health["ok"] = False
+    assert pool.url_if_ready("/repo/a") == (None, "starting")
+    _wait(lambda: spawned.procs[0].terminated)  # 收尾在后台，不占本轮
+    _wait(lambda: "/repo/a" not in pool._starting)
+    assert pool.url_if_ready("/repo/a") == (None, "backoff")  # 新的一直没就绪
+    assert len(spawned.calls) == 2
 
 
 def test_is_crg_http_argv_matches_uv_shim_layout():

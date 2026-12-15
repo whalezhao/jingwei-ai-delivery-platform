@@ -22,10 +22,12 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-# 冷启：import fastmcp 约 4.5s，给足余量；期间本轮变慢，之后每轮为 0
+# 冷启：import fastmcp 约 4.5s，给足余量；后台起，不占本轮 prep
 READY_TIMEOUT = 15.0
 # 每轮起 CLI 前的健康检查上限（预热后 initialize 约 70ms）
 PROBE_TIMEOUT = 1.5
+# 后台起失败后的退避：连续追问间隔很短，别每轮都去撞一次冷启
+START_BACKOFF = 30.0
 
 
 @dataclass
@@ -140,29 +142,74 @@ class CrgHttpPool:
         probe=_probe,
         spawn=_spawn,
         ready_timeout: float = READY_TIMEOUT,
+        start_backoff: float = START_BACKOFF,
     ) -> None:
         self.env = env
         self.max_servers = max_servers
         self._probe = probe
         self._spawn = spawn
         self._ready_timeout = ready_timeout
+        self._start_backoff = start_backoff
         self._servers: dict[str, _Server] = {}
+        # 后台冷启的同一仓库单飞 + 失败退避（都是 monotonic 时刻）
+        self._starting: set[str] = set()
+        self._retry_at: dict[str, float] = {}
         self._lock = threading.Lock()
         _reap_stale()
         atexit.register(self.close)
 
     def url_for(self, repo: str) -> str | None:
-        """该仓库常驻 server 的 MCP URL；任何一步失败返回 None（调用方回退 stdio）。"""
-        # 冷启 4.5s 期间持锁：并发轮次排队，避免同一仓库起两份 server
-        with self._lock:
-            srv = self._servers.get(repo)
-            if srv is not None:
-                if srv.proc.poll() is None and self._probe(srv.url, PROBE_TIMEOUT):
+        """该仓库常驻 server 的 MCP URL；任何一步失败返回 None（调用方回退 stdio）。
+
+        阻塞版：冷启当场等就绪。对话轮用 url_if_ready（不等冷启），它只给测试/预建用。
+        """
+        srv = self._servers.get(repo)
+        if srv is not None:
+            if srv.proc.poll() is None and self._probe(srv.url, PROBE_TIMEOUT):
+                with self._lock:
                     srv.last_used = time.monotonic()
-                    return srv.url
-                # 不健康：当场重启一次（下面 _start），仍失败就交给调用方回退
-                self._kill(repo)
-            return self._start(repo)
+                return srv.url
+            # 不健康：回收掉（下面 _start），仍失败就交给调用方回退
+            self._kill(repo, srv)
+        return self._start(repo)
+
+    def url_if_ready(self, repo: str) -> tuple[str | None, str]:
+        """本轮立刻能用的 URL；冷启只丢后台，绝不在本轮等。
+
+        返回 (url, state)，state 写进 plan_timing 的 crg_warm：
+        ready=本轮命中常驻 server；starting=后台正在起，本轮回退 stdio；
+        backoff=刚起失败，退避中，本轮回退 stdio。
+        """
+        srv = self._servers.get(repo)
+        if srv is not None and srv.proc.poll() is None and self._probe(srv.url, PROBE_TIMEOUT):
+            with self._lock:
+                srv.last_used = time.monotonic()
+            return srv.url, "ready"
+        if srv is not None:
+            self._kill(repo, srv, block=False)
+        with self._lock:
+            if repo in self._starting:
+                return None, "starting"
+            if time.monotonic() < self._retry_at.get(repo, 0.0):
+                return None, "backoff"
+            self._starting.add(repo)
+        threading.Thread(target=self._warm, args=(repo,), daemon=True).start()
+        return None, "starting"
+
+    def _warm(self, repo: str) -> None:
+        """后台把 server 起到就绪；失败记退避，别让每轮都去撞一次 15s 冷启。"""
+        ok = False
+        try:
+            ok = self._start(repo) is not None
+        except Exception:  # noqa: BLE001 后台线程的异常没人接，只能自己兜住
+            log.warning("CRG HTTP server 后台启动异常：%s", repo, exc_info=True)
+        finally:
+            with self._lock:
+                self._starting.discard(repo)
+                if ok:
+                    self._retry_at.pop(repo, None)
+                else:
+                    self._retry_at[repo] = time.monotonic() + self._start_backoff
 
     def _start(self, repo: str) -> str | None:
         self._evict()
@@ -179,7 +226,11 @@ class CrgHttpPool:
                 log.warning("CRG HTTP server 提前退出：%s rc=%s", repo, proc.returncode)
                 return None
             if self._probe(url, 1.0):
-                self._servers[repo] = _Server(repo, port, url, proc, time.monotonic())
+                prev = self._servers.get(repo)
+                with self._lock:
+                    self._servers[repo] = _Server(repo, port, url, proc, time.monotonic())
+                if prev is not None:
+                    _terminate(prev.proc)
                 return url
             time.sleep(0.1)
         _terminate(proc)
@@ -187,19 +238,33 @@ class CrgHttpPool:
         return None
 
     def _evict(self) -> None:
-        while len(self._servers) >= self.max_servers:
-            oldest = min(self._servers.values(), key=lambda s: s.last_used)
-            self._kill(oldest.repo)
+        while True:
+            with self._lock:
+                if len(self._servers) < self.max_servers:
+                    return
+                oldest = min(self._servers.values(), key=lambda s: s.last_used)
+            self._kill(oldest.repo, oldest)
 
-    def _kill(self, repo: str) -> None:
-        srv = self._servers.pop(repo, None)
-        if srv is not None:
+    def _kill(self, repo: str, expect: _Server | None = None, *, block: bool = True) -> None:
+        """回收仓库的 server；expect 给了就只回收同一个实例（别误杀刚起好的那份）。
+
+        block=False 用于对话轮：卡死的 server 收尾最多等 5s，不能算进本轮 prep。
+        """
+        with self._lock:
+            srv = self._servers.get(repo)
+            if srv is None or (expect is not None and srv is not expect):
+                return
+            self._servers.pop(repo, None)
+        if block:
             _terminate(srv.proc)
+        else:
+            threading.Thread(target=_terminate, args=(srv.proc,), daemon=True).start()
 
     def close(self) -> None:
         with self._lock:
-            for repo in list(self._servers):
-                self._kill(repo)
+            servers = list(self._servers.values())
+        for srv in servers:
+            self._kill(srv.repo, srv)
 
 
 def _terminate(proc: subprocess.Popen) -> None:

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 import time
@@ -196,27 +197,55 @@ async def test_plan_turn_logs_timing(tmp_path, monkeypatch, caplog):
     assert seen["result"][0] == "done"
 
 
+async def test_plan_turn_counts_lock_wait_outside_prep(tmp_path, monkeypatch):
+    """同需求锁等待单独记进 lock_wait：连发几轮时它是上一轮的时长，不能混进 prep。"""
+    runner = Runner(workdir=tmp_path / "home")
+    seen: dict = {}
+
+    async def fake_exec(tid, payload, *, t_task=None, queue_wait=None, lock_wait=None):
+        seen["lock_wait"] = lock_wait
+        seen["t_task"] = t_task
+
+    monkeypatch.setattr(runner, "_exec_plan_turn", fake_exec)
+
+    held = runner._req_lock(9100)
+    await held.acquire()
+    run = asyncio.create_task(
+        runner._run_task({"id": 1, "type": "plan_turn", "payload": {"requirement_id": 9100}})
+    )
+    await asyncio.sleep(0.2)
+    assert seen == {}  # 还在等锁，没进 prep
+    held.release()
+    await run
+
+    assert seen["lock_wait"] >= 0.15
+    assert seen["t_task"] is not None
+
+
 async def test_plan_crg_url_gates_on_repo_and_switch(tmp_path, monkeypatch):
-    """只有「有主仓 + 开关打开」才去要常驻 server；否则 None（走 stdio）。"""
+    """只有「有主仓 + 开关打开」才去要常驻 server；否则 (None, off)（走 stdio）。"""
     runner = Runner(workdir=tmp_path / "home")
     calls: list[str] = []
 
     class FakePool:
-        def url_for(self, repo):
+        def url_if_ready(self, repo):
             calls.append(repo)
-            return "http://127.0.0.1:34567/mcp"
+            return "http://127.0.0.1:34567/mcp", "ready"
 
     runner._crg_http = FakePool()
     monkeypatch.setattr(get_settings(), "plan_crg_http", True)
 
-    assert await runner._plan_crg_url("/w/repo", None) is None
-    assert await runner._plan_crg_url(None, {"repo": "/w/repo"}) is None
+    assert await runner._plan_crg_url("/w/repo", None) == (None, "off")
+    assert await runner._plan_crg_url(None, {"repo": "/w/repo"}) == (None, "off")
     assert calls == []
-    assert await runner._plan_crg_url("/w/repo", {"repo": "/w/repo"}) == "http://127.0.0.1:34567/mcp"
+    assert await runner._plan_crg_url("/w/repo", {"repo": "/w/repo"}) == (
+        "http://127.0.0.1:34567/mcp",
+        "ready",
+    )
     assert calls == ["/w/repo"]
 
     monkeypatch.setattr(get_settings(), "plan_crg_http", False)
-    assert await runner._plan_crg_url("/w/repo", {"repo": "/w/repo"}) is None
+    assert await runner._plan_crg_url("/w/repo", {"repo": "/w/repo"}) == (None, "off")
     assert calls == ["/w/repo"]
 
 
