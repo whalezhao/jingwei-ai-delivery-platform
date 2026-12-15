@@ -2267,6 +2267,10 @@ export default function RequirementChat() {
     req.systems && req.systems.length
       ? req.systems
       : [{ id: req.system_id, name: req.system_name || `#${req.system_id}`, role: "main" }];
+  // 关联仓可能几十个：信息条只铺前几个，其余折成 +N，悬停可看全名
+  const INFO_REPO_LIMIT = 6;
+  const shownSystems = reqSystems.slice(0, INFO_REPO_LIMIT);
+  const hiddenSystems = reqSystems.slice(INFO_REPO_LIMIT);
   // 单仓存量需求不提示：老方案未必按仓写章节，会误报未覆盖
   const uncovered =
     reqSystems.length > 1
@@ -2468,7 +2472,7 @@ export default function RequirementChat() {
               <div>
                 <dt>{t("reqChat.fProject")}</dt>
                 <dd className="flex flex-wrap items-center gap-1">
-                  {reqSystems.map((s) => (
+                  {shownSystems.map((s) => (
                     <span
                       key={s.id}
                       className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[11.5px]"
@@ -2479,6 +2483,14 @@ export default function RequirementChat() {
                       )}
                     </span>
                   ))}
+                  {hiddenSystems.length > 0 && (
+                    <span
+                      title={hiddenSystems.map((s) => s.name).join("、")}
+                      className="inline-flex items-center rounded-full border border-border bg-card px-2 py-0.5 text-[11.5px] text-muted-foreground"
+                    >
+                      +{hiddenSystems.length}
+                    </span>
+                  )}
                 </dd>
               </div>
               <div><dt>{t("reqChat.fClaimant")}</dt><dd>{req.claimant_name || "—"}</dd></div>

@@ -142,6 +142,7 @@ export default function Requirements() {
   const [keyword, setKeyword] = useState("");
   const [setup, setSetup] = useState<Setup | null>(null);
   const [open, setOpen] = useState(false);
+  const [linkedFilter, setLinkedFilter] = useState("");
   const [editing, setEditing] = useState<Req | null>(null);
   const [tagging, setTagging] = useState<Req | null>(null);
   const [tagDraft, setTagDraft] = useState<string[]>([]);
@@ -173,6 +174,7 @@ export default function Requirements() {
 
   const openEdit = (r: Req) => {
     setEditing(r);
+    setLinkedFilter("");
     form.reset({
       system_id: r.system_id,
       system_ids:
@@ -186,6 +188,7 @@ export default function Requirements() {
 
   const openCreate = () => {
     setEditing(null);
+    setLinkedFilter("");
     form.reset({ ...emptyForm, system_id: scopedSystems[0]?.id });
     setOpen(true);
   };
@@ -312,6 +315,13 @@ export default function Requirements() {
         (s.group_id === mainSystem.group_id &&
           (s.am_team_id || null) === (mainSystem.am_team_id || null)))
   );
+  // 候选可能有几十个（大研发组），弹窗里按名称/路径现过滤，纯前端
+  const linkedTerm = linkedFilter.trim().toLowerCase();
+  const linkedShown = linkedTerm
+    ? linkedOptions.filter((s) =>
+        `${s.name} ${s.path || ""}`.toLowerCase().includes(linkedTerm),
+      )
+    : linkedOptions;
   // 定稿后仓已锁定：改动只能新增任务
   const formLocked = !!editing && LOCKED_STATUS.includes(editing.status);
 
@@ -593,11 +603,12 @@ export default function Requirements() {
           }
           className="max-w-[560px]"
         >
-          <div className="p-6">
-            <h2 className="m-0 text-lg font-semibold tracking-[-0.01em] text-foreground">
+          {/* 头尾固定、中部滚动：系统候选多时弹窗不越过视口，保存按钮始终可见 */}
+          <div className="flex max-h-[85vh] flex-col p-6">
+            <h2 className="m-0 shrink-0 text-lg font-semibold tracking-[-0.01em] text-foreground">
               {editing ? t("requirements.editTitle") : t("requirements.createTitle")}
             </h2>
-            <div className="mt-5 flex flex-col gap-4">
+            <div className="mt-5 flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto pr-1">
               <Field
                 label={t("requirements.projectLabel")}
                 tip={t("requirements.projectTooltip")}
@@ -609,6 +620,7 @@ export default function Requirements() {
                     form.set("system_id", v == null ? undefined : Number(v));
                     // 主系统换了，原来选的关联系统不一定还在候选里
                     form.set("system_ids", []);
+                    setLinkedFilter("");
                   }}
                   disabled={!!editing}
                   options={scopedSystems.map((s) => ({
@@ -628,33 +640,50 @@ export default function Requirements() {
                   tip={t("requirements.linkedSystemsTip")}
                 >
                   {linkedOptions.length ? (
-                    <div className="flex flex-wrap gap-2">
-                      {linkedOptions.map((s) => {
-                        const on = form.values.system_ids.includes(s.id);
-                        return (
-                          <button
-                            key={s.id}
-                            type="button"
-                            title={`${s.path}（${s.code_prefix}）`}
-                            onClick={() =>
-                              form.set(
-                                "system_ids",
-                                on
-                                  ? form.values.system_ids.filter((id) => id !== s.id)
-                                  : [...form.values.system_ids, s.id],
-                              )
-                            }
-                            className={
-                              "rounded-full border px-2.5 py-1 text-[11.5px] transition-colors " +
-                              (on
-                                ? "border-primary/40 bg-primary/10 text-primary"
-                                : "border-border bg-card text-muted-foreground hover:border-primary/40 hover:text-foreground")
-                            }
-                          >
-                            {s.name}
-                          </button>
-                        );
-                      })}
+                    <div className="flex min-w-0 flex-col gap-2">
+                      {linkedOptions.length > 8 && (
+                        <Input
+                          value={linkedFilter}
+                          onChange={setLinkedFilter}
+                          placeholder={t("requirements.linkedFilterPlaceholder")}
+                          leftIcon={<Search />}
+                          classNames={{ field: "rounded-lg" }}
+                        />
+                      )}
+                      {linkedShown.length ? (
+                        <div className="flex max-h-[168px] flex-wrap gap-2 overflow-y-auto pr-1">
+                          {linkedShown.map((s) => {
+                            const on = form.values.system_ids.includes(s.id);
+                            return (
+                              <button
+                                key={s.id}
+                                type="button"
+                                title={`${s.path}（${s.code_prefix}）`}
+                                onClick={() =>
+                                  form.set(
+                                    "system_ids",
+                                    on
+                                      ? form.values.system_ids.filter((id) => id !== s.id)
+                                      : [...form.values.system_ids, s.id],
+                                  )
+                                }
+                                className={
+                                  "rounded-full border px-2.5 py-1 text-[11.5px] transition-colors " +
+                                  (on
+                                    ? "border-primary/40 bg-primary/10 text-primary"
+                                    : "border-border bg-card text-muted-foreground hover:border-primary/40 hover:text-foreground")
+                                }
+                              >
+                                {s.name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <p className="m-0 text-[12px] text-muted-foreground">
+                          {t("requirements.linkedNoMatch")}
+                        </p>
+                      )}
                     </div>
                   ) : (
                     <p className="m-0 text-[12px] text-muted-foreground">
@@ -690,7 +719,7 @@ export default function Requirements() {
                 onChange={(v) => form.set("description", v)}
               />
             </div>
-            <div className="mt-6 flex justify-end gap-2">
+            <div className="mt-6 flex shrink-0 justify-end gap-2">
               <Button
                 variant="outline"
                 size="sm"

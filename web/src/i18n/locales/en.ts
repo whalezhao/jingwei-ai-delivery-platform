@@ -519,6 +519,8 @@ export const en = {
     linkedSystems: "Linked systems",
     linkedSystemsTip: "Other systems in the same R&D group and the same agent-memory team; each repo gets its own dev task",
     linkedEmpty: "No other systems in the same group and am_team",
+    linkedFilterPlaceholder: "Filter linked systems by name or path",
+    linkedNoMatch: "No matching systems",
     linkedLocked: "Finalized: linked systems are locked. To change repos, create a new task",
     mainSystemTag: "Main",
     typeLabel: "Type",

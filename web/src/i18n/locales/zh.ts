@@ -514,6 +514,8 @@ export const zh = {
     linkedSystems: "关联系统",
     linkedSystemsTip: "同研发组、同 agent-memory 团队的其它系统；每个仓各自生成一个开发任务",
     linkedEmpty: "同组同 am_team 下没有其它系统",
+    linkedFilterPlaceholder: "按名称或路径过滤关联系统",
+    linkedNoMatch: "没有匹配的系统",
     linkedLocked: "已定稿：关联系统不再改动，需要改仓请新增任务",
     mainSystemTag: "主系统",
     typeLabel: "类型",
