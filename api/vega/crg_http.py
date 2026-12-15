@@ -108,10 +108,17 @@ def _reap_stale() -> None:
         if not entry.name.isdigit() or int(entry.name) == me:
             continue
         try:
-            cmd = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+            raw = (entry / "cmdline").read_bytes()
         except OSError:
             continue
-        if "code-review-graph" in cmd and " serve" in cmd and "--http" in cmd:
+        # 只认 argv[0] 就是 code-review-graph 的进程：claude 的 --mcp-config 里也含这个名字
+        argv = [a.decode(errors="replace") for a in raw.split(b"\0") if a]
+        if (
+            argv
+            and argv[0].rstrip("/").endswith("code-review-graph")
+            and "serve" in argv
+            and "--http" in argv
+        ):
             try:
                 os.kill(int(entry.name), signal.SIGTERM)
                 log.warning("收掉遗留的 CRG HTTP server：pid=%s", entry.name)
