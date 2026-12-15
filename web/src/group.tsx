@@ -26,6 +26,8 @@ export interface ScopeSystem {
   name: string;
   path: string;
   code_prefix: string;
+  /** agent-memory 团队：多仓需求按「同组 + 同 am_team」筛关联系统用 */
+  am_team_id?: string | null;
 }
 interface GroupCtx {
   projects: Project[];

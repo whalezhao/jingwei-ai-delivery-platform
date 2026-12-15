@@ -15,6 +15,9 @@ import { Input } from "../components/motion/input";
 interface Task {
   id: number;
   requirement_id: number;
+  // 多仓任务：所属仓；后端未上线时为空，列里显示 —
+  system_id?: number;
+  system_name?: string | null;
   code: string;
   title: string | null;
   scope: string | null;
@@ -125,6 +128,14 @@ export default function Tasks() {
       dataIndex: "requirement_id",
       width: 100,
       render: (v, r) => openOrTell(r, `/reqs/${v}`, t("tasks.viewRequirement"), "text-primary"),
+    },
+    {
+      title: t("tasks.colSystem"),
+      dataIndex: "system_name",
+      width: 140,
+      render: (v, r) => (
+        <span className="truncate">{v || (r.system_id ? `#${r.system_id}` : "—")}</span>
+      ),
     },
     {
       title: t("tasks.colRunner"),

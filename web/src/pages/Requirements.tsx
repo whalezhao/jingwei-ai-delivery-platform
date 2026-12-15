@@ -23,10 +23,21 @@ import {
 } from "../components/motion/center-morph-modal";
 import { Input } from "../components/motion/input";
 
+/** 需求关联的一个仓；主系统 role=main，关联系统 role=linked */
+interface ReqSystem {
+  id: number;
+  name: string;
+  path?: string;
+  role?: string;
+}
 interface Req {
   id: number;
   system_id: number;
   system_name: string | null;
+  // 多仓字段：后端未上线时为空，界面退回 system_id/system_name
+  systems?: ReqSystem[];
+  system_ids?: number[];
+  plan_coverage?: Record<number, boolean>;
   code: string;
   title: string;
   description: string | null;
@@ -101,8 +112,17 @@ function TestCell({ s }: { s?: QaSummary }) {
   );
 }
 
+/** 需求涉及的全部仓；多仓字段缺失时退回主系统一条，保证任何后端版本都能渲染。 */
+function reqRepos(r: Req): ReqSystem[] {
+  if (r.systems && r.systems.length) return r.systems;
+  return [{ id: r.system_id, name: r.system_name || `#${r.system_id}`, role: "main" }];
+}
+/** 定稿之后关联系统锁定：改动得走新任务，避免已派发的任务与仓不一致。 */
+const LOCKED_STATUS = ["confirmed", "archived", "online"];
 const emptyForm = {
   system_id: undefined as number | undefined,
+  // 关联系统（不含主系统）
+  system_ids: [] as number[],
   req_type: "requirement" as "requirement" | "bug",
   title: "",
   description: "",
@@ -154,6 +174,8 @@ export default function Requirements() {
     setEditing(r);
     form.reset({
       system_id: r.system_id,
+      system_ids:
+        r.system_ids ?? reqRepos(r).map((s) => s.id).filter((id) => id !== r.system_id),
       req_type: r.req_type,
       title: r.title,
       description: r.description ?? "",
@@ -178,6 +200,7 @@ export default function Requirements() {
           body: JSON.stringify({
             title: v.title,
             description: v.description || null,
+            system_ids: v.system_ids,
           }),
         });
         toast.success(t("requirements.saved"));
@@ -189,6 +212,7 @@ export default function Requirements() {
           method: "POST",
           body: JSON.stringify({
             system_id: v.system_id,
+            system_ids: v.system_ids,
             req_type: v.req_type,
             title: v.title,
             description: v.description || null,
@@ -253,8 +277,15 @@ export default function Requirements() {
       (!iterFilter || r.iteration_status === iterFilter) &&
       (!tagFilter || (r.tags || []).includes(tagFilter)) &&
       (!term ||
-        [r.code, r.title, r.description, r.system_name, r.claimant_name, r.proposer_name]
-          .some((s) => (s || "").toLowerCase().includes(term))),
+        [
+          r.code,
+          r.title,
+          r.description,
+          r.system_name,
+          reqRepos(r).map((s) => s.name).join(" "),
+          r.claimant_name,
+          r.proposer_name,
+        ].some((s) => (s || "").toLowerCase().includes(term))),
   );
   const filtering = !!(
     projectId ||
@@ -271,6 +302,17 @@ export default function Requirements() {
       (!groupId || s.group_id === groupId) &&
       (!projectId || groups.find((g) => g.id === s.group_id)?.project_id === projectId)
   );
+  // 关联系统候选：与主系统同研发组、同 am_team 的其它系统（am_team 都没配时视为同组即可）
+  const mainSystem = systems.find((s) => s.id === form.values.system_id);
+  const linkedOptions = scopedSystems.filter(
+    (s) =>
+      s.id !== form.values.system_id &&
+      (!mainSystem ||
+        (s.group_id === mainSystem.group_id &&
+          (s.am_team_id || null) === (mainSystem.am_team_id || null)))
+  );
+  // 定稿后仓已锁定：改动只能新增任务
+  const formLocked = !!editing && LOCKED_STATUS.includes(editing.status);
 
   const columns: DataTableColumn<Req>[] = [
     {
@@ -303,8 +345,25 @@ export default function Requirements() {
     {
       title: t("requirements.colProject"),
       dataIndex: "system_name",
-      width: 130,
-      render: (v) => <span className="truncate">{v || "—"}</span>,
+      width: 170,
+      // 多仓：主系统 + 「+N」，悬停展开全部仓
+      render: (_, r) => {
+        const repos = reqRepos(r);
+        const main = repos.find((s) => s.id === r.system_id) || repos[0];
+        const extra = repos.filter((s) => s.id !== main.id);
+        const tip = repos
+          .map(
+            (s) =>
+              `${s.name}${s.id === r.system_id ? `（${t("requirements.mainSystemTag")}）` : ""}`,
+          )
+          .join("\n");
+        return (
+          <span className="flex min-w-0 items-center gap-1" title={tip}>
+            <span className="truncate">{main.name || "—"}</span>
+            {extra.length > 0 && <Badge tone="info">+{extra.length}</Badge>}
+          </span>
+        );
+      },
     },
     {
       title: t("requirements.colStatus"),
@@ -545,7 +604,11 @@ export default function Requirements() {
               >
                 <SearchSelect
                   value={form.values.system_id}
-                  onChange={(v) => form.set("system_id", v == null ? undefined : Number(v))}
+                  onChange={(v) => {
+                    form.set("system_id", v == null ? undefined : Number(v));
+                    // 主系统换了，原来选的关联系统不一定还在候选里
+                    form.set("system_ids", []);
+                  }}
                   disabled={!!editing}
                   options={scopedSystems.map((s) => ({
                     value: s.id,
@@ -554,6 +617,51 @@ export default function Requirements() {
                   placeholder={t("requirements.projectLabel")}
                 />
               </Field>
+              {formLocked ? (
+                <div className="rounded-lg bg-muted px-3 py-2 text-[12px] text-muted-foreground">
+                  {t("requirements.linkedLocked")}
+                </div>
+              ) : (
+                <Field
+                  label={t("requirements.linkedSystems")}
+                  tip={t("requirements.linkedSystemsTip")}
+                >
+                  {linkedOptions.length ? (
+                    <div className="flex flex-wrap gap-2">
+                      {linkedOptions.map((s) => {
+                        const on = form.values.system_ids.includes(s.id);
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            title={`${s.path}（${s.code_prefix}）`}
+                            onClick={() =>
+                              form.set(
+                                "system_ids",
+                                on
+                                  ? form.values.system_ids.filter((id) => id !== s.id)
+                                  : [...form.values.system_ids, s.id],
+                              )
+                            }
+                            className={
+                              "rounded-full border px-2.5 py-1 text-[11.5px] transition-colors " +
+                              (on
+                                ? "border-primary/40 bg-primary/10 text-primary"
+                                : "border-border bg-card text-muted-foreground hover:border-primary/40 hover:text-foreground")
+                            }
+                          >
+                            {s.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="m-0 text-[12px] text-muted-foreground">
+                      {t("requirements.linkedEmpty")}
+                    </p>
+                  )}
+                </Field>
+              )}
               <Field label={t("requirements.typeLabel")}>
                 <SearchSelect
                   value={form.values.req_type}
