@@ -201,6 +201,13 @@ function planHeadings(content: string): { line: number; text: string }[] {
 }
 
 /** 方案的二级标题（仓章节）：生成锚点 chips 用。 */
+/** 方案的仓覆盖情况：后端实际返回数组，旧形状是按 system_id 索引的对象，两种都兼容。 */
+type PlanCoverage = Array<{ system_id: number; covered: boolean }> | Record<number, boolean>;
+function coverageOf(pc: PlanCoverage | null | undefined, id: number): boolean | undefined {
+  if (!pc) return undefined;
+  if (Array.isArray(pc)) return pc.find((c) => c.system_id === id)?.covered;
+  return (pc as Record<number, boolean>)[id];
+}
 function planH2(content: string): string[] {
   return content.split("\n").flatMap((l) => {
     const m = l.match(/^##\s+(.+?)\s*$/);
@@ -2259,7 +2266,11 @@ export default function RequirementChat() {
     req.systems && req.systems.length
       ? req.systems
       : [{ id: req.system_id, name: req.system_name || `#${req.system_id}`, role: "main" }];
-  const uncovered = reqSystems.filter((s) => req.plan_coverage?.[s.id] === false);
+  // 单仓存量需求不提示：老方案未必按仓写章节，会误报未覆盖
+  const uncovered =
+    reqSystems.length > 1
+      ? reqSystems.filter((s) => coverageOf(req.plan_coverage, s.id) === false)
+      : [];
   const examples = examplesFor(chatMode ?? "plan");
   // 池中却认领不了 = 角色不对：文档已定稿该开发上，没定稿该产品上
   const claimHint =

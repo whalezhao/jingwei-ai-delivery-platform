@@ -37,7 +37,8 @@ interface Req {
   // 多仓字段：后端未上线时为空，界面退回 system_id/system_name
   systems?: ReqSystem[];
   system_ids?: number[];
-  plan_coverage?: Record<number, boolean>;
+  // 后端实际返回数组；旧形状是按 system_id 索引的对象，两种都要兼容
+  plan_coverage?: Array<{ system_id: number; covered: boolean }> | Record<number, boolean>;
   code: string;
   title: string;
   description: string | null;
