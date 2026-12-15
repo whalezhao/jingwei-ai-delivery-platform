@@ -76,6 +76,8 @@ async def gitlab_webhook(
     payload = await request.json()
     event = GitlabEvent(group_id=group.id, event_type=x_gitlab_event, payload=payload)
     db.add(event)
+    # 后台任务按 event.id 回查并标记 handled；add 不会分配主键，必须先 flush
+    await db.flush()
 
     try:
         if x_gitlab_event == "Push Hook":

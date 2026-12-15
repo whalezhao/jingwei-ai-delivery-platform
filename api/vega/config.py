@@ -64,6 +64,8 @@ class Settings(BaseSettings):
     # 部署时可用 VEGA_EGM_AUTO_REVIEW=0 / VEGA_EGM_AUTO_DRIFT=0 关闭
     egm_auto_review: bool = True
     egm_auto_drift: bool = True
+    # CI 失败告警去噪：环境/流程类失败不调 LLM、不发群消息；false = 发一条无分析提示便于排查
+    ci_noise_silent: bool = True
 
     # runner 进程自身
     runner_name: str = ""

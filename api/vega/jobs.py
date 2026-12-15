@@ -52,6 +52,33 @@ MR_BLOCK_FINAL_DAYS = 10  # 项目负责人也没动静：升到技术负责人
 MR_ESCALATE_HOURS = 12  # 任务 MR 无人处理：每 12h 升一级，3 级封顶
 HOT_FILE_MAX_COMMITS = 200  # 每项目每天最多拉多少个提交的 diff（控制 GitLab 调用量）
 
+# CI 环境/流程类失败（runner、网络、磁盘、通知脚本）：不调 LLM、不发群公告
+CI_ENV_FAILURE_REASONS = frozenset(
+    {
+        "runner_system_failure",
+        "stuck_or_timeout_failure",
+        "api_failure",
+        "runner_unsupported",
+        "unknown_failure",
+    }
+)
+CI_NOTIFY_NAME_WORDS = ("notify", "轻推", "qingtui")
+CI_NOISE_TRACE_PATTERNS = (
+    "packed-refs.lock",
+    "could not resolve host",
+    "no space left on device",
+    "permission denied (publickey)",
+    "context deadline exceeded",
+    "runner lost",
+    "job时间到",
+    "job 时间到",
+    "docker: error response",
+    "temporary failure in name resolution",
+)
+CI_ALERT_DEDUP = timedelta(minutes=30)  # 同项目同分支的 ci_failed 告警窗口
+# shortcut: 去重状态只在进程内，重启或多实例会失效；单实例部署够用，多实例需落库
+_ci_alert_at: dict[tuple[int, str], datetime] = {}
+
 
 def _gitlab(group: DevGroup) -> GitlabClient | None:
     token = decrypt(get_settings().secret_key, group.gitlab_token_enc)
@@ -900,28 +927,100 @@ async def _maybe_escalate(
     await notify(db, group, text, reason=f"mr_escalate_l{level}", mention=mention)
 
 
+def _is_notify_job(job: dict) -> bool:
+    """通知脚本类 job（名字含 notify/轻推/qingtui，或 stage 就叫 Notify）。"""
+    name = (job.get("name") or "").lower()
+    return (
+        any(w in name for w in CI_NOTIFY_NAME_WORDS)
+        or (job.get("stage") or "").strip().lower() == "notify"
+    )
+
+
+def _ci_noise_reason(failed: list[dict], traces: dict[int, str]) -> str | None:
+    """环境/流程类失败的命中原因；None = 代码类或无法判断。"""
+    if not failed:
+        return None
+    if all(_is_notify_job(j) for j in failed):
+        return "notify job"
+    for job in failed:
+        reason = (job.get("failure_reason") or "").strip()
+        if reason in CI_ENV_FAILURE_REASONS:
+            return f"failure_reason={reason}"
+    for job in failed:
+        trace = (traces.get(job.get("id")) or "").lower()
+        for pattern in CI_NOISE_TRACE_PATTERNS:
+            if pattern in trace:
+                return f"trace={pattern}"
+    return None
+
+
+def _ci_alert_recent(project_id: int, ref: str) -> bool:
+    last = _ci_alert_at.get((project_id, ref))
+    return last is not None and utcnow() - last < CI_ALERT_DEDUP
+
+
 async def ci_failure_analysis(db: AsyncSession, group: DevGroup, project: System, payload: dict) -> None:
-    """pipeline 失败 → 拉 job 日志 → 组 LLM 分析 → @提交人。"""
+    """pipeline 失败 → 拉 job 日志 → 规则预筛：环境/流程类静默，代码类才 LLM 分析 → @提交人。"""
     gl = _gitlab(group)
     if not gl:
         return
     user = payload.get("user") or {}
     attrs = payload.get("object_attributes") or {}
+    ref = attrs.get("ref") or ""
+    sha = attrs.get("sha") or ""
     by_user, by_email = await _gitlab_identity_maps(db, group)
     person = by_user.get(user.get("username")) or by_email.get(user.get("email"))
-    log_snippet = ""
+
+    jobs: list[dict] = []
+    traces: dict[int, str] = {}
+    fetched = False
     try:
         async with client_ctx() as client:
             jobs = await gl.pipeline_jobs(client, project.gitlab_project_id, attrs.get("id"))
             for job in jobs:
                 if job.get("status") == "failed":
-                    log_snippet += (
-                        f"## job {job.get('name')} ({job.get('stage')})\n"
-                        + (await gl.job_trace(client, project.gitlab_project_id, job["id"]))[-4000:]
-                        + "\n"
+                    traces[job["id"]] = await gl.job_trace(
+                        client, project.gitlab_project_id, job["id"]
                     )
-    except Exception:  # noqa: BLE001 日志拉不到也要通知
+        fetched = True
+    except Exception:  # noqa: BLE001 拉取失败必须退回旧行为，不能因为预筛吞掉真告警
         log.warning("ci trace fetch failed", exc_info=True)
+
+    failed = [j for j in jobs if j.get("status") == "failed"]
+    noise = _ci_noise_reason(failed, traces) if fetched else None
+    if noise and get_settings().ci_noise_silent:
+        # 环境/流程类：不调 LLM、不发群，只留一条结构化日志；事件由调用方照常标记 handled
+        log.info(
+            "ci noise skipped project=%s ref=%s sha=%s jobs=[%s] reason=%s",
+            project.path,
+            ref,
+            sha[:8],
+            ", ".join(f"{j.get('name')}({j.get('stage')})" for j in failed) or "-",
+            noise,
+        )
+        return
+
+    if _ci_alert_recent(project.id, ref):
+        log.info("ci alert dedup project=%s ref=%s sha=%s", project.path, ref, sha[:8])
+        return
+    _ci_alert_at[(project.id, ref)] = utcnow()
+
+    if noise:
+        # 排查模式（VEGA_CI_NOISE_SILENT=false）：发一行无 LLM 分析的提示
+        await notify(
+            db,
+            group,
+            f"⚠️ CI 失败（环境/流程类，未做 AI 分析）：{project.path} 分支 {ref} {sha[:8]}\n"
+            f"命中：{noise}",
+            reason="ci_failed",
+        )
+        return
+
+    log_snippet = ""
+    for job in failed:
+        trace = traces.get(job.get("id"))
+        if trace is not None:
+            log_snippet += f"## job {job.get('name')} ({job.get('stage')})\n{trace[-4000:]}\n"
 
     analysis = ""
     if log_snippet:
