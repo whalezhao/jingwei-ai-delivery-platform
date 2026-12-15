@@ -86,3 +86,27 @@ def test_evicts_least_recently_used():
     assert spawned.procs[0].terminated  # 只有 1 个名额，a 被回收
     assert set(pool._servers) == {"/repo/b"}
     pool.close()
+
+
+def test_is_crg_http_argv_matches_uv_shim_layout():
+    """uv 工具 shim 的 argv[0] 是 python，脚本名在 argv[1]；两种布局都要认。"""
+    from vega.crg_http import _is_crg_http_argv
+
+    shim = [
+        "/root/.local/share/uv/tools/code-review-graph/bin/python",
+        "/root/.local/bin/code-review-graph",
+        "serve",
+        "--http",
+        "--repo",
+        "/root/vega-workspace/x",
+        "--port",
+        "4123",
+    ]
+    assert _is_crg_http_argv(shim) is True
+    assert _is_crg_http_argv(["code-review-graph", "serve", "--http"]) is True
+    # stdio 模式（没有 --http）不动
+    assert _is_crg_http_argv(["code-review-graph", "serve", "--repo", "/x"]) is False
+    # claude 的 mcp-config 里带名字但不是 server 进程
+    claude = ["/usr/local/bin/node", "claude", "-p", '--mcp-config={"mcpServers":{"code-review-graph":{"type":"http"}}}']
+    assert _is_crg_http_argv(claude) is False
+    assert _is_crg_http_argv([]) is False

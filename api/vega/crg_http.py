@@ -95,6 +95,18 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
+def _is_crg_http_argv(argv: list[str]) -> bool:
+    """是不是本模块起的那个 server 进程。
+
+    uv 装的工具 shim 会把 argv 变成
+    `python /root/.local/bin/code-review-graph serve --http ...`，
+    所以脚本名在前两位都可能出现；claude 的 --mcp-config 里也带这个名字，但它
+    argv 里没有 `serve` + `--http` 这一对，不会误中。
+    """
+    script = any(a.rstrip("/").endswith("code-review-graph") for a in argv[:2])
+    return script and "serve" in argv and "--http" in argv
+
+
 def _reap_stale() -> None:
     """收掉上一个 runner 进程留下的 server（runner 被 SIGKILL 时才会残留）。
 
@@ -111,14 +123,8 @@ def _reap_stale() -> None:
             raw = (entry / "cmdline").read_bytes()
         except OSError:
             continue
-        # 只认 argv[0] 就是 code-review-graph 的进程：claude 的 --mcp-config 里也含这个名字
         argv = [a.decode(errors="replace") for a in raw.split(b"\0") if a]
-        if (
-            argv
-            and argv[0].rstrip("/").endswith("code-review-graph")
-            and "serve" in argv
-            and "--http" in argv
-        ):
+        if _is_crg_http_argv(argv):
             try:
                 os.kill(int(entry.name), signal.SIGTERM)
                 log.warning("收掉遗留的 CRG HTTP server：pid=%s", entry.name)
