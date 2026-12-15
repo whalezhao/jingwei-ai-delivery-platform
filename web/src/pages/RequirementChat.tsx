@@ -93,6 +93,10 @@ interface Msg {
   events?: any[];
   /** 该轮用户上传的附件（后端回放；乐观气泡先用本地文件名） */
   attachments?: { id: number; filename: string; mime?: string }[];
+  /** user 消息的真实作者；历史消息没有作者（null），气泡回退当前登录人 */
+  author_id?: number | null;
+  author_name?: string | null;
+  author_avatar?: string | null;
 }
 
 const MAX_ATTACHMENTS = 10;
@@ -1154,7 +1158,8 @@ export function mergeReplay(prev: Msg[], replay: Msg[]): Msg[] {
       (p.events?.length ?? 0) === (m.events?.length ?? 0) &&
       (p.attachments?.length ?? 0) === (m.attachments?.length ?? 0) &&
       p.team_id === m.team_id &&
-      p.agent_id === m.agent_id;
+      p.agent_id === m.agent_id &&
+      p.author_id === m.author_id;
     if (same) {
       // 顺序也一致时整条数组可以直接复用，让 React 的 setState 直接 bail out
       if (prev[i] !== p) changed = true;
@@ -1283,22 +1288,43 @@ export const TurnChain = memo(function TurnChain({
   );
 });
 
+/** user 气泡显示的身份：真实作者 > 历史消息「未记录」 > 当前登录人（乐观气泡）。
+ *  历史消息指后端返回且 author_id 为 NULL 的行；调整回退策略只改这里。 */
+function userBubbleWho(
+  me: { name: string; avatar: string | null } | null,
+  author: { name: string | null; avatar: string | null } | null | undefined,
+  legacy: boolean,
+  unknownName: string,
+): { name: string; avatar: string | null } | null {
+  if (author?.name) return { name: author.name, avatar: author.avatar ?? null };
+  if (legacy) return { name: unknownName, avatar: null };
+  return me;
+}
+
 /** 消息气泡外壳：历史与实时气泡共用，头像/名字/气泡结构保持一致。 */
 function MsgShell({
   role,
   me,
+  author,
+  legacy,
   children,
 }: {
   role: string;
   me: { name: string; avatar: string | null } | null;
+  /** user 气泡的发言者；为空（历史消息 / 乐观气泡）时按 legacy 区分 */
+  author?: { name: string | null; avatar: string | null } | null;
+  /** 历史消息（author_id 为 NULL）：显示「未记录」，不回退当前登录人 */
+  legacy?: boolean;
   children: React.ReactNode;
 }) {
   const { t } = useTranslation();
+  const who =
+    role === "user" ? userBubbleWho(me, author, !!legacy, t("reqChat.authorUnknown")) : me;
   return (
     <div className={`rc-msg ${role}`}>
       <span className="rc-msg-avatar">
         {role === "user" ? (
-          <PersonAvatar name={me?.name} avatar={me?.avatar} size={26} />
+          <PersonAvatar name={who?.name} avatar={who?.avatar} size={26} />
         ) : (
           <LogoMark size={26} simplified />
         )}
@@ -1307,7 +1333,7 @@ function MsgShell({
         <div className="rc-bubble-name">
           {role === "assistant"
             ? t("reqChat.aiName")
-            : me?.name || localStorage.getItem("vega_user") || ""}
+            : who?.name || localStorage.getItem("vega_user") || ""}
         </div>
         <div className="rc-msg-content">{children}</div>
       </div>
@@ -1328,7 +1354,12 @@ type MsgRowProps = {
  *  回调必须传父组件的稳定引用（pickStable / adoptPlanStable），memo 才生效。 */
 const MsgRow = memo(function MsgRow({ m, canPick, onPick, onAdopt, onAdoptDoc, me }: MsgRowProps) {
   return (
-    <MsgShell role={m.role} me={me}>
+    <MsgShell
+      role={m.role}
+      me={me}
+      author={m.author_name ? { name: m.author_name, avatar: m.author_avatar ?? null } : null}
+      legacy={m.author_id === null}
+    >
       {m.role === "assistant" ? (
         <>
           {!!m.events?.length && <TurnChain evts={m.events} prefix={`m${m.id}`} />}

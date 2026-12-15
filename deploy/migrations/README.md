@@ -17,6 +17,7 @@ vega-api 建表依赖 SQLAlchemy `create_all`，它只创建缺失的表，**不
 | `2026-11-18-deploy-autotest.sql` | 新建 `deploy_event`；`dev_task.merged_at`、`dev_system.deploy_env_map`/`deploy_refs`；回填已合入任务的 `merged_at` [2026-11-18-deploy-autotest.sql:CREATE TABLE deploy_event] |
 | `2026-11-19-rework-snapshot.sql` | `dev_task.snapshot`/`rework_round`；`requirement.rework_round`/`rework_state`/`rework_team_id`/`rework_agent_id` [2026-11-19-rework-snapshot.sql:ALTER TABLE dev_task] |
 | `2026-12-02-dispatch-error.sql` | `dev_task.dispatch_error TEXT` [2026-12-02-dispatch-error.sql:ALTER TABLE dev_task] |
+| `2026-12-15-plan-message-author.sql` | `plan_message.author_id INTEGER`（nullable、无外键，与模型 `Integer` 一致）；历史行为 NULL，前端显示「未记录」 [2026-12-15-plan-message-author.sql:ALTER TABLE plan_message] |
 
 ## Invariants
 
@@ -48,6 +49,7 @@ psql "$VEGA_DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/2026-11-11-sys
 psql "$VEGA_DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/2026-11-18-deploy-autotest.sql
 psql "$VEGA_DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/2026-11-19-rework-snapshot.sql
 psql "$VEGA_DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/2026-12-02-dispatch-error.sql
+psql "$VEGA_DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/2026-12-15-plan-message-author.sql
 ```
 
 以各脚本末尾的 `SELECT` 报告核对结果（研发组→项目映射、`req_type`/`egm` 计数、`merged_at` 计数等）。

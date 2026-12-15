@@ -903,6 +903,7 @@ export const en = {
     convTitle: "Requirement chat",
     aiChat: "AI chat",
     aiName: "JINGWEI AI",
+    authorUnknown: "Not recorded",
     docSection: "Requirement docs",
     uploadedFinal: "Uploaded (first version finalized; requirement handed to dev)",
     uploaded: "New version uploaded",

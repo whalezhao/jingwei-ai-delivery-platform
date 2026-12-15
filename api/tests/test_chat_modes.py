@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from vega.config import get_settings
 from vega.crypto import decrypt
-from vega.models import Requirement, RunnerNode, RunnerTask, utcnow
+from vega.models import PlanMessage, Requirement, RunnerNode, RunnerTask, utcnow
 
 
 async def _login(client, db, seeded):
@@ -499,3 +499,35 @@ async def test_plan_message_rejected_without_online_runner(admin_client, client,
     await db.commit()
     r = await client.post(f"/api/requirements/{req_id}/plan/messages", json={"content": "在吗"})
     assert r.status_code == 409 and "绑定" in r.json()["detail"]
+
+
+async def test_plan_message_records_author(admin_client, client, db, seeded):
+    """用户消息落 author_id：谁发就显示谁，不能变成「当前登录人」。"""
+    await _login(client, db, seeded)
+    req_id = await _new_req(client, db, seeded)
+    r = await client.post(
+        f"/api/requirements/{req_id}/plan/messages", json={"content": "REDERIVE：谁发的"}
+    )
+    assert r.status_code == 200, r.text
+
+    p = seeded["person"]
+    msgs = (await client.get(f"/api/requirements/{req_id}/plan/messages")).json()
+    user_msgs = [m for m in msgs if m["role"] == "user"]
+    assert len(user_msgs) == 1
+    assert user_msgs[0]["author_id"] == p.id
+    assert user_msgs[0]["author_name"] == p.name
+    assert user_msgs[0]["author_avatar"] == p.avatar
+
+    # 管理员打开同一需求：作者仍是发言者本人，而不是当前登录人
+    admin_msgs = (await admin_client.get(f"/api/requirements/{req_id}/plan/messages")).json()
+    assert [m for m in admin_msgs if m["role"] == "user"][0]["author_name"] == p.name
+
+    # 历史行 author_id 为 NULL：照常返回，author 字段为空
+    legacy = PlanMessage(requirement_id=req_id, role="user", content="历史消息")
+    db.add(legacy)
+    await db.commit()
+    rows = (await client.get(f"/api/requirements/{req_id}/plan/messages")).json()
+    old = [m for m in rows if m["content"] == "历史消息"][0]
+    assert old["author_id"] is None and old["author_name"] is None and old["author_avatar"] is None
+
+    await _drain(db, req_id)

@@ -411,6 +411,9 @@ class PlanMessage(Base):
     # 该轮用户在输入框选的团队/专家（空 = 项目/研发组默认）；每轮随请求头生效
     team_id: Mapped[str | None] = mapped_column(String(64))
     agent_id: Mapped[str | None] = mapped_column(String(64))
+    # 用户消息的发言者 person.id（前端按作者渲染头像/名字）；历史行没有作者，界面显示「未记录」。
+    # 刻意不用 ForeignKey：线上列由 deploy/migrations 添加且无约束，这里保持一致避免新库结构漂移
+    author_id: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)
 
 

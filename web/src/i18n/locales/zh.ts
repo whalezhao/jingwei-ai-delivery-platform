@@ -895,6 +895,7 @@ export const zh = {
     convTitle: "需求对话",
     aiChat: "AI 对话",
     aiName: "经纬 AI",
+    authorUnknown: "未记录",
     docSection: "需求文档",
     uploadedFinal: "已上传（首版即定稿，需求已移交开发认领）",
     uploaded: "已上传新版本",

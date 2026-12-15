@@ -954,6 +954,7 @@ async def post_plan_message(
         mode=mode,
         team_id=body.team_id or None,
         agent_id=body.agent_id or None,
+        author_id=me.id,
     )
     db.add(msg)
     await db.flush()
@@ -1301,6 +1302,25 @@ async def _attachments_by_message(
     return out
 
 
+async def _authors_by_message(db: AsyncSession, rows: list[PlanMessage]) -> dict[int, dict]:
+    """user 消息的作者信息（一次查完，避免逐条查 person）。"""
+    ids = {m.author_id for m in rows if m.author_id}
+    if not ids:
+        return {}
+    people = (await db.scalars(select(Person).where(Person.id.in_(ids)))).all()
+    return {
+        p.id: {"author_id": p.id, "author_name": p.name, "author_avatar": p.avatar} for p in people
+    }
+
+
+def _author_out(m: PlanMessage, authors: dict[int, dict]) -> dict:
+    return authors.get(m.author_id) or {
+        "author_id": m.author_id,
+        "author_name": None,
+        "author_avatar": None,
+    }
+
+
 async def _events_by_message(db: AsyncSession, req_id: int, msg_ids: list[int]) -> dict[int, list[dict]]:
     if not msg_ids:
         return {}
@@ -1333,6 +1353,7 @@ async def list_plan_messages(
     rows = (await db.scalars(stmt.order_by(PlanMessage.id))).all()
     events = await _events_by_message(db, req_id, [m.id for m in rows])
     atts = await _attachments_by_message(db, req_id, [m.id for m in rows])
+    authors = await _authors_by_message(db, rows)
     return [
         {
             "id": m.id,
@@ -1345,6 +1366,8 @@ async def list_plan_messages(
             # 该轮思考/工具过程：前端按消息重放思考链（刷新后不丢）
             "events": events.get(m.id, []),
             "attachments": atts.get(m.id, []),
+            # 用户消息的作者；历史消息 author_id 为空，前端显示「未记录」
+            **_author_out(m, authors),
         }
         for m in rows
     ]
@@ -1376,6 +1399,7 @@ async def plan_stream(
                 rows = (await db.scalars(stmt.order_by(PlanMessage.id))).all()
                 events = await _events_by_message(db, req_id, [m.id for m in rows])
                 atts = await _attachments_by_message(db, req_id, [m.id for m in rows])
+                authors = await _authors_by_message(db, rows)
                 record = [
                     {
                         "type": "message",
@@ -1387,6 +1411,7 @@ async def plan_stream(
                         "agent_id": m.agent_id,
                         "events": events.get(m.id, []),
                         "attachments": atts.get(m.id, []),
+                        **_author_out(m, authors),
                     }
                     for m in rows
                 ]
