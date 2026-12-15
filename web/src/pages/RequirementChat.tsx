@@ -26,6 +26,8 @@ import {
   Maximize2,
   MessageSquare,
   Minimize2,
+  PanelRightClose,
+  PanelRightOpen,
   Paperclip,
   Pencil,
   PenLine,
@@ -337,7 +339,8 @@ function headingWithAnno(
 
 const DOCK_MIN = 300;
 const DOCK_DEFAULT = 400;
-const MAIN_MIN = 720;
+// 左栏保底 460：右栏再宽也不会把对话压到读不了；低于 1100 窗口时整页改上下堆叠
+const MAIN_MIN = 460;
 const SPLIT_W = 14;
 
 /** SSE：fetch 流式读 /plan/stream（EventSource 带不了 Authorization 头）。 */
@@ -1558,6 +1561,8 @@ export default function RequirementChat() {
     return v >= DOCK_MIN ? v : DOCK_DEFAULT;
   });
   const [dragging, setDragging] = useState(false);
+  // 右栏可整体收起；收起后对话占满整行，选择记住
+  const [dockOpen, setDockOpen] = useState(() => localStorage.getItem("vega.dockOpen") !== "0");
   const shellRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ x: number; w: number; max: number } | null>(null);
   // 方案正文滚动容器：仓锚点 chips 点了滚到对应二级标题
@@ -1675,6 +1680,10 @@ export default function RequirementChat() {
   useEffect(() => {
     localStorage.setItem("vega.dockW", String(Math.round(dockW)));
   }, [dockW]);
+
+  useEffect(() => {
+    localStorage.setItem("vega.dockOpen", dockOpen ? "1" : "0");
+  }, [dockOpen]);
 
   // 新消息 / 流式增量到达时跟到底部（替代 Bubble.List 的 autoScroll）
   useEffect(() => {
@@ -2457,6 +2466,16 @@ export default function RequirementChat() {
             <Link to="/reqs" className="text-primary hover:underline">
               {t("reqChat.backToPool")}
             </Link>
+            <Button
+              size="icon"
+              variant="ghost"
+              className="rounded-lg"
+              aria-label={t(dockOpen ? "reqChat.dockCollapse" : "reqChat.dockExpand")}
+              title={t(dockOpen ? "reqChat.dockCollapse" : "reqChat.dockExpand")}
+              onClick={() => setDockOpen((v) => !v)}
+            >
+              {dockOpen ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
+            </Button>
           </div>
           <div className="rc-main-sub">{req.title}</div>
         </div>
@@ -3017,6 +3036,8 @@ export default function RequirementChat() {
         </div>
       </main>
 
+      {dockOpen && (
+        <>
       <div
         className={`rc-split${dragging ? " on" : ""}`}
         role="separator"
@@ -3368,6 +3389,8 @@ export default function RequirementChat() {
               </div>
 
       </aside>
+        </>
+      )}
       <Drawer
         open={reviewOpen}
         onOpenChange={(open) => {

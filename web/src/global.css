@@ -1205,7 +1205,17 @@ a.wb-chip:hover {
   border-left: 3px solid rgba(43, 74, 203, 0.35);
   color: var(--muted);
 }
-.md-body table { border-collapse: collapse; margin: 8px 0; font-size: 12px; }
+/* 宽表格在容器内横向滚动，不把对话/预览栏撑宽 */
+.md-body table {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 8px 0;
+  font-size: 12px;
+}
 .md-body th, .md-body td { border: 1px solid rgba(0, 0, 0, 0.12); padding: 4px 9px; }
 .md-body a { color: var(--accent); }
 .md-body img { max-width: 100%; }
@@ -2519,11 +2529,13 @@ button.rc-fchip:hover { border-color: var(--accent); color: var(--accent); }
   display: flex;
   flex: 1;
   min-height: 0;
+  /* 没有 min-width:0，消息里的宽表格会把整个 rc-grid 撑出可用宽度，右缘被裁 */
+  min-width: 0;
   gap: 12px;
   align-items: stretch;
 }
-/* 1300 = 主区最小 720 + 分隔条 14 + 文档栏最小 300（含侧栏后约等于窗口宽） */
-@media (max-width: 1300px) {
+/* 1100 = 主区最小 460 + 分隔条 14 + 文档栏最小 300（含侧栏后约等于窗口宽） */
+@media (max-width: 1100px) {
   /* 窄屏放不下并排栏：整页回到滚动布局，文档栏移到对话下方 */
   .req-page { height: auto; }
   .rc-shell { height: auto; flex-direction: column; }

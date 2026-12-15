@@ -941,6 +941,8 @@ export const zh = {
     noPlanYetHint: "左侧 💬 与 AI 对话，AI 给出方案后点回复里的「采用此方案」生成版本",
     resizeAria: "调整需求对话与 AI 对话的宽度",
     resizeTitle: "拖动调整宽度，双击复位",
+    dockCollapse: "收起右侧文档栏",
+    dockExpand: "展开右侧文档栏",
     tabReq: "需求讨论",
     tabPlan: "方案讨论",
     clearConfirm: "清除当前会话？",

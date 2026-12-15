@@ -949,6 +949,8 @@ export const en = {
     noPlanYetHint: "Chat with AI in 💬 on the left; when it returns a plan, click “Use this plan” in the reply to create a version",
     resizeAria: "Resize the requirement chat and AI chat panels",
     resizeTitle: "Drag to resize; double-click to reset",
+    dockCollapse: "Collapse the document panel",
+    dockExpand: "Expand the document panel",
     tabReq: "Requirement",
     tabPlan: "Plan",
     clearConfirm: "Clear the current session?",
