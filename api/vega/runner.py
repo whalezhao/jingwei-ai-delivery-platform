@@ -91,8 +91,11 @@ LIGHT_REVIEW_PROMPT = """你是资深架构评审，只做一轮设计评审（�
 设计文档：{design}
 
 要求：
-1. 先用 Read 读设计文档；需要核对实现时，用 Read/Grep 看当前工作目录里的相关代码。
+1. 先用 Read 读设计文档；需要核对实现时，用 Read/Grep 看下面列出的各仓检出目录：
+{repo}
    代码库只读：不要修改、不要 commit、不要 push。
+   设计跨多个仓库时，逐个仓核对实现，并检查「接口契约」在各仓之间是否一致
+   （字段名、调用方向、兼容策略）；只核对了部分仓的结论要标注未核实。
 2. 找出两类问题：
    - 阻塞项：不改就不能开工（遗漏的兼容性、错误的接口契约、会出错的数据/状态迁移）
    - 建议：可以后补（命名、结构、补充测试）
@@ -108,7 +111,10 @@ LIGHT_REVIEW_PROMPT = """你是资深架构评审，只做一轮设计评审（�
 
 EGM_REVIEW_RULES = """[Vega 无头运行适配]
 1) 执行 preset 1（uninterrupted）：五个阶段一次跑完，全程不要向用户提问——这是无头运行，没有人能回答。
-2) 设计文档：{target}。代码库当前检出在 {repo}，需要核对实现时读它。
+2) 设计文档：{target}。代码库检出如下，需要核对实现时逐个读：
+{repo}
+   设计跨多个仓库时，每个仓都要核对其中的改动点，并检查「接口契约」在各仓之间是否一致
+   （字段名、调用方向、兼容策略）；只核对了部分仓的结论要标注未核实。
 3) 所有报告写到产物目录 {art}，不要写进代码库；代码库只读，不要修改、不要 commit、不要 push。
 4) 最后必须产出 consolidated_review_report.md（写在产物目录）。
 5) 任何评委读不到 persona / 标准 / 上下文时，按 EGM 规则如实报「未完成评审」，不要编造结论。"""
@@ -415,18 +421,59 @@ class Runner:
         listing = "\n".join(f"- {p}" for p in paths)
         return f"{prompt}\n\n[用户本轮上传的附件已下载到本机（图片可直接查看，其他文件请自行读取）：]\n{listing}"
 
-    async def _query_dir(self, payload: dict) -> str:
-        """只读问答的工作目录：有仓库就进常驻基线（图按绝对路径索引，worktree 借不过来），
-        拉不下来退到需求文档目录——绝不继承 runner 的启动目录（那里有 .env）。"""
-        if payload.get("git_http_url"):
+    @staticmethod
+    def _repos(payload: dict) -> list[dict]:
+        """多仓需求的仓库清单；单仓/旧 payload 回落到顶层 git_http_url。"""
+        repos = payload.get("repos") or []
+        if repos:
+            return repos
+        if not payload.get("git_http_url"):
+            return []
+        return [
+            {
+                "system_id": payload.get("system_id"),
+                "name": payload["git_http_url"].rsplit("/", 1)[-1].removesuffix(".git"),
+                "path": "",
+                "role": "primary",
+                "git_http_url": payload["git_http_url"],
+                "default_branch": payload.get("default_branch"),
+            }
+        ]
+
+    async def _prepare_repos(self, payload: dict) -> list[dict]:
+        """逐仓检出常驻基线；单仓拉不到只记下来，不拖垮整轮问答。"""
+        prepared: list[dict] = []
+        for r in self._repos(payload):
             try:
-                async with self._repo_lock(payload["git_http_url"]):
-                    return str(await self._ensure_project_repo(payload))
-            except Exception:  # noqa: BLE001 仓库不可达不该拖垮问答，文档照常下发
-                log.warning("问答基线不可用，退到需求文档目录", exc_info=True)
+                async with self._repo_lock(r["git_http_url"]):
+                    repo = await self._ensure_project_repo({**payload, **r})
+                prepared.append({**r, "repo": str(repo), "error": ""})
+            except Exception as e:  # noqa: BLE001 单个仓不可达不该拖垮整轮问答
+                log.warning("仓库不可用：%s", r.get("path"), exc_info=True)
+                prepared.append({**r, "repo": "", "error": str(e) or "拉取失败"})
+        return prepared
+
+    def _docs_dir(self, payload: dict) -> str:
+        """一个仓都拉不到时的兜底工作目录：需求文档目录——绝不继承 runner 启动目录（那里有 .env）。"""
         d = (self.workdir or _workdir()) / "docs" / f"req-{payload.get('requirement_id')}"
         d.mkdir(parents=True, exist_ok=True)
         return str(d)
+
+    @staticmethod
+    def _with_repos(prompt: str, prepared: list[dict]) -> str:
+        """多仓（或有仓没拉下来）时把各仓基线写进提示，拉不到的要模型标注未核实。"""
+        if not prepared or (len(prepared) == 1 and not prepared[0]["error"]):
+            return prompt
+        lines = []
+        for p in prepared:
+            role = "主仓" if p.get("role") == "primary" else "关联仓"
+            where = p["repo"] or f"未能检出（{p['error']}）"
+            lines.append(f"- {p.get('path') or p.get('name')}（{role}）：基线 {where}")
+        return (
+            f"{prompt}\n\n[本需求涉及 {len(prepared)} 个仓库，各仓基线如下"
+            "（未能检出的仓本轮无法查看，涉及它的结论必须标注「未核实」）：]\n"
+            + "\n".join(lines)
+        )
 
     # ---------- EGM 产物目录 ----------
 
@@ -504,9 +551,15 @@ class Runner:
     async def _exec_plan_turn(self, task_id: int, payload: dict) -> None:
         payload["prompt"] = self._with_attachments(payload["prompt"], await self._attachment_paths(payload))
         payload["prompt"] = self._with_docs(payload["prompt"], await self._docs_paths(payload))
-        payload["cwd"] = await self._query_dir(payload)
+        prepared = await self._prepare_repos(payload)
         # 全局提示词让方案讨论先用 CRG 查现有实现：图没追上 HEAD 的话工具会报 not_ready
-        await self._crg_ready(Path(payload["cwd"]))
+        # 多仓时 cwd 钉主仓基线，其余仓的基线路径由提示词给出（CRG 的 repo_root 传各自的）
+        for p in prepared:
+            if p["repo"]:
+                await self._crg_ready(Path(p["repo"]))
+        primary = next((p for p in prepared if p["repo"]), None)
+        payload["cwd"] = primary["repo"] if primary else self._docs_dir(payload)
+        payload["prompt"] = self._with_repos(payload["prompt"], prepared)
         resume = payload.get("resume", False)
         egm = payload.get("egm") or ""
         art = self._egm_dir(payload) if egm else None
@@ -541,7 +594,7 @@ class Runner:
             data.update(self._egm_artifacts(art))
             # 本轮确实用了 EGM（brainstorm 只出 concepts_brief，也要算「参与过」）
             data["egm"] = egm
-            if payload.get("git_http_url"):
+            if primary:
                 self._assert_baseline_clean(payload["cwd"])
         await self._result(task_id, "done", data=data)
 
@@ -1108,26 +1161,54 @@ class Runner:
         design = art / "design.md"
         design.write_text(payload.get("design_md") or "", encoding="utf-8")
         light = (payload.get("review_mode") or "egm") == "light"
-        if light:
-            prompt = LIGHT_REVIEW_PROMPT.format(design=design, art=art)
-        else:
-            prompt = f"/egm:egm-review {design}\n\n" + EGM_REVIEW_RULES.format(
-                target=design, repo="当前工作目录", art=art
-            )
 
         chunks: list[str] = []
         final = ""
-        # 组没配仓库时退到产物目录：没有代码可读，仍能审设计文档本身
-        if payload.get("git_http_url"):
-            ctx = self._worktree_at(task_id, payload, payload["default_branch"], tag="egm-review")
-        else:
-            ctx = contextlib.nullcontext((art, None))
-        async with ctx as (cwd, repo):
+        # 每个仓一个只读 worktree；单仓检不出只记日志，不让整轮评审失败
+        async with contextlib.AsyncExitStack() as stack:
+            prepared: list[dict] = []
+            for r in self._repos(payload):
+                try:
+                    ref = r.get("default_branch") or payload.get("default_branch")
+                    if not ref:
+                        raise RuntimeError(f"仓库 {r.get('path') or r.get('name')} 缺少默认分支")
+                    wt, repo = await stack.enter_async_context(
+                        self._worktree_at(
+                            task_id,
+                            {**payload, **r},
+                            ref,
+                            tag=f"egm-review-{r.get('system_id') or 'repo'}",
+                        )
+                    )
+                    prepared.append({**r, "wt": str(wt), "repo": str(repo)})
+                except Exception:  # noqa: BLE001 单仓不可读不该拖垮整轮评审
+                    log.warning("评审 worktree 不可用：%s", r.get("path"), exc_info=True)
+            listing = (
+                "\n".join(
+                    f"- {p.get('path') or p.get('name')}"
+                    f"（{'主仓' if p.get('role') == 'primary' else '关联仓'}）：{p['wt']}"
+                    for p in prepared
+                )
+                or "（未检出代码库，仅审设计文档本身）"
+            )
+            if light:
+                prompt = LIGHT_REVIEW_PROMPT.format(design=design, art=art, repo=listing)
+            else:
+                prompt = f"/egm:egm-review {design}\n\n" + EGM_REVIEW_RULES.format(
+                    target=design, repo=listing, art=art
+                )
+
             env = payload["claude_env"]
-            if repo is not None:
-                # 评审跑在 worktree 里，CRG 按 cwd 找不到图；指向常驻仓的基线图
-                await self._crg_ready(repo)
-                env = {**env, "CRG_REPO_ROOT": str(repo)}
+            # 组没配仓库时退到产物目录：没有代码可读，仍能审设计文档本身
+            cwd = art
+            primary = next(
+                (p for p in prepared if p.get("role") == "primary"), prepared[0] if prepared else None
+            )
+            if primary:
+                await self._crg_ready(Path(primary["repo"]))
+                cwd = Path(primary["wt"])
+                # 评审跑在 worktree 里，CRG 按 cwd 找不到图；指向主仓常驻基线的图
+                env = {**env, "CRG_REPO_ROOT": primary["repo"]}
             args = (
                 light_review_args(gen_session_id(), str(art))
                 if light

@@ -284,6 +284,23 @@ class Requirement(Base):
     tasks: Mapped[list[DevTask]] = relationship(back_populates="requirement")
 
 
+class RequirementSystem(Base):
+    """需求关联的仓库：主仓固定对应 requirement.system_id，其余是同一需求要一起改的仓。
+
+    requirement.system_id 保留为唯一主仓（编号前缀、认领权限、旧接口都取它），
+    这张表只补「还涉及哪些仓」；一个需求的多仓必须在同一研发组（共用 GitLab token）。
+    """
+
+    __tablename__ = "requirement_system"
+    __table_args__ = (UniqueConstraint("requirement_id", "system_id", name="uq_requirement_system"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    requirement_id: Mapped[int] = mapped_column(ForeignKey("requirement.id"), index=True)
+    system_id: Mapped[int] = mapped_column(ForeignKey("dev_system.id"), index=True)
+    # primary / related：主仓行与需求同时创建，定稿按每个仓各建一个开发任务
+    role: Mapped[str] = mapped_column(String(16), default="related")
+
+
 class RequirementDoc(Base):
     """需求文档（多版本，其一为定稿版本）。"""
 
@@ -343,6 +360,8 @@ class DevTask(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     requirement_id: Mapped[int] = mapped_column(ForeignKey("requirement.id"), index=True)
+    # 任务所属仓库：多仓需求每仓一个任务；NULL = 加列前的旧任务，回落到需求的 system_id
+    system_id: Mapped[int | None] = mapped_column(ForeignKey("dev_system.id"), index=True)
     code: Mapped[str] = mapped_column(String(80), unique=True)  # TASK-REQ-PMS-2610-007-2
     # pending / queued / running / pushed / mr_created / reviewing / cicd / done / failed
     status: Mapped[str] = mapped_column(String(16), default="pending", index=True)

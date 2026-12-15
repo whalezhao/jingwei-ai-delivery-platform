@@ -15,7 +15,7 @@ import datetime
 import logging
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -53,6 +53,14 @@ router = APIRouter(prefix="/webhooks/gitlab", tags=["webhooks"])
 
 
 
+
+
+def _task_in_project(project_id: int):
+    """任务按所属仓匹配；加列前的旧任务（system_id 为空）回落到需求主仓。"""
+    return or_(
+        DevTask.system_id == project_id,
+        and_(DevTask.system_id.is_(None), Requirement.system_id == project_id),
+    )
 
 
 def _project_id(payload: dict) -> int | None:
@@ -253,7 +261,7 @@ async def _enqueue_mr_review_if_needed(group_id: int, gitlab_project_id, payload
                     select(DevTask, Requirement, Person)
                     .join(Requirement, DevTask.requirement_id == Requirement.id)
                     .join(Person, DevTask.creator_id == Person.id)
-                    .where(Requirement.system_id == project.id, DevTask.mr_iid == iid)
+                    .where(_task_in_project(project.id), DevTask.mr_iid == iid)
                 )
             ).first()
             reviewer = row.Person if row else None
@@ -422,7 +430,7 @@ async def _mark_task_final(
         await db.execute(
             select(DevTask, Requirement)
             .join(Requirement, DevTask.requirement_id == Requirement.id)
-            .where(Requirement.system_id == project.id, DevTask.mr_iid == mr_iid)
+            .where(_task_in_project(project.id), DevTask.mr_iid == mr_iid)
         )
     ).first()
     if not row:

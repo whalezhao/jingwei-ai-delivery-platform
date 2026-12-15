@@ -755,7 +755,7 @@ async def merge_poll(db: AsyncSession) -> dict:
         if not task.mr_iid:
             continue
         req = task.requirement
-        proj = await db.get(System, req.system_id)
+        proj = await db.get(System, task.system_id or req.system_id)
         group = await db.get(DevGroup, proj.group_id)
         gl = _gitlab(group)
         if not gl:
@@ -881,7 +881,8 @@ async def _notify_task_final(
 ) -> None:
     """MR 到终态（合并/关闭）→ octo @plan 负责人（=任务创建人=需求认领人）。"""
     creator = await db.get(Person, task.creator_id)
-    project = await db.get(System, req.system_id)
+    # 通知里的目标分支/负责人取任务所属仓，多仓需求下不能拿需求主仓代
+    project = await db.get(System, task.system_id or req.system_id)
     owners = await project_owners(db, project.id) if project else []
     if kind == "merged":
         text = (

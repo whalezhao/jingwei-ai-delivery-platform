@@ -271,7 +271,10 @@ class SystemOut(BaseModel):
 
 
 class RequirementIn(BaseModel):
+    # 主系统：编号前缀、认领权限、任务默认归属都取它
     system_id: int
+    # 关联仓库（不含主系统）：同一需求要一起改的其它仓，必须与主系统同研发组
+    system_ids: list[int] = Field(default_factory=list, max_length=20)
     title: str
     description: str | None = None
     req_type: Literal["requirement", "bug"] = "requirement"
@@ -282,10 +285,26 @@ class RequirementUpdate(BaseModel):
 
     title: str | None = None
     description: str | None = None
+    # None = 不改；[] = 清空关联仓（只允许定稿前改）
+    system_ids: list[int] | None = Field(default=None, max_length=20)
+
+
+class RequirementSystemOut(BaseModel):
+    id: int
+    name: str | None = None
+    path: str | None = None
+    # primary（主仓）/ related（关联仓）
+    role: str = "related"
 
 
 class RequirementTagsIn(BaseModel):
     tags: list[str] = Field(default_factory=list, max_length=20)
+
+
+class RequirementTaskIn(BaseModel):
+    """手工建任务的落点仓库；空 = 主仓（保持单仓需求的旧行为）。"""
+
+    system_id: int | None = None
 
 
 class RequirementOut(BaseModel):
@@ -294,6 +313,12 @@ class RequirementOut(BaseModel):
     id: int
     system_id: int
     project_name: str | None = None
+    # 全部关联仓库（主仓在首位）；老前端只读 system_id/project_name 不受影响
+    systems: list[RequirementSystemOut] = Field(default_factory=list)
+    # 关联仓（不含主系统），与 RequirementIn.system_ids 同口径
+    system_ids: list[int] = Field(default_factory=list)
+    # 定稿方案对每个仓的覆盖情况：[{system_id, path, role, covered}]，前端据此提示未覆盖的仓
+    plan_coverage: list[dict] = Field(default_factory=list)
     code: str
     title: str
     description: str | None
@@ -403,6 +428,9 @@ class DevTaskOut(BaseModel):
 
     id: int
     requirement_id: int
+    # 任务所属仓库；NULL 是加列前的旧任务，按需求的 system_id 理解
+    system_id: int | None = None
+    system_name: str | None = None
     code: str
     title: str | None = None
     scope: str | None = None

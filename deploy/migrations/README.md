@@ -18,6 +18,7 @@ vega-api 建表依赖 SQLAlchemy `create_all`，它只创建缺失的表，**不
 | `2026-11-19-rework-snapshot.sql` | `dev_task.snapshot`/`rework_round`；`requirement.rework_round`/`rework_state`/`rework_team_id`/`rework_agent_id` [2026-11-19-rework-snapshot.sql:ALTER TABLE dev_task] |
 | `2026-12-02-dispatch-error.sql` | `dev_task.dispatch_error TEXT` [2026-12-02-dispatch-error.sql:ALTER TABLE dev_task] |
 | `2026-12-15-plan-message-author.sql` | `plan_message.author_id INTEGER`（nullable、无外键，与模型 `Integer` 一致）；历史行为 NULL，前端显示「未记录」 [2026-12-15-plan-message-author.sql:ALTER TABLE plan_message] |
+| `2026-12-15-multi-repo.sql` | 新建 `requirement_system(requirement_id, system_id, role)`（唯一键）；`dev_task.system_id`（nullable，回落需求主仓）；回填存量任务与主仓关联（api 启动时 `init_db` 也会幂等执行同样逻辑） [2026-12-15-multi-repo.sql:CREATE TABLE IF NOT EXISTS requirement_system] |
 
 ## Invariants
 

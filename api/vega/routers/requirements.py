@@ -8,7 +8,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, UploadFile
 from fastapi.responses import StreamingResponse
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -32,6 +32,7 @@ from ..models import (
     System,
     Requirement,
     RequirementDoc,
+    RequirementSystem,
     RunnerNode,
     RunnerTask,
     utcnow,
@@ -49,6 +50,7 @@ from ..schemas import (
     RequirementIn,
     RequirementOut,
     RequirementTagsIn,
+    RequirementTaskIn,
     RequirementUpdate,
 )
 from . import person_to_out
@@ -74,16 +76,139 @@ def _join_tags(tags: list[str]) -> str | None:
     return ",".join(clean[:10]) or None
 
 
+def _system_out(r: Requirement, s: System) -> dict:
+    return {
+        "id": s.id,
+        "name": s.name,
+        "path": s.path,
+        "role": "primary" if s.id == r.system_id else "related",
+    }
+
+
+def _plan_coverage(r: Requirement, systems: list[System]) -> list[dict]:
+    """方案对每个仓的覆盖情况：优先看「## 改动点（按仓库）」一节，没这节就全文找路径/名称。
+
+    只是给前端的粗判提示（方案是自然语言，做不到精确验证），未覆盖的仓由人决定是否返工。
+    """
+    plan = r.plan_md or ""
+    if not plan or not systems:
+        return []
+    low = plan.lower()
+    start = low.find("## 改动点")
+    section = low[start:] if start >= 0 else low
+    out = []
+    for s in systems:
+        tokens = [t for t in ((s.path or "").lower(), (s.name or "").lower()) if t]
+        out.append(
+            {
+                "system_id": s.id,
+                "path": s.path,
+                "role": "primary" if s.id == r.system_id else "related",
+                "covered": any(t in section for t in tokens),
+            }
+        )
+    return out
+
+
+async def _linked_systems(db: AsyncSession, req: Requirement) -> list[System]:
+    """需求的全部仓库，主仓在首位。
+
+    没有关联行时（迁移前/测试直接建的数据）回落到 requirement.system_id，
+    保证存量单仓需求在任何读路径上行为不变。
+    """
+    rows = (
+        await db.scalars(
+            select(System)
+            .join(RequirementSystem, RequirementSystem.system_id == System.id)
+            .where(RequirementSystem.requirement_id == req.id)
+            .order_by(
+                case((RequirementSystem.role == "primary", 0), else_=1),
+                RequirementSystem.id,
+            )
+        )
+    ).all()
+    if rows:
+        return list(rows)
+    primary = await db.get(System, req.system_id)
+    return [primary] if primary else []
+
+
+async def _systems_by_req(db: AsyncSession, reqs: list[Requirement]) -> dict[int, list[System]]:
+    """列表用：一次取全部需求的关联仓，避免逐行查。"""
+    if not reqs:
+        return {}
+    rows = (
+        await db.execute(
+            select(RequirementSystem.requirement_id, System)
+            .join(System, RequirementSystem.system_id == System.id)
+            .where(RequirementSystem.requirement_id.in_([r.id for r in reqs]))
+            .order_by(
+                case((RequirementSystem.role == "primary", 0), else_=1),
+                RequirementSystem.id,
+            )
+        )
+    ).all()
+    out: dict[int, list[System]] = {}
+    for req_id, system in rows:
+        out.setdefault(req_id, []).append(system)
+    return out
+
+
+async def _resolve_systems(
+    db: AsyncSession, primary_id: int, related_ids: list[int]
+) -> tuple[System, list[System]]:
+    """校验主仓 + 关联仓：同研发组、AM 团队一致，否则 400。
+
+    同组是硬约束：GitLab token、octo 群、成员身份都挂在组上；AM 团队不一致会让
+    一个方案会话里混入两套团队资产，模型上下文直接失真。
+    """
+    ids = list(dict.fromkeys([primary_id, *related_ids]))
+    systems = {
+        s.id: s for s in (await db.scalars(select(System).where(System.id.in_(ids)))).all()
+    }
+    missing = [i for i in ids if i not in systems]
+    if missing:
+        raise HTTPException(404, f"系统不存在：{missing}")
+    primary = systems[primary_id]
+    group = await db.get(DevGroup, primary.group_id)
+    team = primary.am_team_id or (group.am_team_id if group else None)
+    related: list[System] = []
+    for sid in ids:
+        if sid == primary_id:
+            continue
+        s = systems[sid]
+        if s.group_id != primary.group_id:
+            raise HTTPException(400, f"关联系统 {s.path} 与主系统不在同一研发组")
+        if (s.am_team_id or (group.am_team_id if group else None)) != team:
+            raise HTTPException(400, f"关联系统 {s.path} 的 AM 团队与主系统不一致")
+        related.append(s)
+    return primary, related
+
+
+async def _save_systems(
+    db: AsyncSession, req_id: int, primary: System, related: list[System]
+) -> None:
+    await db.execute(delete(RequirementSystem).where(RequirementSystem.requirement_id == req_id))
+    db.add(RequirementSystem(requirement_id=req_id, system_id=primary.id, role="primary"))
+    for s in related:
+        db.add(RequirementSystem(requirement_id=req_id, system_id=s.id, role="related"))
+
+
 def req_to_out(
     r: Requirement,
     claimant: Person | None = None,
     project: System | None = None,
     proposer: Person | None = None,
+    systems: list[System] | None = None,
 ) -> dict:
+    linked = systems if systems is not None else ([project] if project else [])
     return {
         "id": r.id,
         "system_id": r.system_id,
         "system_name": project.name if project else None,
+        "systems": [_system_out(r, s) for s in linked],
+        "system_ids": [s.id for s in linked if s.id != r.system_id],
+        "plan_coverage": _plan_coverage(r, linked),
         "code": r.code,
         "title": r.title,
         "description": r.description,
@@ -150,7 +275,17 @@ async def list_requirements(
 ) -> list[RequirementOut]:
     q = select(Requirement).order_by(Requirement.id.desc())
     if system_id:
-        q = q.where(Requirement.system_id == system_id)
+        # 命中主仓或任一关联仓：在 B 仓视角也要看到主仓在 A 的跨仓需求
+        q = q.where(
+            or_(
+                Requirement.system_id == system_id,
+                Requirement.id.in_(
+                    select(RequirementSystem.requirement_id).where(
+                        RequirementSystem.system_id == system_id
+                    )
+                ),
+            )
+        )
     if group_id:
         q = q.join(System, Requirement.system_id == System.id).where(System.group_id == group_id)
     if project_id:
@@ -170,6 +305,7 @@ async def list_requirements(
             await db.scalars(select(System).where(System.id.in_([r.system_id for r in rows])))
         ).all()
     }
+    linked = await _systems_by_req(db, rows)
     # 一次取全量定稿文档的需求 id，避免 N 次查
     finalized = set(
         await db.scalars(
@@ -180,10 +316,11 @@ async def list_requirements(
     for r in rows:
         claimant = await db.get(Person, r.claimant_id) if r.claimant_id else None
         proposer = await db.get(Person, r.proposer_id) if r.proposer_id else None
+        systems = linked.get(r.id) or [p for p in (projects.get(r.system_id),) if p]
         # 列表照旧全量可见（只读摘要）；can_open / can_claim 告诉前端能不能点进详情、能不能认领
         out.append(
             {
-                **req_to_out(r, claimant, projects.get(r.system_id), proposer),
+                **req_to_out(r, claimant, projects.get(r.system_id), proposer, systems),
                 "can_open": _can_open(r, me),
                 "can_claim": _can_claim(r, me, r.id in finalized),
             }
@@ -199,8 +336,9 @@ async def get_requirement(
     claimant = await db.get(Person, req.claimant_id) if req.claimant_id else None
     proposer = await db.get(Person, req.proposer_id) if req.proposer_id else None
     project = await db.get(System, req.system_id)
+    systems = await _linked_systems(db, req)
     return {
-        **req_to_out(req, claimant, project, proposer),
+        **req_to_out(req, claimant, project, proposer, systems),
         "can_open": True,
         "can_claim": _can_claim(req, me, await _has_final_doc(db, req.id)),
     }
@@ -210,9 +348,7 @@ async def get_requirement(
 async def create_requirement(
     body: RequirementIn, db: AsyncSession = Depends(get_db), me: Person = Depends(current_person)
 ) -> RequirementOut:
-    project = await db.get(System, body.system_id)
-    if not project:
-        raise HTTPException(404, "系统不存在")
+    project, related = await _resolve_systems(db, body.system_id, body.system_ids)
     code = await next_requirement_code(db, project.code_prefix)
     req = Requirement(
         system_id=project.id,
@@ -222,10 +358,15 @@ async def create_requirement(
         req_type=body.req_type,
     )
     db.add(req)
+    await db.flush()
+    await _save_systems(db, req.id, project, related)
     await db.commit()
     await db.refresh(req)
     # 新建的需求必在池中、必无定稿文档：能不能认领只看角色
-    return {**req_to_out(req), "can_claim": _can_claim(req, me, False)}
+    return {
+        **req_to_out(req, systems=[project, *related]),
+        "can_claim": _can_claim(req, me, False),
+    }
 
 
 @router.put("/{req_id}", response_model=RequirementOut)
@@ -250,12 +391,15 @@ async def update_requirement(
         req.title = title
     if "description" in data:
         req.description = (data.pop("description") or "").strip() or None
+    if data.get("system_ids") is not None:
+        project, related = await _resolve_systems(db, req.system_id, data["system_ids"])
+        await _save_systems(db, req.id, project, related)
 
     await db.commit()
     await db.refresh(req)
     claimant = await db.get(Person, req.claimant_id) if req.claimant_id else None
     project = await db.get(System, req.system_id)
-    return req_to_out(req, claimant, project)
+    return req_to_out(req, claimant, project, systems=await _linked_systems(db, req))
 
 
 @router.put("/{req_id}/tags", response_model=RequirementOut)
@@ -274,7 +418,7 @@ async def update_requirement_tags(
     await db.refresh(req)
     claimant = await db.get(Person, req.claimant_id) if req.claimant_id else None
     project = await db.get(System, req.system_id)
-    return req_to_out(req, claimant, project)
+    return req_to_out(req, claimant, project, systems=await _linked_systems(db, req))
 
 
 @router.delete("/{req_id}")
@@ -318,6 +462,7 @@ async def delete_requirement(
         await db.execute(delete(PlanMessage).where(PlanMessage.id.in_(msg_ids)))
     await db.execute(delete(PlanVersion).where(PlanVersion.requirement_id == req.id))
     await db.execute(delete(RequirementDoc).where(RequirementDoc.requirement_id == req.id))
+    await db.execute(delete(RequirementSystem).where(RequirementSystem.requirement_id == req.id))
     await db.execute(delete(RunnerTask).where(RunnerTask.requirement_id == req.id))
     await db.delete(req)
     await db.commit()
@@ -633,7 +778,7 @@ async def claim(
     req.claimant_id = me.id
     req.status = "claimed"
     await db.commit()
-    return req_to_out(req, me)
+    return req_to_out(req, me, systems=await _linked_systems(db, req))
 
 
 # ---------- plan 会话 ----------
@@ -644,6 +789,11 @@ _PLAN_RULE = """[先判断意图] 只有纯问候、致谢、确认（如「你�
 - 设计意图 / 背景 / 用法 / 规范（「怎么用」「为什么这么设计」）→ 先查 wiki 资源；
 - 结构 / 符号 / 调用链 / 影响面 → 先查 code-graph 资源。
 查过再答；只读 README、pom 或凭印象就下结论算不合格。资源没有命中或调不通时才回退仓库检索。
+[多仓要求] 需求可能关联多个仓库（见下方仓库清单），改动可能落在任一仓：
+- 逐仓列出目录、逐仓检索；查 code-graph 时 repo_root 传该仓在本机的基线路径，不要只查主仓就下结论。
+- 方案必须包含「## 改动点（按仓库）」一节：每个仓库一个 ### 小节（标题写仓库 path），列出该仓要改的文件/符号与原因；确定无改动的仓也要写一节并注明「无改动」。
+- 方案必须包含「## 接口契约」一节：跨仓接口/消息/数据结构的字段、方向、兼容策略；没有跨仓契约写「无」。
+- 只依据一个仓的代码下结论时，必须显式标注「未核实（仅看了 <仓 path>）」，不要当成已确认结论。
 [输出约定]
 1) 给出方案时，把方案正文（完整、可独立阅读的 Markdown）放在下面两行标记之间，标记各占一行：
 <!-- vega:plan:begin -->
@@ -672,6 +822,8 @@ _DOC_RULE = """[先判断意图] 只有纯问候、致谢、确认（如「你�
 - 设计意图 / 背景 / 用法 / 规范（「怎么用」「为什么这么设计」）→ 先查 wiki 资源；
 - 结构 / 符号 / 调用链 / 影响面 → 先查 code-graph 资源。
 查过再答；只读 README、pom 或凭印象就下结论算不合格。资源没有命中或调不通时才回退仓库检索。
+[多仓要求] 需求可能关联多个仓库：写需求文档时按仓给出证据（仓库 path → 现状/影响点），
+不要用一个仓的结论代表全部仓；没读过的仓标注「未核实」。
 [输出约定]
 1) 这轮讨论需求本身。需要给出/修订需求文档时，把完整的需求文档正文（可独立阅读的 Markdown）放在下面两行标记之间，标记各占一行：
 <!-- vega:doc:begin -->
@@ -701,16 +853,40 @@ def _reject_bug_doc(req: Requirement) -> None:
 
 
 async def _plan_context(db: AsyncSession, req: Requirement) -> str:
-    """首轮注入的需求上下文（项目信息）。文档不注入文本——runner 会下载原始文件到节点，
+    """首轮注入的需求上下文（仓库清单）。文档不注入文本——runner 会下载原始文件到节点，
     由 claude 自行读取解析（设计约定：平台只做传递，不替模型解析）。"""
-    project = await db.get(System, req.system_id)
-    parts = [
-        f"{'Bug' if req.req_type == 'bug' else '需求'}：{req.code}《{req.title}》",
-        f"项目：{project.path}（默认分支 {project.default_branch}）",
-    ]
+    systems = await _linked_systems(db, req)
+    parts = [f"{'Bug' if req.req_type == 'bug' else '需求'}：{req.code}《{req.title}》"]
+    if len(systems) > 1:
+        parts.append(f"跨 {len(systems)} 个仓库的需求（改动可能分布在多个仓，逐仓核对）：")
+        parts.extend(
+            f"- {s.path}（{s.name}，{'主仓' if s.id == req.system_id else '关联仓'}，"
+            f"默认分支 {s.default_branch}）"
+            for s in systems
+        )
+    elif systems:
+        s = systems[0]
+        parts.append(f"项目：{s.path}（默认分支 {s.default_branch}）")
     if req.description:
         parts.append(f"描述：{req.description}")
     return "\n".join(parts)
+
+
+async def _repo_payloads(db: AsyncSession, req: Requirement, group: DevGroup) -> list[dict]:
+    """下发给 runner 的仓库清单；顶层 git_http_url/default_branch 仍取主仓（旧 runner 兼容）。"""
+    base = (group.gitlab_base_url or "").rstrip("/")
+    systems = await _linked_systems(db, req)
+    return [
+        {
+            "system_id": s.id,
+            "name": s.name,
+            "path": s.path,
+            "role": "primary" if s.id == req.system_id else "related",
+            "git_http_url": f"{base}/{s.path}.git",
+            "default_branch": s.default_branch,
+        }
+        for s in systems
+    ]
 
 
 @router.post("/{req_id}/plan/attachments")
@@ -965,7 +1141,7 @@ async def post_plan_message(
             .values(message_id=msg.id)
         )
 
-    payload = {
+    payload: dict = {
         "requirement_id": req.id,
         "session_id": session_id,
         "resume": resume,
@@ -1008,8 +1184,10 @@ async def post_plan_message(
     secrets = {"claude_env": env}
     token = decrypt(get_settings().secret_key, group.gitlab_token_enc)
     if group.gitlab_base_url and token:
-        payload["git_http_url"] = f"{group.gitlab_base_url.rstrip('/')}/{project.path}.git"
-        payload["default_branch"] = project.default_branch
+        payload["repos"] = await _repo_payloads(db, req, group)
+        # 顶层仍给主仓：旧 runner 只认这两个字段，新 runner 优先读 repos
+        payload["git_http_url"] = payload["repos"][0]["git_http_url"]
+        payload["default_branch"] = payload["repos"][0]["default_branch"]
         secrets["git_token"] = token
 
     task = await enqueue(
@@ -1054,7 +1232,7 @@ async def _enqueue_plan_review(
     review = PlanReview(requirement_id=req.id, plan_version_id=version.id, status="running")
     db.add(review)
     await db.flush()
-    payload = {
+    payload: dict = {
         "requirement_id": req.id,
         "egm_review_id": review.id,
         "design_md": version.content,
@@ -1065,8 +1243,9 @@ async def _enqueue_plan_review(
     secrets = {"claude_env": env}
     token = decrypt(get_settings().secret_key, group.gitlab_token_enc)
     if group.gitlab_base_url and token:
-        payload["git_http_url"] = f"{group.gitlab_base_url.rstrip('/')}/{project.path}.git"
-        payload["default_branch"] = project.default_branch
+        payload["repos"] = await _repo_payloads(db, req, group)
+        payload["git_http_url"] = payload["repos"][0]["git_http_url"]
+        payload["default_branch"] = payload["repos"][0]["default_branch"]
         secrets["git_token"] = token
     task = await enqueue(
         db,
@@ -1485,26 +1664,33 @@ async def finalize_plan_version(
     ).all():
         v.is_final = v.id == version.id
 
-    # 定稿 → 单任务入池：大任务的并行拆解由主 agent 在执行期自行开子 agent 完成
-    # （子 agent 进展经事件的 parent 字段外露），平台不再做需求级任务拆解。
-    project = await db.get(System, req.system_id)
-    group = await db.get(DevGroup, project.group_id)
+    # 定稿 → 按关联仓各建一个任务：一个任务的 branch/MR 只能落在一个仓库，
+    # 每仓一个任务才能让 webhook、分支前缀、MR 目标分支各按自己的仓走。
+    systems = await _linked_systems(db, req)
+    group = await db.get(DevGroup, systems[0].group_id)
     from .tasks import enqueue_dev_task
 
-    task = DevTask(
-        requirement_id=req.id,
-        code=await next_task_code(db, req),
-        status="pending",
-        creator_id=req.claimant_id or me.id,
-        title=req.title,
-    )
-    db.add(task)
+    created: list[tuple[DevTask, System]] = []
+    for project in systems:
+        task = DevTask(
+            requirement_id=req.id,
+            system_id=project.id,
+            code=await next_task_code(db, req),
+            status="pending",
+            creator_id=req.claimant_id or me.id,
+            title=req.title,
+        )
+        db.add(task)
+        await db.flush()
+        created.append((task, project))
     await db.commit()
     # 没有可派发的 GitLab 身份时留在 pending，原因写进 task.dispatch_error（界面可见）
-    await enqueue_dev_task(db, task, req, project, group)
+    for task, project in created:
+        await enqueue_dev_task(db, task, req, project, group)
     await db.commit()
     claimant = await db.get(Person, req.claimant_id) if req.claimant_id else None
-    return req_to_out(req, claimant, project)
+    primary = systems[0]
+    return req_to_out(req, claimant, primary, systems=systems)
 
 
 # ---------- 开发任务 ----------
@@ -1513,6 +1699,7 @@ async def finalize_plan_version(
 @router.post("/{req_id}/tasks", response_model=DevTaskOut)
 async def create_task(
     req_id: int,
+    body: RequirementTaskIn | None = None,
     db: AsyncSession = Depends(get_db),
     me: Person = Depends(current_person),
 ) -> DevTaskOut:
@@ -1523,11 +1710,22 @@ async def create_task(
         req.status = "confirmed"  # 已上线的需求追加任务 → 回到开发中
     if req.claimant_id != me.id and not me.is_admin:
         raise HTTPException(403, "只有认领人可建任务")
+    systems = await _linked_systems(db, req)
+    target_id = body.system_id if body and body.system_id else req.system_id
+    project = next((s for s in systems if s.id == target_id), None)
+    if project is None:
+        raise HTTPException(400, "该仓库未关联此需求")
     code = await next_task_code(db, req)
-    task = DevTask(requirement_id=req.id, code=code, status="pending", creator_id=req.claimant_id or me.id)
+    task = DevTask(
+        requirement_id=req.id,
+        system_id=project.id,
+        code=code,
+        status="pending",
+        creator_id=req.claimant_id or me.id,
+    )
     db.add(task)
     await db.commit()
     await db.refresh(task)
     from .tasks import task_to_out
 
-    return task_to_out(task)
+    return task_to_out(task, system_name=project.name)

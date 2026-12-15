@@ -50,6 +50,41 @@ async def init_db() -> None:
 
     async with _engine().begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(_migrate_multi_repo)
+
+
+def _migrate_multi_repo(conn) -> None:
+    """多仓改造的幂等启动迁移：create_all 只建缺失表、不给已有表加列。
+
+    SQLite 与 PG 都要能跑、重复启动不报错：列是否存在用 inspector 判断
+    （SQLite 没有 ADD COLUMN IF NOT EXISTS），回填全部用 WHERE 收口。
+    """
+    from sqlalchemy import inspect, text
+
+    columns = {c["name"] for c in inspect(conn).get_columns("dev_task")}
+    if "system_id" not in columns:
+        conn.execute(text("ALTER TABLE dev_task ADD COLUMN system_id INTEGER"))
+    # 存量任务归属其需求的主仓；之后再新建的任务会显式写 system_id
+    conn.execute(
+        text(
+            "UPDATE dev_task SET system_id = ("
+            "SELECT r.system_id FROM requirement r WHERE r.id = dev_task.requirement_id"
+            ") WHERE system_id IS NULL"
+        )
+    )
+    # 每个需求至少一条 primary 关联，存量单仓需求立刻能被关联仓筛选/部署反查命中。
+    # JOIN dev_system：requirement_system.system_id 有外键，历史脏数据（系统已删）不能拖垮启动。
+    conn.execute(
+        text(
+            "INSERT INTO requirement_system (requirement_id, system_id, role) "
+            "SELECT r.id, r.system_id, 'primary' FROM requirement r "
+            "JOIN dev_system s ON s.id = r.system_id "
+            "WHERE NOT EXISTS ("
+            "SELECT 1 FROM requirement_system rs "
+            "WHERE rs.requirement_id = r.id AND rs.system_id = r.system_id"
+            ")"
+        )
+    )
 
 
 async def backup_sqlite_db(keep: int = 7) -> str | None:

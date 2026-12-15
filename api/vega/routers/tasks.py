@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import re
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import current_person
@@ -27,7 +28,7 @@ from ..models import (
 from ..numbering import gen_session_id
 from ..queue import enqueue
 from ..schemas import DevTaskOut
-from .requirements import _can_open  # 需求详情可见性：任务详情复用同一口径
+from .requirements import _can_open, _linked_systems  # 需求详情可见性与多仓关联共用同一口径
 
 router = APIRouter(prefix="/api/dev-tasks", tags=["dev-tasks"])
 
@@ -48,10 +49,17 @@ async def _get_open_task(db: AsyncSession, task_id: int, me: Person) -> DevTask:
     return task
 
 
-def task_to_out(t: DevTask, runner_name: str | None = None, can_open: bool = True) -> dict:
+def task_to_out(
+    t: DevTask,
+    runner_name: str | None = None,
+    can_open: bool = True,
+    system_name: str | None = None,
+) -> dict:
     return DevTaskOut(
         id=t.id,
         requirement_id=t.requirement_id,
+        system_id=t.system_id,
+        system_name=system_name,
         code=t.code,
         title=t.title,
         scope=t.scope,
@@ -104,7 +112,18 @@ async def list_tasks(
     if requirement_id:
         stmt = stmt.where(DevTask.requirement_id == requirement_id)
     if system_id:
-        stmt = stmt.where(DevTask.requirement_id.in_(select(Requirement.id).where(Requirement.system_id == system_id)))
+        # 任务按所属仓筛；加列前的旧任务（system_id 为空）回落到需求主仓
+        stmt = stmt.where(
+            or_(
+                DevTask.system_id == system_id,
+                and_(
+                    DevTask.system_id.is_(None),
+                    DevTask.requirement_id.in_(
+                        select(Requirement.id).where(Requirement.system_id == system_id)
+                    ),
+                ),
+            )
+        )
     if group_id:
         stmt = stmt.where(
             DevTask.requirement_id.in_(
@@ -143,9 +162,22 @@ async def list_tasks(
             )
         ).all()
     }
+    systems = {
+        s.id: s.name
+        for s in (
+            await db.scalars(
+                select(System).where(System.id.in_([t.system_id for t in rows if t.system_id] or [0]))
+            )
+        ).all()
+    }
     # can_open 让前端把「详情」入口按需求可见性灰掉，而不是点进去才 403
     return [
-        task_to_out(t, runners.get(t.id), t.requirement_id in reqs and _can_open(reqs[t.requirement_id], me))
+        task_to_out(
+            t,
+            runners.get(t.id),
+            t.requirement_id in reqs and _can_open(reqs[t.requirement_id], me),
+            systems.get(t.system_id),
+        )
         for t in rows
     ]
 
@@ -172,12 +204,23 @@ async def task_detail(
 
     task = await _get_open_task(db, task_id, me)
     req = await db.get(Requirement, task.requirement_id)
-    project = await db.get(System, req.system_id)
+    # 详情的「项目」= 本任务所属仓，不是需求主仓（多仓需求两者可能不同）
+    project = await db.get(System, task.system_id or req.system_id)
 
     siblings = (
         await db.scalars(select(DevTask).where(DevTask.requirement_id == req.id).order_by(DevTask.id))
     ).all()
     runners = await _runner_names(db, [t.id for t in siblings])
+    systems = {
+        s.id: s.name
+        for s in (
+            await db.scalars(
+                select(System).where(
+                    System.id.in_([t.system_id for t in siblings if t.system_id] or [0])
+                )
+            )
+        ).all()
+    }
 
     final_doc = await db.scalar(
         select(RequirementDoc)
@@ -197,7 +240,7 @@ async def task_detail(
         ).all()
     )
     return {
-        "task": task_to_out(task, runners.get(task.id)),
+        "task": task_to_out(task, runners.get(task.id), system_name=systems.get(task.system_id)),
         "requirement": {
             "id": req.id,
             "code": req.code,
@@ -218,7 +261,10 @@ async def task_detail(
             if final_plan
             else ({"version": 0, "content": req.plan_md} if req.plan_md else None)
         ),
-        "tasks": [task_to_out(t, runners.get(t.id)) for t in siblings],
+        "tasks": [
+            task_to_out(t, runners.get(t.id), system_name=systems.get(t.system_id))
+            for t in siblings
+        ],
         "runner_task_ids": rt_ids,
     }
 
@@ -255,6 +301,40 @@ GIT_RULES = """## Git 门禁（必须遵守）
 """
 
 
+def _contract_section(plan_md: str | None) -> str:
+    """从定稿方案里截出「## 接口契约」一节，任务提示词单独摆出来。
+
+    多仓需求里每个任务只改一个仓，跨仓字段/方向/兼容策略最容易在这一仓被改歪，
+    不能指望模型从整篇方案里自己翻出来。
+    """
+    if not plan_md:
+        return ""
+    m = re.search(r"^##\s*接口契约[^\n]*\n.*?(?=^##\s|\Z)", plan_md, re.S | re.M)
+    return m.group(0).strip() if m else ""
+
+
+def _repo_section(
+    req: Requirement, systems: list[System], project: System, tasks: list[DevTask]
+) -> str:
+    """多仓需求的仓库分工段：把本任务与同需求其它仓的任务号摆在一起，避免越界改。"""
+    if len(systems) <= 1:
+        return ""
+    by_system: dict[int, DevTask] = {}
+    for t in tasks:
+        by_system.setdefault(t.system_id or req.system_id, t)
+    lines = []
+    for s in systems:
+        other = by_system.get(s.id)
+        who = "本任务" if s.id == project.id else (f"任务 {other.code}" if other else "无任务")
+        lines.append(f"- {s.path}（{s.name}）：{who}")
+    return (
+        f"## 需求关联仓库（共 {len(systems)} 个仓）\n"
+        + "\n".join(lines)
+        + f"\n本任务只修改 {project.path}，不要改其它仓库；跨仓接口按下面「## 接口契约」"
+        "对齐字段与兼容策略。\n"
+    )
+
+
 async def _creator_gitlab(
     db: AsyncSession, group: DevGroup, creator: Person
 ) -> tuple[str | None, PersonGitlabAccount | None, str | None]:
@@ -289,6 +369,9 @@ async def enqueue_dev_task(
     返回 (branch, error)：没有可用的 GitLab 身份时 branch 为空、error 写明原因，
     任务留 pending 并把原因写到 task.dispatch_error，界面上能直接看到为什么没动。
     """
+    # 任务所属仓优先：多仓需求下调用方可能仍按需求主仓传 project
+    if task.system_id and project.id != task.system_id:
+        project = await db.get(System, task.system_id) or project
     creator = await db.get(Person, task.creator_id)
     gm = await db.scalar(
         select(GroupMember).where(GroupMember.group_id == group.id, GroupMember.person_id == creator.id)
@@ -308,6 +391,15 @@ async def enqueue_dev_task(
     # 多版本文档只下发定稿版（历史版本是过程稿，不进 AI 上下文）；无定稿标记的旧数据全量兜底
     docs = [d for d in all_docs if d.is_final] or all_docs
 
+    systems = await _linked_systems(db, req)
+    siblings = (
+        await db.scalars(
+            select(DevTask).where(DevTask.requirement_id == req.id, DevTask.id != task.id)
+        )
+    ).all()
+    repo_section = _repo_section(req, systems, project, [task, *siblings])
+    contract = _contract_section(req.plan_md)
+
     scope_lines = f"任务范围：{task.scope}\n" if task.scope else ""
     boundary = (
         "\n本任务只负责上述范围；同一需求的其他任务由其他 AI 并行完成，不要实现它们的范围。\n"
@@ -322,7 +414,11 @@ async def enqueue_dev_task(
 任务：{task.title or req.title}
 需求编号：{req.code}《{req.title}》
 项目：{project.path}（默认分支 {project.default_branch}，工作分支 {branch}，已为你准备好 worktree）
+{repo_section}
 {scope_lines}{boundary}
+## 接口契约
+{contract or '（无跨仓接口变化）'}
+
 ## 已确认的执行计划
 {req.plan_md or '（无）'}
 
@@ -385,7 +481,7 @@ async def dispatch_task(
         raise HTTPException(403, "只有下发人可派发")
 
     req = await db.get(Requirement, task.requirement_id)
-    project = await db.get(System, req.system_id)
+    project = await db.get(System, task.system_id or req.system_id)
     group = await db.get(DevGroup, project.group_id)
     creator = await db.get(Person, task.creator_id)
     _token, _acc, err = await _creator_gitlab(db, group, creator)

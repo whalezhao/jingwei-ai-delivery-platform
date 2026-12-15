@@ -13,11 +13,19 @@ import logging
 from datetime import datetime
 
 import httpx
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import get_settings
-from .models import DeployEvent, DevGroup, DevTask, Requirement, System, utcnow
+from .models import (
+    DeployEvent,
+    DevGroup,
+    DevTask,
+    Requirement,
+    RequirementSystem,
+    System,
+    utcnow,
+)
 from .notify import merge_mentions, notify, project_owners, qa_owners
 
 log = logging.getLogger(__name__)
@@ -170,10 +178,19 @@ async def handle_deploy_event(db: AsyncSession, event_id: int) -> dict:
     triggered: list[str] = []
     skipped: dict[str, list[str]] = {}
     errors: list[str] = []
+    # 部署的是哪个仓就要测「用到这个仓」的需求：主仓或关联仓命中都算
     reqs = (
         await db.scalars(
             select(Requirement).where(
-                Requirement.system_id == system.id, Requirement.status == "online"
+                or_(
+                    Requirement.system_id == system.id,
+                    Requirement.id.in_(
+                        select(RequirementSystem.requirement_id).where(
+                            RequirementSystem.system_id == system.id
+                        )
+                    ),
+                ),
+                Requirement.status == "online",
             )
         )
     ).all()

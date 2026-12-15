@@ -61,6 +61,7 @@ async def _run_turn(monkeypatch, runner: Runner, payload: dict) -> dict:
 
     async def fake_run_claude(args, env, *, cwd=None, prompt=None, partial=False):
         seen["cwd"] = cwd
+        seen["prompt"] = prompt
         yield {"kind": "result", "text": "答"}
 
     async def noop_emit(*_a, **_k):
@@ -140,6 +141,46 @@ async def test_plan_turn_falls_back_when_repo_unreachable(tmp_path, monkeypatch)
     assert seen["result"][0] == "done"
     assert Path(seen["cwd"]) == tmp_path / "home" / "docs" / "req-9002"
     assert Path(seen["cwd"]).is_dir()
+
+
+async def test_plan_turn_prepares_every_repo_and_survives_one_failure(tmp_path, monkeypatch):
+    """多仓方案轮：每个仓各自检出，cwd 用主仓基线；单仓拉不到只标注、不拖垮整轮。"""
+    bare, master = _seed_bare(tmp_path / "a")
+    primary_url = f"file://{bare}"
+    monkeypatch.setattr(Runner, "_crg_sync_bg", lambda self, repo: None)
+    monkeypatch.setattr(Runner, "_daemon_register", lambda self, repo: None)
+
+    runner = Runner(workdir=tmp_path / "home")
+    payload = _payload(9003, primary_url)
+    payload["repos"] = [
+        {
+            "system_id": 1,
+            "name": "repo",
+            "path": "team/repo",
+            "role": "primary",
+            "git_http_url": primary_url,
+            "default_branch": "master",
+        },
+        {
+            "system_id": 2,
+            "name": "svc2",
+            "path": "team/svc2",
+            "role": "related",
+            "git_http_url": f"file://{tmp_path}/missing.git",
+            "default_branch": "master",
+        },
+    ]
+    seen = await _run_turn(monkeypatch, runner, payload)
+
+    assert seen["result"][0] == "done"
+    assert Path(seen["cwd"]) == runner._repo_dir(primary_url)
+    assert _rev(Path(seen["cwd"]), "HEAD") == master
+    prompt = seen["prompt"]
+    assert "涉及 2 个仓库" in prompt
+    assert "team/repo（主仓）" in prompt
+    assert "team/svc2（关联仓）：基线 未能检出" in prompt
+    # 拉不到的仓不能挡住主仓的基线可见性
+    assert str(runner._repo_dir(primary_url)) in prompt
 
 
 async def test_plan_payload_carries_repo(client, db, seeded):
