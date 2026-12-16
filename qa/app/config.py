@@ -23,6 +23,31 @@ class Settings(BaseSettings):
     runner_dir: str = "runner"
     case_timeout_ms: int = 600_000
 
+    # 测试文件库的根目录：API 上传、worker 读取，两者必须挂同一个卷
+    assets_dir: str = "assets"
+
+    # 浏览器出口代理：部署信息，客户不该配。按目标主机声明，或给出可选出口
+    # （BROWSER_PROXY_OPTIONS 形如 code:名称:代理地址，环境里只存 vpn:code）。
+    browser_proxy_routes: str = ""
+    browser_proxy_options: str = ""
+
+    # 调试台（playground）：调试容器池由部署侧提供，未配置时相关路由返回 503
+    playground_host: str = "127.0.0.1"
+    # 容器:端口 列表，例如 "5801:19000,5802:19000"
+    playground_pool: str = ""
+    playground_slots: int = 10
+    playground_max_sessions_per_user: int = 2
+    playground_public_host: str = ""
+    playground_token: str = ""
+    playground_session_prepare_seconds: int = 240
+
+    # 测试文件上传限额
+    max_upload_bytes: int = 20 * 1024 * 1024
+    max_project_assets_bytes: int = 100 * 1024 * 1024
+
+    # 定时执行的轮询间隔
+    scheduler_poll_seconds: int = 20
+
     # 执行产物清理：后台协程每 24 小时跑一次
     artifact_cleanup_enabled: bool = True
     artifact_retention_days: int = 30
@@ -52,6 +77,11 @@ class Settings(BaseSettings):
     @property
     def runner_path(self) -> Path:
         p = Path(self.runner_dir)
+        return p if p.is_absolute() else (BACKEND_DIR / p).resolve()
+
+    @property
+    def assets_path(self) -> Path:
+        p = Path(self.assets_dir)
         return p if p.is_absolute() else (BACKEND_DIR / p).resolve()
 
 

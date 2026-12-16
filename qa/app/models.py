@@ -13,15 +13,18 @@
 """
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
+    Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     Numeric,
@@ -337,6 +340,10 @@ class Feature(Timestamped, Base):
     # 保留 aster 的分期字段；Vega 前端暂不暴露
     stage: Mapped[str] = mapped_column(String(16), nullable=False, default="in_iteration")
     released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 功能树：同系统内的父子关系（由同步 aster 带来的 feature_tree 使用）
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("qa_features.id", ondelete="SET NULL")
+    )
     created_by: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("person.id", ondelete="SET NULL")
     )
@@ -484,6 +491,14 @@ class TestTask(Timestamped, Base):
     created_by: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("person.id", ondelete="SET NULL")
     )
+    # CI 质量门禁配置（vega 旧版没有，随 aster 迁移追加）
+    gate_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    gate_min_pass_rate: Mapped[float | None] = mapped_column(Numeric(4, 3))
+    gate_fail_on_p0: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
 
     features: Mapped[list[Feature]] = relationship(secondary="qa_task_features")
 
@@ -525,6 +540,15 @@ class TaskCase(Base):
         PGUUID(as_uuid=True), ForeignKey("qa_features.id", ondelete="SET NULL")
     )
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # 流程编排合入任务时带来的节点属性（自由用例为默认值）。
+    # 执行侧暂未消费这两列，先随快照存下来，避免合入后再编辑流程时丢条件。
+    is_flow_node: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    condition: Mapped[dict | None] = mapped_column(JSONB)
+    repeat_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
 
 
 # --------------------------------------------------------------------- 执行域（投影）
@@ -541,7 +565,17 @@ class RunBatch(Timestamped, Base):
     __tablename__ = "qa_run_batches"
     __table_args__ = (
         CheckConstraint(
-            _in("trigger", "manual", "regression", "rerun", "requirement", "deployment"),
+            _in(
+                "trigger",
+                "manual",
+                "regression",
+                "rerun",
+                "requirement",
+                "deployment",
+                # 随 aster 迁移新增：定时计划与 CI 触发
+                "schedule",
+                "ci",
+            ),
             name="ck_qa_run_batches_trigger",
         ),
         Index("ix_qa_run_batches_system", "system_id"),
@@ -575,6 +609,9 @@ class RunBatch(Timestamped, Base):
     completed_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # 同理的「开始通知只发一次」认领列：批次第一个 run 被认领时写时间戳
     started_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # CI 门禁结论的快照（status + 明细）；NULL = 还没算过，查询时现算
+    gate_status: Mapped[str | None] = mapped_column(String(16))
+    gate_detail: Mapped[dict | None] = mapped_column(JSONB)
 
     runs: Mapped[list["Run"]] = relationship(
         back_populates="batch", passive_deletes=True
@@ -862,3 +899,624 @@ class WorkerHeartbeat(Base):
     heartbeat_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+# ------------------------------------------------------------------ 新增：流程编排
+#
+# 以下表由「同步 aster-qa 新功能」引入。作用域统一落到 Vega 的维度上：
+# 流程按 system（一次 midscene 只能跑一个系统），环境/文件/数据源按 project
+# （qa_project_environments 就是项目级的），人员一律 person.id。
+# 流程模板（用例的有向无环图 + 条件/重复）与任务侧的边分开存：模板改版不影响
+# 已排队任务的执行顺序，任务侧是合入时的快照。
+
+
+class CaseFlow(Timestamped, Base):
+    """用例流程模板。nodes/edges 的编辑历史在版本表里，这里只存当前版本号。"""
+
+    __tablename__ = "qa_case_flows"
+    __table_args__ = (
+        UniqueConstraint("system_id", "name", name="uq_qa_case_flows_name"),
+        CheckConstraint("current_version_no >= 1", name="ck_qa_case_flows_version"),
+        Index("ix_qa_case_flows_system", "system_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    system_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("dev_system.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    current_version_no: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("person.id", ondelete="SET NULL")
+    )
+    updated_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("person.id", ondelete="SET NULL")
+    )
+
+
+class CaseFlowVersion(Base):
+    """流程的一次快照。create / manual / rollback 各留一版。
+
+    nodes/edges 存 JSONB 而不是引用节点表：回滚只要换一份 JSON，不必重建行，
+    也不会和「当前图」互相踩。
+    """
+
+    __tablename__ = "qa_case_flow_versions"
+    __table_args__ = (
+        UniqueConstraint("flow_id", "version_no", name="uq_qa_case_flow_versions_no"),
+        CheckConstraint(
+            _in("change_source", "create", "manual", "rollback"),
+            name="ck_qa_case_flow_versions_source",
+        ),
+        Index("ix_qa_case_flow_versions_flow", "flow_id", "version_no"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    flow_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("qa_case_flows.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    nodes: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    edges: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    change_source: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="manual"
+    )
+    change_note: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("person.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class CaseFlowNode(Base):
+    __tablename__ = "qa_case_flow_nodes"
+    __table_args__ = (
+        Index("ix_qa_case_flow_nodes_case", "case_id"),
+    )
+
+    flow_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("qa_case_flows.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    case_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("qa_test_cases.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # 画布坐标：前端拖拽后原样回存，后端不解释
+    position_x: Mapped[float | None] = mapped_column(Float)
+    position_y: Mapped[float | None] = mapped_column(Float)
+    # {"variable": "token", "op": "eq", "value": "x"}；NULL = 无条件执行
+    condition: Mapped[dict | None] = mapped_column(JSONB)
+    repeat_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
+
+
+class CaseFlowEdge(Base):
+    __tablename__ = "qa_case_flow_edges"
+    __table_args__ = (
+        CheckConstraint(
+            "case_id <> depends_on_case_id", name="ck_qa_case_flow_edges_no_self"
+        ),
+        ForeignKeyConstraint(
+            ["flow_id", "case_id"],
+            ["qa_case_flow_nodes.flow_id", "qa_case_flow_nodes.case_id"],
+            ondelete="CASCADE",
+            name="fk_qa_case_flow_edges_node",
+        ),
+        ForeignKeyConstraint(
+            ["flow_id", "depends_on_case_id"],
+            ["qa_case_flow_nodes.flow_id", "qa_case_flow_nodes.case_id"],
+            ondelete="CASCADE",
+            name="fk_qa_case_flow_edges_dep",
+        ),
+        Index("ix_qa_case_flow_edges_dep", "depends_on_case_id"),
+    )
+
+    flow_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True)
+    case_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True)
+    depends_on_case_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True
+    )
+
+
+class TaskCaseDependency(Base):
+    """任务用例之间的执行依赖（流程合入任务时的快照）。
+
+    复合外键指向 qa_task_cases(task_id, case_id)：用例一旦从任务里移除，
+    它的边自动消失，不会留下悬挂依赖。
+    """
+
+    __tablename__ = "qa_task_case_dependencies"
+    __table_args__ = (
+        CheckConstraint(
+            "case_id <> depends_on_case_id",
+            name="ck_qa_task_case_dependencies_no_self",
+        ),
+        ForeignKeyConstraint(
+            ["task_id", "case_id"],
+            ["qa_task_cases.task_id", "qa_task_cases.case_id"],
+            ondelete="CASCADE",
+            name="fk_qa_task_case_dependencies_case",
+        ),
+        ForeignKeyConstraint(
+            ["task_id", "depends_on_case_id"],
+            ["qa_task_cases.task_id", "qa_task_cases.case_id"],
+            ondelete="CASCADE",
+            name="fk_qa_task_case_dependencies_dep",
+        ),
+        Index("ix_qa_task_case_dependencies_task", "task_id"),
+    )
+
+    task_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True)
+    case_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True)
+    depends_on_case_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True
+    )
+
+
+# ------------------------------------------------- 新增：环境级数据源 / 会话 / 文件
+
+
+class EnvironmentDataSource(Timestamped, Base):
+    """环境级数据库连接（dbAssert 用）。密码在库里是 Fernet 密文，接口只回 password_set。"""
+
+    __tablename__ = "qa_environment_data_sources"
+    __table_args__ = (
+        UniqueConstraint(
+            "environment_id", "name", name="uq_qa_environment_data_sources_name"
+        ),
+        CheckConstraint(
+            _in("dialect", "mysql", "oceanbase", "postgres"),
+            name="ck_qa_environment_data_sources_dialect",
+        ),
+        Index("ix_qa_environment_data_sources_env", "environment_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    environment_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("qa_project_environments.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(String(32), nullable=False)
+    dialect: Mapped[str] = mapped_column(String(16), nullable=False, default="mysql")
+    host: Mapped[str] = mapped_column(String(255), nullable=False)
+    port: Mapped[int] = mapped_column(Integer, nullable=False, default=3306)
+    database: Mapped[str] = mapped_column(String(128), nullable=False)
+    username: Mapped[str] = mapped_column(String(128), nullable=False)
+    password: Mapped[str] = mapped_column(Text, nullable=False)
+    ssl: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    charset: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="utf8mb4", server_default="utf8mb4"
+    )
+    connect_timeout_ms: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=5000, server_default="5000"
+    )
+    statement_timeout_ms: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=5000, server_default="5000"
+    )
+    max_rows: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=100, server_default="100"
+    )
+
+
+class ProjectSessionConfig(Timestamped, Base):
+    """环境级登录会话保持配置：每个环境独立选择登录/检查用例。"""
+
+    __tablename__ = "qa_project_session_configs"
+    __table_args__ = (
+        CheckConstraint(
+            "ttl_seconds BETWEEN 60 AND 86400",
+            name="ck_qa_project_session_configs_ttl",
+        ),
+        Index("ix_qa_project_session_configs_project", "project_id"),
+    )
+
+    environment_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("qa_project_environments.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    project_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("project.id", ondelete="CASCADE"), nullable=False
+    )
+    login_case_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("qa_test_cases.id", ondelete="SET NULL")
+    )
+    check_case_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("qa_test_cases.id", ondelete="SET NULL")
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    ttl_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=1800)
+    retry_on_expiry: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("person.id", ondelete="SET NULL")
+    )
+    updated_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("person.id", ondelete="SET NULL")
+    )
+
+
+class ProjectSessionState(Base):
+    """某个项目环境的浏览器会话缓存元数据；真正的 storageState 在共享卷。"""
+
+    __tablename__ = "qa_project_session_states"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", "environment_id", name="uq_qa_project_session_states_env"
+        ),
+        Index("ix_qa_project_session_states_project", "project_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    project_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("project.id", ondelete="CASCADE"), nullable=False
+    )
+    environment_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("qa_project_environments.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    login_case_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("qa_test_cases.id", ondelete="SET NULL")
+    )
+    login_case_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("qa_test_case_versions.id", ondelete="SET NULL"),
+    )
+    storage_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    base_url_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    refreshed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 最近一次成功跑过检查用例的时间；编排节点多时用来复用检查结果
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+
+
+class ProjectFile(Timestamped, Base):
+    """环境测试文件（YAML 里 upload 节点引用的素材）。内容在共享卷，这里只存元数据。
+
+    文件按环境绑定：同一个 key 可以在不同环境指向不同文件，执行时按所选环境解析。
+    storage_path 是相对 assets_dir 的路径，换机器/容器时不用改库。
+    """
+
+    __tablename__ = "qa_project_files"
+    __table_args__ = (
+        UniqueConstraint(
+            "environment_id", "key", name="uq_qa_project_files_environment_key"
+        ),
+        Index("ix_qa_project_files_project", "project_id"),
+        Index("ix_qa_project_files_environment", "environment_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    project_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("project.id", ondelete="CASCADE"), nullable=False
+    )
+    environment_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("qa_project_environments.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    # YAML 里 upload 节点引用的逻辑名，例如 INVOICE_PDF
+    key: Mapped[str] = mapped_column(String(64), nullable=False)
+    original_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_type: Mapped[str | None] = mapped_column(String(128))
+    size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    storage_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(255))
+    created_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("person.id", ondelete="SET NULL")
+    )
+
+
+# ------------------------------------------------------------- 新增：迭代 / 标签
+
+
+class Iteration(Timestamped, Base):
+    """迭代。Vega 没有 team 维度，迭代按 system 划分（一个系统一个迭代节奏）。"""
+
+    __tablename__ = "qa_iterations"
+    __table_args__ = (
+        UniqueConstraint("system_id", "name", name="uq_qa_iterations_system_name"),
+        CheckConstraint(
+            _in("status", "planned", "active", "released", "archived"),
+            name="ck_qa_iterations_status",
+        ),
+        Index("ix_qa_iterations_system", "system_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    system_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("dev_system.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    version: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="planned")
+    start_date: Mapped[date | None] = mapped_column(Date)
+    end_date: Mapped[date | None] = mapped_column(Date)
+
+
+class Tag(Timestamped, Base):
+    """任务标签。按 system 划分，可选归属某个迭代。"""
+
+    __tablename__ = "qa_tags"
+    __table_args__ = (
+        UniqueConstraint("system_id", "name", name="uq_qa_tags_system_name"),
+        Index("ix_qa_tags_system", "system_id"),
+        Index("ix_qa_tags_iteration", "iteration_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    system_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("dev_system.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    color: Mapped[str | None] = mapped_column(String(16))
+    iteration_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("qa_iterations.id", ondelete="SET NULL")
+    )
+    description: Mapped[str | None] = mapped_column(Text)
+
+
+class TaskTag(Base):
+    __tablename__ = "qa_task_tags"
+    __table_args__ = (UniqueConstraint("task_id", "tag_id", name="uq_qa_task_tags"),)
+
+    id: Mapped[uuid.UUID] = _pk()
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("qa_test_tasks.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    tag_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("qa_tags.id", ondelete="CASCADE"), nullable=False
+    )
+
+
+# --------------------------------------------------------------- 新增：人工签章
+
+
+class TaskSignoff(Base):
+    """任务用例集的签章。case_hash 是签章时的内容指纹，用例一改就自动失效。"""
+
+    __tablename__ = "qa_task_signoffs"
+    __table_args__ = (Index("ix_qa_task_signoffs_task", "task_id"),)
+
+    id: Mapped[uuid.UUID] = _pk()
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("qa_test_tasks.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    case_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    case_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    note: Mapped[str | None] = mapped_column(Text)
+    signed_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("person.id", ondelete="SET NULL")
+    )
+    signed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("person.id", ondelete="SET NULL")
+    )
+
+
+class BatchReportSignoff(Base):
+    """执行报告签章：签的是某一次执行记录的报告文件指纹，多次执行各签各的。"""
+
+    __tablename__ = "qa_batch_report_signoffs"
+    __table_args__ = (Index("ix_qa_batch_report_signoffs_batch", "batch_id"),)
+
+    id: Mapped[uuid.UUID] = _pk()
+    batch_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("qa_run_batches.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    report_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    case_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    passed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    failed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    note: Mapped[str | None] = mapped_column(Text)
+    signed_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("person.id", ondelete="SET NULL")
+    )
+    signed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("person.id", ondelete="SET NULL")
+    )
+
+
+# --------------------------------------------------------------- 新增：定时执行
+
+
+class TaskSchedule(Timestamped, Base):
+    """任务的定时回归。next_run_at 先推进再触发，多副本下也不会重复跑。"""
+
+    __tablename__ = "qa_task_schedules"
+    __table_args__ = (
+        UniqueConstraint("task_id", name="uq_qa_task_schedules_task"),
+        CheckConstraint(
+            _in("last_status", "queued", "skipped_overlap", "failed"),
+            name="ck_qa_task_schedules_last_status",
+        ),
+        Index("ix_qa_task_schedules_due", "enabled", "next_run_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("qa_test_tasks.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    cron: Mapped[str] = mapped_column(String(64), nullable=False)
+    timezone: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="Asia/Shanghai"
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_batch_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("qa_run_batches.id", ondelete="SET NULL")
+    )
+    last_status: Mapped[str | None] = mapped_column(String(16))
+    last_error: Mapped[str | None] = mapped_column(Text)
+    overlap_skipped: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    created_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("person.id", ondelete="SET NULL")
+    )
+
+
+# ----------------------------------------------------------------- 新增：webhook
+
+
+class Webhook(Timestamped, Base):
+    """按 system 订阅执行事件。secret 明文存：HMAC 验签必须拿到原文。
+
+    保护级别等同于数据库本身 —— 接口只回 secret_set，绝不回原文。
+    """
+
+    __tablename__ = "qa_webhooks"
+    __table_args__ = (
+        CheckConstraint(
+            _in("kind", "generic", "wecom", "feishu", "dingtalk", "slack"),
+            name="ck_qa_webhooks_kind",
+        ),
+        Index("ix_qa_webhooks_system", "system_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    system_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("dev_system.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="generic")
+    url: Mapped[str] = mapped_column(String(500), nullable=False)
+    secret: Mapped[str | None] = mapped_column(String(255))
+    events: Mapped[str] = mapped_column(String(255), nullable=False)
+    # 用例一多，YAML 正文能把 payload 顶到几百 KB，默认不发
+    include_yaml: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("person.id", ondelete="SET NULL")
+    )
+
+
+class WebhookDelivery(Base):
+    """一次投递记录。payload 入队时固化成 jsonb —— 重试要发同一份字节。"""
+
+    __tablename__ = "qa_webhook_deliveries"
+    __table_args__ = (
+        Index("ix_qa_webhook_deliveries_due", "status", "next_attempt_at"),
+        Index("ix_qa_webhook_deliveries_hook", "webhook_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    webhook_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("qa_webhooks.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    event: Mapped[str] = mapped_column(String(40), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    response_status: Mapped[int | None] = mapped_column(Integer)
+    response_snippet: Mapped[str | None] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+# ----------------------------------------------------------------- 新增：AI 草稿
+
+
+class CaseAiDraft(Timestamped, Base):
+    """AI 对话草稿：按人员 + 用例/功能保存，换浏览器或清缓存后还能看到之前的对话。"""
+
+    __tablename__ = "qa_case_ai_drafts"
+    __table_args__ = (
+        # 一份草稿只能挂在一个目标上：修改用例挂 case，新建用例挂 feature
+        CheckConstraint(
+            "(case_id IS NOT NULL) <> (feature_id IS NOT NULL)",
+            name="ck_qa_case_ai_drafts_target",
+        ),
+        UniqueConstraint("person_id", "case_id", name="uq_qa_case_ai_drafts_case"),
+        UniqueConstraint(
+            "person_id", "feature_id", name="uq_qa_case_ai_drafts_feature"
+        ),
+        Index("ix_qa_case_ai_drafts_person", "person_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    person_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("person.id", ondelete="CASCADE"), nullable=False
+    )
+    case_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("qa_test_cases.id", ondelete="CASCADE")
+    )
+    feature_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("qa_features.id", ondelete="CASCADE")
+    )
+    # {"messages": [{"role", "content"}], "yaml": str|null, "input": str}
+    state: Mapped[dict] = mapped_column(JSONB, nullable=False)
+
+
+class ExternalLink(Timestamped, Base):
+    """外部系统对象和平台对象的稳定映射。
+
+    Vega 适配：作用域是 vega 系统（system_id），不是 aster 的项目。
+    local_id 是多态的（feature/case），所以不建外键；删除本地对象时由业务代码清理，
+    外部对象改名/重复导入都靠这张表识别。
+    """
+
+    __tablename__ = "qa_external_links"
+    __table_args__ = (
+        UniqueConstraint(
+            "system_id",
+            "provider",
+            "external_type",
+            "external_id",
+            name="uq_qa_external_links_external",
+        ),
+        Index("ix_qa_external_links_local", "local_type", "local_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _pk()
+    system_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("dev_system.id", ondelete="CASCADE"), nullable=False
+    )
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    external_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    # OpenAPI 的 operation id 可能是 "METHOD 很长的路径"，64 不够
+    external_id: Mapped[str] = mapped_column(String(512), nullable=False)
+    local_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    local_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    # provider 自己的元数据，例如 OpenAPI operation 的响应 schema
+    meta: Mapped[dict | None] = mapped_column(JSONB)
