@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { qa, type QaCase } from "../../qa";
 import { Hint } from "./kit";
 
-/** 旧链接 /qa/cases/:cid → 解析到所属功能页并自动打开该用例。 */
+/** 旧链接 /qa/cases/:cid → 解析到所属功能页并进入用例编辑页。 */
 export default function QaCaseRedirect() {
   const { t } = useTranslation();
   const { cid } = useParams();
@@ -15,9 +15,9 @@ export default function QaCaseRedirect() {
     let alive = true;
     if (!cid) return;
     qa<QaCase>(`/api/cases/${cid}`)
-      .then((c) => {
+      .then(() => {
         if (!alive) return;
-        nav(`/qa/features/${c.feature_id}?case=${cid}`, { replace: true });
+        nav(`/qa/cases/${cid}/edit`, { replace: true });
       })
       .catch((e: any) => alive && setError(e?.message || t("qa.unreachable")));
     return () => {

@@ -71,6 +71,8 @@ import QaHome from "./pages/qa/QaHome";
 import QaProjects from "./pages/qa/QaProjects";
 import QaFeatures from "./pages/qa/QaFeatures";
 import QaCaseRedirect from "./pages/qa/QaCaseRedirect";
+import QaCaseEditor from "./pages/qa/QaCaseEditor";
+import QaCaseDraft from "./pages/qa/QaCaseDraft";
 import QaTaskDetail from "./pages/qa/QaTaskDetail";
 import QaExecutions from "./pages/qa/QaExecutions";
 import QaRunDetail from "./pages/qa/QaRunDetail";
@@ -110,7 +112,14 @@ type MenuItem = {
   path: string;
   key: MsgKey;
   icon: LucideIcon;
-  group: "navGroup.delivery" | "navGroup.qa" | "navGroup.org" | "navGroup.ops";
+  group:
+    | "navGroup.delivery"
+    | "navGroup.qa"
+    | "navGroup.qaAssets"
+    | "navGroup.qaRun"
+    | "navGroup.qaInsight"
+    | "navGroup.org"
+    | "navGroup.ops";
   match: string[];
   exact?: boolean;
 };
@@ -139,6 +148,41 @@ const MENU: MenuItem[] = [
     match: ["/tasks"],
   },
   {
+    path: "/projects",
+    key: "nav.projects",
+    icon: FolderKanban,
+    group: "navGroup.delivery",
+    match: ["/projects"],
+  },
+  {
+    path: "/groups",
+    key: "nav.groups",
+    icon: Network,
+    group: "navGroup.delivery",
+    match: ["/groups"],
+  },
+  {
+    path: "/people",
+    key: "nav.people",
+    icon: Users,
+    group: "navGroup.delivery",
+    match: ["/people"],
+  },
+  {
+    path: "/nodes",
+    key: "nav.nodes",
+    icon: Laptop,
+    group: "navGroup.delivery",
+    match: ["/nodes"],
+  },
+  {
+    path: "/integrations",
+    key: "nav.integrations",
+    icon: PlugZap,
+    group: "navGroup.delivery",
+    match: ["/integrations"],
+  },
+  {
     path: "/qa",
     key: "qa.nav.home",
     icon: Gauge,
@@ -150,107 +194,66 @@ const MENU: MenuItem[] = [
     path: "/qa/projects",
     key: "qa.nav.projects",
     icon: Layers,
-    group: "navGroup.qa",
+    group: "navGroup.qaAssets",
     match: ["/qa/projects", "/systems"],
   },
   {
     path: "/qa/features",
     key: "qa.nav.features",
     icon: ListChecks,
-    group: "navGroup.qa",
+    group: "navGroup.qaAssets",
     match: ["/qa/features", "/qa/cases"],
   },
   {
     path: "/qa/tasks",
     key: "qa.nav.tasks",
     icon: CirclePlay,
-    group: "navGroup.qa",
+    group: "navGroup.qaRun",
     match: ["/qa/tasks"],
   },
   {
     path: "/qa/executions",
     key: "qa.nav.executions",
     icon: History,
-    group: "navGroup.qa",
+    group: "navGroup.qaRun",
     match: ["/qa/executions", "/qa/batches", "/qa/runs"],
-  },
-  {
-    path: "/qa/stats",
-    key: "qa.nav.stats",
-    icon: BarChart3,
-    group: "navGroup.qa",
-    match: ["/qa/stats"],
   },
   {
     path: "/qa/flows",
     key: "qa.nav.flows",
     icon: Workflow,
-    group: "navGroup.qa",
+    group: "navGroup.qaRun",
     match: ["/qa/flows"],
   },
   {
     path: "/qa/debuggers",
     key: "qa.nav.debuggers",
     icon: Bug,
-    group: "navGroup.qa",
+    group: "navGroup.qaRun",
     match: ["/qa/debuggers", "/qa/playground"],
   },
   {
     path: "/qa/workers",
     key: "qa.nav.workers",
     icon: FlaskConical,
-    group: "navGroup.qa",
+    group: "navGroup.qaRun",
     match: ["/qa/workers"],
   },
   {
-    path: "/projects",
-    key: "nav.projects",
-    icon: FolderKanban,
-    group: "navGroup.org",
-    match: ["/projects"],
-  },
-  {
-    path: "/groups",
-    key: "nav.groups",
-    icon: Network,
-    group: "navGroup.org",
-    match: ["/groups"],
-  },
-  {
-    path: "/systems",
-    key: "nav.systems",
-    icon: Boxes,
-    group: "navGroup.org",
-    match: ["/systems"],
-  },
-  {
-    path: "/people",
-    key: "nav.people",
-    icon: Users,
-    group: "navGroup.org",
-    match: ["/people"],
-  },
-  {
-    path: "/nodes",
-    key: "nav.nodes",
-    icon: Laptop,
-    group: "navGroup.ops",
-    match: ["/nodes"],
-  },
-  {
-    path: "/integrations",
-    key: "nav.integrations",
-    icon: PlugZap,
-    group: "navGroup.ops",
-    match: ["/integrations"],
+    path: "/qa/stats",
+    key: "qa.nav.stats",
+    icon: BarChart3,
+    group: "navGroup.qaInsight",
+    match: ["/qa/stats"],
   },
 ];
 
 const GROUPS = [
   "navGroup.delivery",
   "navGroup.qa",
-  "navGroup.org",
-  "navGroup.ops",
+  "navGroup.qaAssets",
+  "navGroup.qaRun",
+  "navGroup.qaInsight",
 ] as const;
 
 function SidebarBrand() {
@@ -597,7 +600,10 @@ function Shell() {
             <Route path="/qa/projects/:pid/settings" element={<QaProjectSettings />} />
             <Route path="/qa/features" element={<QaFeatures />} />
             <Route path="/qa/features/:fid" element={<QaFeature />} />
-            <Route path="/qa/cases/new/:fid" element={<QaFeature />} />
+            <Route path="/qa/features/:fid/cases/new" element={<QaCaseEditor />} />
+            <Route path="/qa/cases/new/:fid" element={<QaCaseDraft />} />
+            <Route path="/qa/cases/:cid/ai" element={<QaCaseDraft />} />
+            <Route path="/qa/cases/:cid/edit" element={<QaCaseEditor />} />
             <Route path="/qa/cases/:cid" element={<QaCaseRedirect />} />
             <Route path="/qa/tasks" element={<QaTasks />} />
             <Route path="/qa/tasks/:tid" element={<QaTaskDetail />} />
@@ -614,7 +620,7 @@ function Shell() {
             <Route path="/people" element={<People />} />
             <Route path="/groups" element={<Groups />} />
             <Route path="/projects" element={<Projects />} />
-            <Route path="/systems" element={<Systems />} />
+            <Route path="/systems" element={<Navigate to="/qa/projects" replace />} />
             <Route path="/systems/:id/qa" element={<QaSystem />} />
             <Route
               path="/systems/:id/qa/features/:fid"

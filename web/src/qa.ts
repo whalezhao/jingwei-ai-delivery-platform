@@ -125,6 +125,7 @@ export interface QaFeature {
   name: string;
   description: string | null;
   requirement_id: number | null;
+  parent_id?: string | null;
   stage: string;
   released_at: string | null;
 }
