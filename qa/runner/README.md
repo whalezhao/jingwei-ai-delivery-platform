@@ -37,5 +37,6 @@ Node 侧的执行器与报告工具，是 worker 子进程的实际执行目录�
 
 ## Known limitations
 
+- `scripts/playground-server.mjs` 相对 aster 有两处本地硬化（修 CodeQL）：登录超时统一经 `loginTimeoutMs()` 夹到 30s–20min、500 响应不回传 `error.message` 只进日志。后续从 aster 同步该文件时要保留这两处。
 - 报告转换依赖 HTML 里的执行 dump：只有 `apiRequest` 步骤、完全没起浏览器/模型的 run，1.18.2 生成的单文件报告里没有 `midscene_web_dump` 段，`report-to-markdown.mjs` 会报 `No report dump scripts found`（v2 结构化同样失败），前端退回原始 HTML。带浏览器或 AI 步骤的 run 不受影响。
 
