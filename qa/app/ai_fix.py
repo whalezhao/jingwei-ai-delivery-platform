@@ -14,7 +14,7 @@ from .ai_case import call_model, extract_yaml
 from .case_versions import diff_text
 from .model_health import describe_model_error
 from .modelconfig import missing_fields
-from .models import CaseResult, Feature, SystemModelConfig, Run, TestCase
+from .models import CaseResult, Feature, Run, SystemModelConfig, TestCase
 from .quota import ensure_quota, record_usage
 from .runner.parsers import read_case_evidence
 from .yamlcheck import validate as validate_yaml

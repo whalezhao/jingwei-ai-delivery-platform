@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .models import AiCall, AiTokenUsage, SystemModelConfig, Run
+from .models import AiCall, AiTokenUsage, Run, SystemModelConfig
 
 
 def month_start(now: datetime | None = None) -> datetime:

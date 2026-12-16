@@ -5,8 +5,10 @@
 各 run → 用例结果 → midscene 报告（叶子节点）。
 """
 
+import hashlib
 import json
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query
@@ -16,21 +18,26 @@ from sqlalchemy import func, select, update
 from ..deps import CurrentPerson, DbSession, require_system_access
 from ..models import (
     AiCheck,
+    BatchReportSignoff,
     CaseResult,
     Feature,
     Person,
-    System,
     Run,
     RunBatch,
+    System,
     TaskCase,
     TaskFeature,
     TestCase,
     TestTask,
 )
+from ..quality_gate import evaluate_gate
 from ..schemas import (
     BatchDetailOut,
     BatchListOut,
     BatchPinIn,
+    BatchSignoffInfo,
+    BatchSignoffOut,
+    SignoffIn,
 )
 from ..taskstatus import refresh_task_status
 from .runs import _resolve_data_path
@@ -258,6 +265,7 @@ def _batch_item(batch: RunBatch, agg: dict, task: dict, ai: tuple) -> dict:
         "passed": agg.get("passed", 0),
         "failed": agg.get("failed", 0),
         "excluded_runs": agg.get("excluded_runs", 0),
+        "gate_status": batch.gate_status,
         "status": derive_status(
             statuses,
             real_failed=agg.get("failed", 0) - agg.get("excluded_failed", 0),
@@ -345,9 +353,20 @@ async def get_batch(
     ai = (await _ai_verdicts(db, [batch_id])).get(batch_id, (None, None))
     creator = await db.get(Person, batch.created_by) if batch.created_by else None
 
+    task_row = await db.get(TestTask, batch.task_id) if batch.task_id else None
+    gate = await evaluate_gate(db, batch, task_row)
+    # 结论落库，CI 只读批次的 gate_status 就能判放行，不必重算
+    if gate["status"] in {"passed", "failed", "no_data"} and (
+        batch.gate_status != gate["status"] or batch.gate_detail != gate
+    ):
+        batch.gate_status = gate["status"]
+        batch.gate_detail = gate
+        await db.commit()
+
     item = _batch_item(batch, agg, task, ai)
     return BatchDetailOut(
         **item,
+        gate=gate,
         created_by_name=creator.name if creator else None,
         features=features.get(batch_id, []),
         run_items=[
@@ -596,3 +615,157 @@ async def serve_batch_report_asset(
     if not target.is_file():
         raise HTTPException(404, "文件不存在")
     return FileResponse(target)
+
+# --------------------------------------------------------------------- 报告签章
+
+
+def _report_hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+async def _active_signoff(db: DbSession, batch_id: uuid.UUID) -> BatchReportSignoff | None:
+    return (
+        await db.execute(
+            select(BatchReportSignoff)
+            .where(
+                BatchReportSignoff.batch_id == batch_id,
+                BatchReportSignoff.revoked_at.is_(None),
+            )
+            .order_by(BatchReportSignoff.signed_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+async def _can_write(db: DbSession, system_id: int, user: Person) -> bool:
+    try:
+        await require_system_access(db, system_id, user, "member")
+    except HTTPException:
+        return False
+    return True
+
+
+async def _signoff_state(
+    db: DbSession, batch: RunBatch, user: Person
+) -> BatchSignoffOut:
+    report_dir = await _batch_report_dir(db, batch.id)
+    report_path = report_dir / "report.json" if report_dir else None
+    current_hash: str | None = None
+    if report_path is not None and report_path.is_file():
+        try:
+            data = json.loads(report_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("version") == 2:
+                current_hash = _report_hash(report_path)
+        except (OSError, json.JSONDecodeError):
+            current_hash = None
+
+    signoff = await _active_signoff(db, batch.id)
+    signer_name = None
+    if signoff is not None and signoff.signed_by is not None:
+        signer = await db.get(Person, signoff.signed_by)
+        signer_name = signer.name if signer else None
+
+    return BatchSignoffOut(
+        signed=signoff is not None,
+        stale=bool(signoff is not None and current_hash != signoff.report_hash),
+        report_available=current_hash is not None,
+        report_hash=current_hash,
+        can_sign=await _can_write(db, batch.system_id, user),
+        signoff=(
+            BatchSignoffInfo(
+                id=signoff.id,
+                report_hash=signoff.report_hash,
+                case_count=signoff.case_count,
+                passed=signoff.passed,
+                failed=signoff.failed,
+                note=signoff.note,
+                signed_at=signoff.signed_at,
+                signed_by_name=signer_name,
+            )
+            if signoff is not None
+            else None
+        ),
+    )
+
+
+@router.get("/{batch_id}/report-signoff", response_model=BatchSignoffOut)
+async def get_batch_report_signoff(
+    batch_id: uuid.UUID, user: CurrentPerson, db: DbSession
+) -> BatchSignoffOut:
+    batch = await db.get(RunBatch, batch_id)
+    if batch is None:
+        raise HTTPException(404, "执行记录不存在")
+    await require_system_access(db, batch.system_id, user)
+    return await _signoff_state(db, batch, user)
+
+
+@router.post("/{batch_id}/report-signoff", response_model=BatchSignoffOut)
+async def sign_batch_report(
+    batch_id: uuid.UUID, body: SignoffIn, user: CurrentPerson, db: DbSession
+) -> BatchSignoffOut:
+    """给某一条执行记录的聚合报告盖章。
+
+    一次签名只作用于当前执行记录；同一条任务的其他执行记录必须单独签。
+    签的是报告文件的 sha256，报告一变旧章自动失效。
+    """
+    batch = await db.get(RunBatch, batch_id)
+    if batch is None:
+        raise HTTPException(404, "执行记录不存在")
+    await require_system_access(db, batch.system_id, user, "member")
+
+    report_dir = await _batch_report_dir(db, batch_id)
+    report_path = report_dir / "report.json" if report_dir else None
+    if report_path is None or not report_path.is_file():
+        raise HTTPException(409, "聚合报告尚未生成，暂时不能签章")
+    try:
+        data = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HTTPException(409, "聚合报告无法读取，暂时不能签章") from exc
+    if not isinstance(data, dict) or data.get("version") != 2:
+        raise HTTPException(409, "聚合报告版本不支持，暂时不能签章")
+
+    stats = data.get("stats") or {}
+    now = datetime.now(UTC)
+    # 一条执行记录只保留一个有效签章；旧记录保留作为历史
+    await db.execute(
+        update(BatchReportSignoff)
+        .where(
+            BatchReportSignoff.batch_id == batch_id,
+            BatchReportSignoff.revoked_at.is_(None),
+        )
+        .values(revoked_at=now, revoked_by=user.id)
+    )
+    db.add(
+        BatchReportSignoff(
+            batch_id=batch_id,
+            report_hash=_report_hash(report_path),
+            case_count=int(stats.get("cases") or 0),
+            passed=int(stats.get("passed") or 0),
+            failed=int(stats.get("failed") or 0),
+            note=body.note,
+            signed_by=user.id,
+        )
+    )
+    await db.commit()
+    return await _signoff_state(db, batch, user)
+
+
+@router.post("/{batch_id}/report-signoff/revoke", response_model=BatchSignoffOut)
+async def revoke_batch_report_signoff(
+    batch_id: uuid.UUID, user: CurrentPerson, db: DbSession
+) -> BatchSignoffOut:
+    batch = await db.get(RunBatch, batch_id)
+    if batch is None:
+        raise HTTPException(404, "执行记录不存在")
+    await require_system_access(db, batch.system_id, user, "member")
+    now = datetime.now(UTC)
+    await db.execute(
+        update(BatchReportSignoff)
+        .where(
+            BatchReportSignoff.batch_id == batch_id,
+            BatchReportSignoff.revoked_at.is_(None),
+        )
+        .values(revoked_at=now, revoked_by=user.id)
+    )
+    await db.commit()
+    return await _signoff_state(db, batch, user)

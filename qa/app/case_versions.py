@@ -1,12 +1,13 @@
 """用例版本快照、diff 与回滚。"""
 
 import difflib
+import hashlib
 import uuid
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .models import TestCase, TestCaseVersion
+from .models import Feature, TaskCase, TestCase, TestCaseVersion
 
 DIFF_LIMIT = 20_000
 
@@ -98,3 +99,23 @@ async def rollback_case(
         note=f"回滚到 v{version.version_no}",
         user_id=user_id,
     )
+
+
+async def case_set_hash(db, task_id) -> tuple[str, int]:
+    """任务用例集的内容指纹 + 条数。
+
+    按用例 id 排序后逐条喂 sha256，所以同一份集合每次算出来都一样；改了任何一条
+    用例的名称或 YAML，指纹就变 —— 签名过期靠它判定。
+    """
+    rows = (
+        await db.execute(
+            select(TestCase.id, TestCase.name, TestCase.yaml_content, Feature.name)
+            .join(TaskCase, TaskCase.case_id == TestCase.id)
+            .join(Feature, Feature.id == TestCase.feature_id)
+            .where(TaskCase.task_id == task_id)
+        )
+    ).all()
+    digest = hashlib.sha256()
+    for cid, name, yaml, feature_name in sorted(rows, key=lambda r: str(r[0])):
+        digest.update(f"{cid}\x00{name}\x00{feature_name}\x00{yaml}\x00".encode())
+    return digest.hexdigest(), len(rows)

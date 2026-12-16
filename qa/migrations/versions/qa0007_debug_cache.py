@@ -15,7 +15,14 @@ branch_labels = None
 depends_on = None
 
 
+def _columns() -> set[str]:
+    return {c["name"] for c in sa.inspect(op.get_bind()).get_columns("qa_runs")}
+
+
 def upgrade() -> None:
+    # 全新库在 qa0001 就建到了 head 形态，这里必须可跳过。
+    if "debug_cache" in _columns():
+        return
     op.add_column(
         "qa_runs",
         sa.Column(
@@ -28,4 +35,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_column("qa_runs", "debug_cache")
+    if "debug_cache" in _columns():
+        op.drop_column("qa_runs", "debug_cache")

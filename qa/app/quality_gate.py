@@ -8,8 +8,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import CaseResult, Run, RunBatch, TestCase, TestTask
+from .taskstatus import ACTIVE_RUN_STATUSES
 
-ACTIVE_RUN_STATUSES = ("queued", "preparing", "running", "parsing")
 SUCCESS_STATUSES = {"success", "passed"}
 
 
@@ -26,13 +26,16 @@ def gate_result(
     eligible = [
         r
         for r in runs
-        if r.get("status") in {"succeeded", "failed", "blocked"} and not r.get("failure_kind")
+        if r.get("status") in {"succeeded", "failed", "blocked"}
+        and not r.get("failure_kind")
     ]
     total = sum(int(r.get("total") or 0) for r in eligible)
     passed = sum(int(r.get("passed") or 0) for r in eligible)
     failed = sum(int(r.get("failed") or 0) for r in eligible)
     not_run = sum(int(r.get("not_run") or 0) for r in eligible)
-    execution_failures = sum(1 for r in eligible if r.get("status") in {"failed", "blocked"})
+    execution_failures = sum(
+        1 for r in eligible if r.get("status") in {"failed", "blocked"}
+    )
     blocked_runs = sum(1 for r in eligible if r.get("status") == "blocked")
     pass_rate = (passed / total) if total else None
 
@@ -54,7 +57,12 @@ def gate_result(
     if not enabled:
         return {**detail, "status": "disabled", "passed": True, "reasons": []}
     if batch_active:
-        return {**detail, "status": "pending", "passed": False, "reasons": ["批次尚未结束"]}
+        return {
+            **detail,
+            "status": "pending",
+            "passed": False,
+            "reasons": ["批次尚未结束"],
+        }
     if not eligible:
         return {
             **detail,
@@ -81,7 +89,9 @@ def gate_result(
     return {**detail, "status": status, "passed": not reasons, "reasons": reasons}
 
 
-async def evaluate_gate(db: AsyncSession, batch: RunBatch, task: TestTask | None) -> dict:
+async def evaluate_gate(
+    db: AsyncSession, batch: RunBatch, task: TestTask | None
+) -> dict:
     runs = list(
         (
             await db.execute(
@@ -111,7 +121,9 @@ async def evaluate_gate(db: AsyncSession, batch: RunBatch, task: TestTask | None
     ]
     active = any(row.status in ACTIVE_RUN_STATUSES for row in runs)
     eligible_ids = [
-        row.id for row in runs if row.status in {"succeeded", "failed"} and not row.failure_kind
+        row.id
+        for row in runs
+        if row.status in {"succeeded", "failed"} and not row.failure_kind
     ]
 
     failed_p0 = 0

@@ -24,6 +24,9 @@ from .models import (
 )
 
 DEFAULT_ENVIRONMENT = "默认"
+# 默认环境的稳定标识；任务没配环境时按它回落
+DEFAULT_CODE = "default"
+CODE_MAX_LEN = 96
 _KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 RESERVED_KEYS = {"BASE_URL"}
 # 这些 key 一旦进子进程环境，等于把代码执行/加载路径交给配置者
@@ -70,6 +73,23 @@ def validate_variable_key(key: str, *, is_secret: bool) -> str:
     return key
 
 
+def build_environment_code(name: str, used: set[str], *, is_default: bool = False) -> str:
+    """给环境起一个稳定 code。
+
+    环境改名不影响已绑定它的任务，所以 code 只在创建时定一次。用户看到的是
+    环境名，code 只在调度/CI 这类「按标识引用」的地方出现，所以直接用名字
+    （中文原样保留），重名时追加 id 短码区分。
+    """
+    if is_default:
+        return DEFAULT_CODE
+    base = (name or "").strip() or "env"
+    base = base[:CODE_MAX_LEN]
+    if base not in used:
+        return base
+    suffix = uuid.uuid4().hex[:6]
+    return f"{base[: CODE_MAX_LEN - len(suffix) - 1]}-{suffix}"
+
+
 async def ensure_default_environment(
     db: AsyncSession, project_id: int, *, created_by: int | None = None
 ) -> ProjectEnvironment:
@@ -88,6 +108,7 @@ async def ensure_default_environment(
     row = ProjectEnvironment(
         project_id=project_id,
         name=DEFAULT_ENVIRONMENT,
+        code=DEFAULT_CODE,
         is_default=True,
         created_by=created_by,
     )
@@ -180,6 +201,16 @@ async def resolve_run_environments(
         system_id: found[project_id]
         for system_id, project_id in project_by_system.items()
     }
+
+
+def snapshot_environment_code(envs: dict[int, ProjectEnvironment]) -> str | None:
+    """任务上冗余一份环境 code。
+
+    跨项目的任务如果各项目环境 code 不同，就不写 —— 给一个只对一半系统成立的
+    标识比给空更糟。Vega 的执行解析仍以环境名为准，code 只做展示与外部引用。
+    """
+    codes = {env.code for env in envs.values()}
+    return codes.pop() if len(codes) == 1 else None
 
 
 async def environment_for_system(

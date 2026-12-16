@@ -19,12 +19,12 @@ from ..deps import (
 )
 from ..environments import (
     DEFAULT_ENVIRONMENT,
+    build_environment_code,
     ensure_default_environment,
     validate_variable_key,
 )
 from ..models import (
     DevGroup,
-    Project,
     ProjectEnvironment,
     ProjectEnvironmentVariable,
     System,
@@ -65,9 +65,11 @@ async def _variables(db, environment_id: uuid.UUID) -> list[EnvironmentVariableO
         EnvironmentVariableOut(
             id=row.id,
             key=row.key,
-            value=None if row.is_secret else row.value,
+            value=None if row.is_secret or row.value_mode != "fixed" else row.value,
+            value_mode=row.value_mode,
+            random_length=row.random_length,
             is_secret=row.is_secret,
-            value_set=bool(row.value),
+            value_set=bool(row.value) or row.value_mode != "fixed",
             description=row.description,
         )
         for row in rows
@@ -79,7 +81,9 @@ async def _env_out(db, env: ProjectEnvironment) -> EnvironmentOut:
         id=env.id,
         project_id=env.project_id,
         name=env.name,
+        code=env.code,
         base_url=env.base_url,
+        proxy_url=env.proxy_url,
         is_default=env.is_default,
         variables=await _variables(db, env.id),
     )
@@ -169,9 +173,19 @@ async def create_environment(
     ).first()
     if exists is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, "同名环境已存在")
+    used = set(
+        (
+            await db.execute(
+                select(ProjectEnvironment.code).where(
+                    ProjectEnvironment.project_id == project_id
+                )
+            )
+        ).scalars()
+    )
     env = ProjectEnvironment(
         project_id=project_id,
         name=name,
+        code=build_environment_code(name, used),
         base_url=(body.base_url or "").strip() or None,
         is_default=False,
         created_by=user.id,
@@ -269,11 +283,17 @@ async def set_environment_variables(
             if row is not None:
                 await db.delete(row)
             continue
+        if item.value_mode != "fixed" and item.random_length is None:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, f"随机变量 {key} 必须指定长度"
+            )
         if row is None:
             row = ProjectEnvironmentVariable(
                 environment_id=env.id, key=key, is_secret=item.is_secret
             )
             db.add(row)
+        row.value_mode = item.value_mode
+        row.random_length = None if item.value_mode == "fixed" else item.random_length
         # 密钥留空 = 不改；新建时必须给值，否则存一个空密钥没有意义
         if item.is_secret:
             if item.value:

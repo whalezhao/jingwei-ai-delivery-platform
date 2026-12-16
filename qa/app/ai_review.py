@@ -27,9 +27,9 @@ from .models import (
     AiCheck,
     CaseResult,
     CaseStability,
-    SystemModelConfig,
     Run,
     RunBatch,
+    SystemModelConfig,
     TestTask,
 )
 from .quota import ensure_quota, record_usage

@@ -16,7 +16,14 @@ branch_labels = None
 depends_on = None
 
 
+def _task_columns() -> set[str]:
+    return {c["name"] for c in sa.inspect(op.get_bind()).get_columns("qa_test_tasks")}
+
+
 def upgrade() -> None:
+    # 全新库在 qa0001 就建到了 head 形态（列与约束都在），这里整段跳过。
+    if "deploy_event_id" in _task_columns():
+        return
     op.drop_constraint("ck_qa_run_batches_trigger", "qa_run_batches", type_="check")
     op.create_check_constraint(
         "ck_qa_run_batches_trigger",
@@ -34,6 +41,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    if "deploy_event_id" not in _task_columns():
+        return
     op.drop_index("uq_qa_test_tasks_deploy_req", table_name="qa_test_tasks")
     op.drop_column("qa_test_tasks", "deploy_event_id")
     op.drop_constraint("ck_qa_run_batches_trigger", "qa_run_batches", type_="check")

@@ -16,11 +16,19 @@ branch_labels = None
 depends_on = None
 
 
+def _columns() -> set[str]:
+    return {c["name"] for c in sa.inspect(op.get_bind()).get_columns("qa_run_batches")}
+
+
 def upgrade() -> None:
+    # 全新库在 qa0001 就建到了 head 形态，这里必须可跳过。
+    if "started_notified_at" in _columns():
+        return
     op.add_column(
         "qa_run_batches", sa.Column("started_notified_at", sa.DateTime(timezone=True))
     )
 
 
 def downgrade() -> None:
-    op.drop_column("qa_run_batches", "started_notified_at")
+    if "started_notified_at" in _columns():
+        op.drop_column("qa_run_batches", "started_notified_at")

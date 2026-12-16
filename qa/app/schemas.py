@@ -108,6 +108,9 @@ class FeatureOut(BaseModel):
     name: str
     description: str | None
     requirement_id: int | None
+    # 特性树：parent_id 为空即根节点；requirement_ids 是逗号分隔的多个需求
+    parent_id: uuid.UUID | None = None
+    requirement_ids: str | None = None
     stage: str
     released_at: datetime | None
 
@@ -116,12 +119,16 @@ class FeatureCreate(In):
     name: str = Field(min_length=1, max_length=128)
     description: str | None = None
     requirement_id: int | None = None
+    parent_id: uuid.UUID | None = None
+    requirement_ids: str | None = Field(default=None, max_length=255)
 
 
 class FeatureUpdate(In):
     name: str | None = Field(default=None, min_length=1, max_length=128)
     description: str | None = None
     requirement_id: int | None = None
+    parent_id: uuid.UUID | None = None
+    requirement_ids: str | None = Field(default=None, max_length=255)
 
 
 class TestCaseOut(BaseModel):
@@ -292,6 +299,12 @@ class TaskOut(BaseModel):
     status: str
     retry_count: int
     environment_name: str | None = None
+    # 环境 code 是环境名之外的稳定标识（名字可改，code 不改）
+    environment_code: str | None = None
+    # CI 质量门：批次跑完后判定是否放行
+    gate_enabled: bool = False
+    gate_min_pass_rate: float | None = None
+    gate_fail_on_p0: bool = False
     case_selection_mode: str
     created_by: int | None = None
     created_at: datetime | None = None
@@ -323,6 +336,9 @@ class TaskCreate(In):
     requirement_id: int | None = None
     retry_count: int = Field(default=0, ge=0, le=5)
     environment_name: str | None = Field(default=None, max_length=64)
+    gate_enabled: bool = False
+    gate_min_pass_rate: float | None = Field(default=None, ge=0, le=1)
+    gate_fail_on_p0: bool = False
     feature_ids: list[uuid.UUID] = []
     run_now: bool = False
 
@@ -332,6 +348,9 @@ class TaskUpdate(In):
     description: str | None = None
     retry_count: int | None = Field(default=None, ge=0, le=5)
     environment_name: str | None = Field(default=None, max_length=64)
+    gate_enabled: bool | None = None
+    gate_min_pass_rate: float | None = Field(default=None, ge=0, le=1)
+    gate_fail_on_p0: bool | None = None
 
 
 class TaskRunIn(In):
@@ -459,6 +478,8 @@ class BatchOut(BaseModel):
     failed: int = 0
     excluded_runs: int = 0
     status: str
+    # 质量门最近一次落库的结论（未评估过为 None）
+    gate_status: str | None = None
     features: list[BatchFeatureOut] = []
 
 
@@ -482,6 +503,50 @@ class BatchRunOut(BaseModel):
 
 class BatchDetailOut(BatchOut):
     run_items: list[BatchRunOut] = []
+    # CI 质量门判定（未开启质量门时 status=disabled）
+    gate: dict | None = None
+
+
+class SignoffIn(In):
+    note: str | None = Field(default=None, max_length=500)
+
+
+class SignoffInfo(BaseModel):
+    id: uuid.UUID
+    case_hash: str
+    case_count: int = 0
+    note: str | None = None
+    signed_at: datetime
+    signed_by_name: str | None = None
+
+
+class TaskSignoffOut(BaseModel):
+    signed: bool
+    # 用例按引用存、内容不冻结：签完之后有人改用例，指纹就对不上
+    stale: bool = False
+    current_case_count: int = 0
+    signoff: SignoffInfo | None = None
+
+
+class BatchSignoffInfo(BaseModel):
+    id: uuid.UUID
+    report_hash: str
+    case_count: int | None = None
+    passed: int | None = None
+    failed: int | None = None
+    note: str | None = None
+    signed_at: datetime
+    signed_by_name: str | None = None
+
+
+class BatchSignoffOut(BaseModel):
+    signed: bool
+    # 报告重新生成或文件被清理后，旧签章不能再当有效凭证
+    stale: bool = False
+    report_available: bool = False
+    report_hash: str | None = None
+    can_sign: bool = False
+    signoff: BatchSignoffInfo | None = None
 
 
 class BatchListOut(BaseModel):
@@ -527,6 +592,8 @@ class EnvironmentVariableOut(BaseModel):
     id: uuid.UUID
     key: str
     value: str | None = None
+    value_mode: str = "fixed"
+    random_length: int | None = None
     is_secret: bool
     value_set: bool
     description: str | None = None
@@ -537,7 +604,9 @@ class EnvironmentOut(BaseModel):
     id: uuid.UUID
     project_id: int
     name: str
+    code: str
     base_url: str | None
+    proxy_url: str | None = None
     is_default: bool
     variables: list[EnvironmentVariableOut] = []
 
@@ -555,6 +624,8 @@ class EnvironmentUpdate(In):
 class EnvironmentVariableIn(In):
     key: str = Field(min_length=1, max_length=64)
     value: str | None = None
+    value_mode: str = Field(default="fixed", pattern="^(fixed|random_string|random_number)$")
+    random_length: int | None = Field(default=None, ge=1, le=128)
     is_secret: bool = False
     description: str | None = Field(default=None, max_length=255)
     clear: bool = False

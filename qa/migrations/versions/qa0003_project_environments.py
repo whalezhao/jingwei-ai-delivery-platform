@@ -17,6 +17,9 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # 全新库在 qa0001 就建到了 head 形态（已是项目级环境表），这里整段跳过。
+    if "qa_system_environments" not in set(sa.inspect(op.get_bind()).get_table_names()):
+        return
     op.rename_table("qa_system_environments", "qa_project_environments")
     op.rename_table("qa_system_environment_variables", "qa_project_environment_variables")
     op.add_column(

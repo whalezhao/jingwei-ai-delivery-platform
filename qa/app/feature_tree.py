@@ -1,8 +1,9 @@
 """功能树的纯逻辑与薄查询。
 
-Vega 适配：功能挂在 vega 系统（Feature.system_id）上，不是 aster 的项目/团队。
 功能量按系统算很小（几十个），所以统一一次载入内存遍历，不用递归 CTE。
 所有遍历都带 visited，线上出现脏环也不会死循环。
+
+经纬适配：功能归属维度是 system_id（vega dev_system），不是 aster 的 project_id。
 """
 
 import uuid
@@ -78,7 +79,9 @@ async def expand_ids(db, ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
         return set()
     rows = (
         await db.execute(
-            select(Feature.id, Feature.parent_id).where(Feature.system_id.in_(system_ids))
+            select(Feature.id, Feature.parent_id).where(
+                Feature.system_id.in_(system_ids)
+            )
         )
     ).all()
     return descendant_ids(dict(rows), wanted)
