@@ -13,7 +13,6 @@ from .autoflow import mr_autoflow_sweep
 from .jobs import (
     _group_tech_leads,
     blocked_mr_digest,
-    blocked_mr_scan,
     daily_commit_stats,
     deploy_poll,
     merge_poll,
@@ -72,17 +71,15 @@ async def _job_code_report(kind: str) -> None:
                 log.exception("code_report %s failed for %s", kind, g.name)
 
 
-async def _job_blocked_mrs(*, digest: bool = False) -> None:
-    """每小时扫升级；09:00 那次扫完再发「待你处理」汇总。"""
+async def _job_blocked_digest() -> None:
+    """每天 09:00：每个研发组一条「待你处理」汇总；逐条/逐级阻塞推送已取消。"""
     for group in await _groups():
         async with sessionmaker()() as s:
             g = await s.get(DevGroup, group.id)
             try:
-                log.info("blocked_mrs %s: %s", g.name, await blocked_mr_scan(s, g))
-                if digest:
-                    log.info("blocked_mr_digest %s: %s", g.name, await blocked_mr_digest(s, g))
+                log.info("blocked_mr_digest %s: %s", g.name, await blocked_mr_digest(s, g))
             except Exception:  # noqa: BLE001
-                log.exception("blocked_mrs failed for %s", g.name)
+                log.exception("blocked_mr_digest failed for %s", g.name)
 
 
 async def _job_merge_poll() -> None:
@@ -172,15 +169,13 @@ def start_scheduler() -> None:
     )
     scheduler.add_job(_job_backup_db, "cron", hour=3, minute=17, id="backup_db", max_instances=1)
     scheduler.add_job(
-        _job_blocked_mrs,
+        _job_blocked_digest,
         "cron",
         hour=9,
         minute=0,
-        id="blocked_mrs_9",
-        kwargs={"digest": True},
+        id="blocked_mr_digest",
         max_instances=1,
     )
-    scheduler.add_job(_job_blocked_mrs, "interval", hours=1, id="blocked_mrs_hourly", max_instances=1)
     scheduler.add_job(_job_merge_poll, "interval", minutes=10, id="merge_poll", max_instances=1)
     scheduler.add_job(_job_review_watchdog, "interval", minutes=5, id="review_watchdog", max_instances=1)
     scheduler.add_job(_job_mr_review_backfill, "interval", minutes=10, id="mr_review_backfill", max_instances=1)

@@ -31,7 +31,6 @@ from .models import (
     GroupMember,
     GroupTechLead,
     MrReview,
-    NotifyLog,
     System,
     SystemOwner,
     SystemPM,
@@ -560,7 +559,6 @@ async def daily_commit_stats(db: AsyncSession, group: DevGroup, day: date | None
     return {**res, "leads": len(leads)}
 
 
-MR_BLOCK_NOTIFY_LOOKBACK_DAYS = 60  # 查重窗口远大于 10 天最终升级，窗口外视为新 MR
 _DIGEST_TZ = ZoneInfo("Asia/Shanghai")
 _DIGEST_PENDING_DAYS = 7
 _DIGEST_MAX_PER_SECTION = 15
@@ -568,14 +566,8 @@ _DIGEST_MAX_MENTIONS = 20
 
 
 def _mr_ref(project: System, mr: dict) -> str:
-    """展示用的稳定 MR 标识：仓储路径 + iid；查重时须再拼紧随的《，防 !1 命中 !11。"""
+    """展示用的稳定 MR 标识：仓储路径 + iid。"""
     return f"{project.path} !{mr['iid']}"
-
-
-def _blocked_mr_text(project: System, mr: dict, updated: datetime) -> str:
-    """MR 阻塞提醒正文；查重靠其中的 _mr_ref，改格式会让旧记录匹配不上。"""
-    days = int((utcnow() - updated).total_seconds() // 86400)
-    return f"⏳ MR 阻塞提醒：{_mr_ref(project, mr)}《{mr['title']}》已 {days} 天无动态"
 
 
 def _mr_time(mr: dict, key: str) -> datetime | None:
@@ -604,110 +596,40 @@ def _mr_person(
     return person, who
 
 
-async def _blocked_notified(db: AsyncSession, group: DevGroup, reason: str, key: str) -> bool:
-    """同一 MR 的同一等级是否发过：查 notify_log，重启/多实例都不会重发。"""
-    cutoff = utcnow() - timedelta(days=MR_BLOCK_NOTIFY_LOOKBACK_DAYS)
-    hit = await db.scalar(
-        select(NotifyLog.id)
-        .where(
-            NotifyLog.group_id == group.id,
-            NotifyLog.reason == reason,
-            NotifyLog.created_at >= cutoff,
-            NotifyLog.content.contains(key, autoescape=True),
-        )
-        .limit(1)
-    )
-    return hit is not None
-
-
-async def blocked_mr_scan(db: AsyncSession, group: DevGroup) -> dict:
-    """open 超 3 天 @assignee，超 7 天 @系统负责人，超 10 天兜底 @技术负责人。
-
-    每个 MR 每个等级只发一次：notify_log 按「仓库路径 + !iid」查重，
-    每小时扫描只补发尚未发过的等级。
-    """
-    gl = _gitlab(group)
-    if not gl:
-        return {"error": "研发组未配置 GitLab"}
-    projects = list((await db.scalars(select(System).where(System.group_id == group.id))).all())
-    cutoff = utcnow() - timedelta(days=MR_BLOCK_DAYS)
-    escalate_cutoff = utcnow() - timedelta(days=MR_BLOCK_ESCALATE_DAYS)
-    final_cutoff = utcnow() - timedelta(days=MR_BLOCK_FINAL_DAYS)
-    notified = 0
-    by_user, by_email = await _gitlab_identity_maps(db, group)
-    async with client_ctx() as client:
-        for proj in projects:
-            mrs = await gl.list_merge_requests(client, proj.gitlab_project_id, state="opened", wip="no")
-            for mr in mrs:
-                updated = _mr_time(mr, "updated_at")
-                if not updated or updated > cutoff:
-                    continue
-                person, _ = _mr_person(by_user, by_email, mr)
-                key = f"{_mr_ref(proj, mr)}《"  # 带右邻分隔符，否则 !1 会命中 !11 的历史记录
-                text = _blocked_mr_text(proj, mr, updated)
-                if not await _blocked_notified(db, group, "mr_blocked", key):
-                    await notify(db, group, text, reason="mr_blocked", mention=[person] if person else [])
-                    notified += 1
-                if updated >= escalate_cutoff:
-                    continue
-                owners = await _link_persons(db, SystemOwner, system_id=proj.id)
-                if not owners:
-                    # 没配项目负责人：直接升到技术负责人，不再重复发第二条
-                    leads = await _tech_leads(db, proj, group)
-                    if leads and not await _blocked_notified(db, group, "mr_blocked_escalate", key):
-                        await notify(
-                            db, group, f"🔔 技术负责人兜底：{text}", reason="mr_blocked_escalate", mention=leads
-                        )
-                        notified += 1
-                    continue
-                if not await _blocked_notified(db, group, "mr_blocked_escalate", key):
-                    await notify(
-                        db, group, f"⚠️ 系统负责人升级：{text}", reason="mr_blocked_escalate", mention=owners
-                    )
-                    notified += 1
-                if updated < final_cutoff:
-                    leads = await _tech_leads(db, proj, group)
-                    if leads and not await _blocked_notified(db, group, "mr_blocked_final", key):
-                        await notify(
-                            db, group, f"🔔 技术负责人兜底：{text}", reason="mr_blocked_final", mention=leads
-                        )
-                        notified += 1
-                elif group.project_id:
-                    # 满 10 天仍未推进：升到项目群（群里是各研发组负责人，一级一级汇报）
-                    project = await db.get(Project, group.project_id)
-                    if project and not await _blocked_notified(db, group, "mr_blocked_project", key):
-                        await notify_project(
-                            db,
-                            project,
-                            f"📣 项目级提醒：研发组「{group.name}」的 {proj.path} MR 已 10 天以上无动态\n{text}",
-                            reason="mr_blocked_project",
-                            mention=await _group_tech_leads(db, group),
-                            source_group=group,
-                        )
-                        notified += 1
-    return {"notified": notified}
+def _digest_who(persons: list[Person], fallback: str) -> str:
+    """行内展示的 @ 名字：升级对象优先，一个都没配就退回 MR 作者/指派人。"""
+    return "、".join(p.name for p in persons) or fallback
 
 
 async def blocked_mr_digest(db: AsyncSession, group: DevGroup) -> dict:
-    """每天 09:00 的「待你处理」汇总：阻塞 MR / 近 7 天待评审 / 昨天新增。"""
+    """每天 09:00 的「待你处理」汇总：五节按严重度排列，全组只发一条。
+
+    每条 MR 只进最严重的一节：超 10 天 > 超 7 天 > 超 3 天 > 近 7 天待评审 > 昨天新增。
+    """
     gl = _gitlab(group)
     if not gl:
         return {"error": "研发组未配置 GitLab"}
     projects = list((await db.scalars(select(System).where(System.group_id == group.id))).all())
     now = utcnow()
     block_cutoff = now - timedelta(days=MR_BLOCK_DAYS)
+    escalate_cutoff = now - timedelta(days=MR_BLOCK_ESCALATE_DAYS)
+    final_cutoff = now - timedelta(days=MR_BLOCK_FINAL_DAYS)
     pending_cutoff = now - timedelta(days=_DIGEST_PENDING_DAYS)
     today = now.astimezone(_DIGEST_TZ).date()
     yesterday_start = datetime.combine(today - timedelta(days=1), time.min, tzinfo=_DIGEST_TZ)
     yesterday_end = yesterday_start + timedelta(days=1)
     by_user, by_email = await _gitlab_identity_maps(db, group)
-    # (排序时间, 行文本, @ 对象)
-    blocked: list[tuple[datetime, str, Person | None]] = []
-    pending: list[tuple[datetime, str, Person | None]] = []
-    fresh: list[tuple[datetime, str, Person | None]] = []
+    # (排序时间, 行文本, @ 对象)；五节顺序即严重度
+    final: list[tuple[datetime, str, list[Person]]] = []
+    escalated: list[tuple[datetime, str, list[Person]]] = []
+    blocked: list[tuple[datetime, str, list[Person]]] = []
+    pending: list[tuple[datetime, str, list[Person]]] = []
+    fresh: list[tuple[datetime, str, list[Person]]] = []
     async with client_ctx() as client:
         for proj in projects:
-            # WIP MR 还没进入评审，不算待办（与 blocked_mr_scan 口径一致）
+            leads = await _tech_leads(db, proj, group)
+            owners = await _link_persons(db, SystemOwner, system_id=proj.id)
+            # WIP MR 还没进入评审，不算待办
             mrs = await gl.list_merge_requests(client, proj.gitlab_project_id, state="opened", wip="no")
             for mr in mrs:
                 created = _mr_time(mr, "created_at")
@@ -715,32 +637,67 @@ async def blocked_mr_digest(db: AsyncSession, group: DevGroup) -> dict:
                 if not created or not updated:
                     continue
                 person, who = _mr_person(by_user, by_email, mr)
-                ref = _mr_ref(proj, mr)
-                if updated <= block_cutoff:
+                fallback = [person] if person else []
+                lead_targets = leads or fallback
+                owner_targets = owners or fallback
+                ref = f"{_mr_ref(proj, mr)}《{mr['title']}》"
+                if updated <= final_cutoff:
                     days = int((now - updated).total_seconds() // 86400)
-                    blocked.append((updated, f"{ref}《{mr['title']}》· {days} 天 · @{who}", person))
+                    final.append(
+                        (updated, f"{ref}· {days} 天 · @{_digest_who(leads, who)}", lead_targets)
+                    )
+                elif updated <= escalate_cutoff:
+                    days = int((now - updated).total_seconds() // 86400)
+                    escalated.append(
+                        (updated, f"{ref}· {days} 天 · @{_digest_who(owners, who)}", owner_targets)
+                    )
+                elif updated <= block_cutoff:
+                    days = int((now - updated).total_seconds() // 86400)
+                    blocked.append((updated, f"{ref}· {days} 天 · @{who}", fallback))
                 elif yesterday_start <= created < yesterday_end:
-                    # 昨天新增单独成节，避免和「最近 7 天待评审」重复列同一条
-                    fresh.append((created, f"{ref}《{mr['title']}》· 昨天新增 · @{who}", person))
+                    # 昨天新增单独成节，避免和「近 7 天待评审」重复列同一条
+                    days = (today - created.astimezone(_DIGEST_TZ).date()).days
+                    fresh.append((created, f"{ref}· {days} 天 · @{who}", fallback))
                 elif created >= pending_cutoff:
-                    days = int((now - created).total_seconds() // 86400)
-                    pending.append((created, f"{ref}《{mr['title']}》· {days} 天前创建 · @{who}", person))
-    blocked.sort(key=lambda row: row[0])  # 最久没动的在前
+                    days = (today - created.astimezone(_DIGEST_TZ).date()).days
+                    pending.append((created, f"{ref}· {days} 天 · @{who}", fallback))
+    for rows in (final, escalated, blocked):
+        rows.sort(key=lambda row: row[0])  # 最久没动的在前
     pending = sorted(pending, key=lambda row: row[0], reverse=True)[:_DIGEST_MAX_PER_SECTION]
     fresh = sorted(fresh, key=lambda row: row[0], reverse=True)[:_DIGEST_MAX_PER_SECTION]
-    items = blocked + pending + fresh
+    sections = (
+        ("🚨 超 10 天 · 技术负责人兜底", final),
+        ("⚠️ 超 7 天 · 系统负责人", escalated),
+        ("⏳ 超 3 天 · 待处理", blocked),
+        ("👀 待评审 MR", pending),
+        ("🆕 昨天新增 MR", fresh),
+    )
+    items = [row for _, rows in sections for row in rows]
     if not items:
         log.info("mr digest skip group=%s: nothing todo", group.name)
         return {"notified": 0, "items": 0}
     lines = [f"📋 待你处理（{len(items)}）"]
-    for title, rows in (("⏳ 阻塞 MR", blocked), ("👀 待评审 MR", pending), ("🆕 昨天新增 MR", fresh)):
+    for title, rows in sections:
         if not rows:
             continue
         lines.append("")
         lines.append(f"{title}（{len(rows)}）")
         lines.extend(line for _, line, _ in rows)
-    mention = merge_mentions(*[p for _, _, p in items if p])[:_DIGEST_MAX_MENTIONS]
+    mention = merge_mentions(*[p for _, _, persons in items for p in persons])[:_DIGEST_MAX_MENTIONS]
     await notify(db, group, "\n".join(lines), reason="mr_blocked_digest", mention=mention)
+    if final and group.project_id:
+        project = await db.get(Project, group.project_id)
+        if project:
+            # 满 10 天仍未推进：汇总一条到项目群（群里是各研发组负责人）
+            body = "\n".join(line for _, line, _ in final)
+            await notify_project(
+                db,
+                project,
+                f"📣 项目级提醒：研发组「{group.name}」有 {len(final)} 条 MR 超 10 天无动态\n{body}",
+                reason="mr_blocked_digest",
+                mention=await _group_tech_leads(db, group),
+                source_group=group,
+            )
     return {"notified": 1, "items": len(items)}
 
 

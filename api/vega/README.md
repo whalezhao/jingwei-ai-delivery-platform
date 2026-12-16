@@ -24,7 +24,7 @@ MQ；所有 LLM 流量经 agent-memory proxy。`routers/` 只做 HTTP 适配与�
   `egm_plan_args`、`egm_review_args`、`light_review_args`、`egm_job_args`、`review_args`。
 - runner 节点：`[runner.py:Runner]`（`execute` 按 `plan_turn` / `dev_task` / `mr_review` /
   `egm_review` / `egm_job` 分派；`bootstrap` 安装 node/jq/ast-grep/uv/CRG/serena/LSP/claude）。
-- 业务作业：`[jobs.py:scan_projects]`、`collect_day`、`daily_commit_stats`、`blocked_mr_scan`、
+- 业务作业：`[jobs.py:scan_projects]`、`collect_day`、`daily_commit_stats`、`blocked_mr_digest`、
   `mr_review_backfill`、`review_watchdog`、`merge_poll`、`deploy_poll`、`ci_failure_analysis`、
   `mark_requirement_online`；`[scheduler.py:start_scheduler]` / `stop_scheduler`。
 - MR 自动放行：`[autoflow.py:try_autoflow]`、`[autoflow.py:mr_autoflow_sweep]`。

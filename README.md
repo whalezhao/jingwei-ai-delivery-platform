@@ -52,7 +52,7 @@ octo 群 ← 播报/派单 ← vega-api ← webhook ← GitLab 13.12
 | LLM | 人员 → 研发组 → 项目三级配置解析（`vega/llm.py`），runner 侧 claude CLI | 需求/方案/评审/CI 分析共用一套解析链 |
 | 密钥 | Fernet 对称加密落库（`VEGA_SECRET_KEY` 为唯一主密钥） | GitLab / octo / LLM token、测试环境变量均密文存储 |
 
-定时任务（APScheduler）：GitLab 项目扫描对配（30min）、代码统计落库（每日）、MR 轮询兜底（10min）、阻塞 MR 早报（每日 9:00 + 每小时）、DB 备份轮转（每日 3:17）、死信重投。测试侧由 worker 心跳判活，超时任务回收。
+定时任务（APScheduler）：GitLab 项目扫描对配（30min）、代码统计落库（每日）、MR 轮询兜底（10min）、阻塞 MR 早报（每日 9:00）、DB 备份轮转（每日 3:17）、死信重投。测试侧由 worker 心跳判活，超时任务回收。
 
 ## 目录结构
 
