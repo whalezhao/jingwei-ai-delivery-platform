@@ -168,6 +168,7 @@ async def list_all_tasks(
     system_id: int | None = None,
     group_id: int | None = None,
     project_id: int | None = None,
+    requirement_id: int | None = None,
     task_status: str | None = Query(default=None, alias="status"),
     task_type: str | None = Query(default=None, alias="type"),
     q: str | None = None,
@@ -193,6 +194,8 @@ async def list_all_tasks(
                 .where(DevGroup.project_id == project_id)
             )
         )
+    if requirement_id is not None:
+        stmt = stmt.where(TestTask.requirement_id == requirement_id)
     if task_status:
         stmt = stmt.where(TestTask.status == task_status)
     if task_type:

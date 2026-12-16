@@ -459,6 +459,11 @@ class BatchOut(BaseModel):
     task_status: str | None = None
     task_feature_count: int = 0
     task_case_count: int = 0
+    requirement_id: int | None = None
+    requirement_code: str | None = None
+    requirement_title: str | None = None
+    # 部署触发时记录的 vega deploy_event id；人工发起为空
+    deploy_event_id: int | None = None
     ai_status: str | None = None
     ai_verdict: str | None = None
     system_id: int

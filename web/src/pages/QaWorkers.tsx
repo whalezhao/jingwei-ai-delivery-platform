@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import Page from "../Page";
+import { QaNav } from "./qa/kit";
 import { isAdmin } from "../api";
 import { dur, qa, type QaWorkerStatus } from "../qa";
 import DataTable, { type DataTableColumn } from "../ui/DataTable";
@@ -110,6 +111,7 @@ export default function QaWorkersPage() {
         </Button>
       }
     >
+      <QaNav />
       <div className="mb-4 grid grid-cols-2 gap-4 rounded-xl border border-border bg-card p-4 sm:grid-cols-3 lg:grid-cols-6">
         {stats.map(([label, value]) => (
           <div key={label} className="min-w-0">

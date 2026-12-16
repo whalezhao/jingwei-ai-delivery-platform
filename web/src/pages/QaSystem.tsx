@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { Plus, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import Page from "../Page";
+import { QaNav } from "./qa/kit";
 import { api } from "../api";
 import type { MsgKey } from "../i18n";
 import {
@@ -53,6 +54,9 @@ const TRIGGER: Record<string, MsgKey> = {
   regression: "qa.trigger.regression",
   rerun: "qa.trigger.rerun",
   requirement: "qa.trigger.requirement",
+  deployment: "qa.trigger.deployment",
+  schedule: "qa.trigger.schedule",
+  ci: "qa.trigger.ci",
 };
 
 
@@ -149,7 +153,7 @@ function FeaturesTab({ system, requirements }: { system: QaSystem; requirements:
       render: (v, r) => (
         <button
           type="button"
-          onClick={() => nav(`/systems/${system.id}/qa/features/${r.id}`)}
+          onClick={() => nav(`/qa/features/${r.id}`)}
           className="w-full truncate text-left text-primary hover:underline"
         >
           {v}
@@ -180,7 +184,7 @@ function FeaturesTab({ system, requirements }: { system: QaSystem; requirements:
         <div className="flex items-center gap-2 text-[12px]">
           <button
             type="button"
-            onClick={() => nav(`/systems/${system.id}/qa/features/${r.id}`)}
+            onClick={() => nav(`/qa/features/${r.id}`)}
             className="whitespace-nowrap text-primary hover:underline"
           >
             {t("qa.feature.cases")}
@@ -331,7 +335,7 @@ function BatchesTab({ system }: { system: QaSystem }) {
       render: (v, r) => (
         <button
           type="button"
-          onClick={() => nav(`/qa/batches/${r.id}`)}
+          onClick={() => nav(`/qa/executions/${r.id}`)}
           className="w-full truncate text-left text-primary hover:underline"
         >
           {v}
@@ -384,7 +388,7 @@ function BatchesTab({ system }: { system: QaSystem }) {
       width: 150,
       render: (_, r) => (
         <span className="flex gap-3">
-          <Link to={`/qa/batches/${r.id}`} className="text-primary">
+          <Link to={`/qa/executions/${r.id}`} className="text-primary">
             {t("qa.batch.detail")}
           </Link>
           <button
@@ -731,8 +735,8 @@ function ConfigTab({ system }: { system: QaSystem }) {
 
 export default function QaSystemPage() {
   const { t } = useTranslation();
-  const { id } = useParams();
-  const systemId = Number(id);
+  const { id, pid } = useParams();
+  const systemId = Number(pid ?? id);
   const [sp, setSp] = useSearchParams();
   const tab = sp.get("tab") || "features";
   const [system, setSystem] = useState<QaSystem | null>(null);
@@ -752,11 +756,12 @@ export default function QaSystemPage() {
       title={`${t("qa.title")} · ${system.name}`}
       desc={system.path}
       actions={
-        <Link to="/systems" className="text-[13px] text-primary hover:underline">
+        <Link to="/qa/projects" className="text-[13px] text-primary hover:underline">
           {t("qa.backSystems")}
         </Link>
       }
     >
+      <QaNav />
       <Tabs
         value={tab}
         onValueChange={(k) => setSp({ tab: k }, { replace: true })}

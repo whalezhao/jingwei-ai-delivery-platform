@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { Bot, RefreshCw, Trophy, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import Page from "../Page";
+import { QaNav, ReqLink, TriggerBadge } from "./qa/kit";
 import type { MsgKey } from "../i18n";
 import { dur, qa, type QaBatchDetail, type QaRunItem } from "../qa";
 import DataTable, { type DataTableColumn } from "../ui/DataTable";
@@ -179,9 +180,38 @@ export default function QaExecutionPage() {
       t("qa.batch.status"),
       <Badge tone={batchPair?.[0] ?? "neutral"}>{batchPair ? t(batchPair[1]) : batch.status}</Badge>,
     ],
-    [t("qa.batch.trigger"), batch.trigger],
+    [t("qa.batch.trigger"), <TriggerBadge trigger={batch.trigger} />],
     [t("qa.batch.environment"), batch.environment_name || t("qa.env.default")],
-    [t("qa.batch.task"), batch.task_name || "—"],
+    [
+      t("qa.batch.task"),
+      batch.task_id ? (
+        <Link to={`/qa/tasks/${batch.task_id}`} className="text-primary hover:underline">
+          {batch.task_name || batch.task_id.slice(0, 8)}
+        </Link>
+      ) : (
+        "—"
+      ),
+    ],
+    ...(batch.requirement_id
+      ? ([
+          [
+            t("qa.tasks.colRequirement"),
+            <ReqLink
+              id={batch.requirement_id}
+              code={batch.requirement_code}
+              title={batch.requirement_title}
+            />,
+          ],
+        ] as [string, ReactNode][])
+      : []),
+    ...(batch.deploy_event_id
+      ? ([
+          [
+            t("qa.batch.deployEvent"),
+            <span className="font-mono text-[12px]">#{batch.deploy_event_id}</span>,
+          ],
+        ] as [string, ReactNode][])
+      : []),
     [t("qa.stats.cases"), `${batch.passed}/${batch.total} ${t("qa.stats.passed")}`],
     [t("qa.batch.failed"), batch.failed],
     [t("qa.batch.duration"), dur(batch.duration_ms)],
@@ -193,10 +223,10 @@ export default function QaExecutionPage() {
       dataIndex: "id",
       width: 110,
       render: (v, r) => (
-        <span className="font-mono text-[12px]">
+        <Link to={`/qa/runs/${r.id}`} className="font-mono text-[12px] text-primary hover:underline">
           {v.slice(0, 8)}
           {r.shard_count ? ` · ${(r.shard_index ?? 0) + 1}/${r.shard_count}` : ""}
-        </span>
+        </Link>
       ),
     },
     {
@@ -299,10 +329,16 @@ export default function QaExecutionPage() {
       actions={
         <>
           <Link
-            to={`/systems/${batch.system_id}/qa?tab=batches`}
+            to="/qa/executions"
             className="text-[13px] text-primary hover:underline"
           >
             {t("qa.backBatches")}
+          </Link>
+          <Link
+            to={`/qa/executions/${batch.id}/report`}
+            className="text-[13px] text-primary hover:underline"
+          >
+            {t("qa.exec.report")}
           </Link>
           <Button variant="outline" size="sm" className="rounded-lg" onClick={load}>
             <RefreshCw className="size-4" />
@@ -316,6 +352,7 @@ export default function QaExecutionPage() {
         </>
       }
     >
+      <QaNav />
       <div className="mb-4 grid grid-cols-2 gap-x-6 gap-y-3 rounded-xl border border-border bg-card p-4 sm:grid-cols-4">
         {facts.map(([label, value]) => (
           <div key={label} className="min-w-0">

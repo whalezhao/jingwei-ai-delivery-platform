@@ -20,8 +20,10 @@ from ..models import (
     AiCheck,
     BatchReportSignoff,
     CaseResult,
+    DevGroup,
     Feature,
     Person,
+    Requirement,
     Run,
     RunBatch,
     System,
@@ -82,6 +84,9 @@ def _scope(
     task_id: uuid.UUID | None,
     trigger: str | None,
     name: str | None,
+    project_id: int | None = None,
+    group_id: int | None = None,
+    requirement_id: int | None = None,
 ) -> list:
     conditions = []
     if system_id is not None:
@@ -92,6 +97,24 @@ def _scope(
         conditions.append(RunBatch.trigger == trigger)
     if name:
         conditions.append(RunBatch.name.ilike(f"%{name}%"))
+    if group_id is not None:
+        conditions.append(
+            RunBatch.system_id.in_(select(System.id).where(System.group_id == group_id))
+        )
+    if project_id is not None:
+        conditions.append(
+            RunBatch.system_id.in_(
+                select(System.id)
+                .join(DevGroup, DevGroup.id == System.group_id)
+                .where(DevGroup.project_id == project_id)
+            )
+        )
+    if requirement_id is not None:
+        conditions.append(
+            RunBatch.task_id.in_(
+                select(TestTask.id).where(TestTask.requirement_id == requirement_id)
+            )
+        )
     return conditions
 
 
@@ -207,6 +230,15 @@ async def _task_info(db, task_ids: list[uuid.UUID]) -> dict[uuid.UUID, dict]:
             )
         ).all()
     )
+    req_ids = {t.requirement_id for t in tasks if t.requirement_id is not None}
+    requirements: dict[int, Requirement] = {}
+    if req_ids:
+        requirements = {
+            row.id: row
+            for row in (
+                await db.execute(select(Requirement).where(Requirement.id.in_(req_ids)))
+            ).scalars()
+        }
     return {
         task.id: {
             "task_name": task.name,
@@ -214,6 +246,18 @@ async def _task_info(db, task_ids: list[uuid.UUID]) -> dict[uuid.UUID, dict]:
             "task_status": task.status,
             "task_feature_count": int(feature_counts.get(task.id, 0)),
             "task_case_count": int(case_counts.get(task.id, 0)),
+            "requirement_id": task.requirement_id,
+            "requirement_code": (
+                requirements[task.requirement_id].code
+                if task.requirement_id in requirements
+                else None
+            ),
+            "requirement_title": (
+                requirements[task.requirement_id].title
+                if task.requirement_id in requirements
+                else None
+            ),
+            "deploy_event_id": task.deploy_event_id,
         }
         for task in tasks
     }
@@ -248,6 +292,10 @@ def _batch_item(batch: RunBatch, agg: dict, task: dict, ai: tuple) -> dict:
         "task_status": task.get("task_status"),
         "task_feature_count": task.get("task_feature_count", 0),
         "task_case_count": task.get("task_case_count", 0),
+        "requirement_id": task.get("requirement_id"),
+        "requirement_code": task.get("requirement_code"),
+        "requirement_title": task.get("requirement_title"),
+        "deploy_event_id": task.get("deploy_event_id"),
         "ai_status": ai[0],
         "ai_verdict": ai[1],
         "system_id": batch.system_id,
@@ -282,15 +330,24 @@ async def list_batches(
     task_id: uuid.UUID | None = None,
     trigger: str | None = None,
     name: str | None = None,
+    project_id: int | None = None,
+    group_id: int | None = None,
+    requirement_id: int | None = None,
     limit: int = Query(default=50, le=200),
     offset: int = 0,
 ) -> BatchListOut:
+    # 所有系统对登录用户只读可见（require_system_access 只校验系统存在），
+    # 不传 system_id 就是跨系统执行记录列表（QA 子站「执行记录」页）。
     if system_id is not None:
         await require_system_access(db, system_id, user)
-    elif not user.is_admin:
-        raise HTTPException(403, "请指定系统")
     conditions = _scope(
-        system_id=system_id, task_id=task_id, trigger=trigger, name=name
+        system_id=system_id,
+        task_id=task_id,
+        trigger=trigger,
+        name=name,
+        project_id=project_id,
+        group_id=group_id,
+        requirement_id=requirement_id,
     )
     total = (
         await db.execute(select(func.count(RunBatch.id)).where(*conditions))

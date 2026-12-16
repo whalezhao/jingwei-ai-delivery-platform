@@ -216,6 +216,10 @@ export interface QaBatch {
   task_status: string | null;
   task_feature_count: number;
   task_case_count: number;
+  requirement_id?: number | null;
+  requirement_code?: string | null;
+  requirement_title?: string | null;
+  deploy_event_id?: number | null;
   ai_status: string | null;
   ai_verdict: string | null;
   system_id: number;
@@ -261,6 +265,10 @@ export interface QaTask {
   last_batch_id: string | null;
   last_batch_status: string | null;
   last_run_at: string | null;
+  environment_code?: string | null;
+  gate_enabled?: boolean;
+  gate_min_pass_rate?: number | null;
+  gate_fail_on_p0?: boolean;
 }
 
 export interface QaTaskList {
@@ -513,17 +521,46 @@ export interface QaReportData {
 /** 报告页头部需要的执行元信息（/api/runs/{id}） */
 export interface QaRunDetail {
   id: string;
+  task_id?: string | null;
   batch_id: string | null;
+  system_id?: number;
   status: string;
+  midscene_status?: string | null;
+  exit_code?: number | null;
   model_name: string | null;
   report_available: boolean;
+  report_url?: string | null;
+  environment_id?: string | null;
   environment_name: string | null;
+  environment_base_url?: string | null;
   started_at: string | null;
   ended_at: string | null;
   duration_ms: number | null;
   total: number | null;
   passed: number | null;
   failed: number | null;
+  not_run?: number | null;
+  passed_after_retry?: number | null;
+  final_pass_rate?: number | null;
+  first_pass_rate?: number | null;
+  error_message?: string | null;
+  failure_kind?: string | null;
+  work_dir?: string | null;
+  ai_calls?: number;
+  ai_total_tokens?: number;
+  ai_cost_ms?: number;
+  progress?: { done: number; total: number; percent: number };
+}
+
+export interface QaRunCase {
+  id: string;
+  test_case_id: string | null;
+  source_path: string | null;
+  name: string | null;
+  case_index: number;
+  status: string;
+  attempt_count: number;
+  passed_after_retry: boolean;
 }
 
 // ============================================================================

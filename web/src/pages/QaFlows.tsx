@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { Plus, RefreshCw, Settings2, Trash2, Workflow } from "lucide-react";
 import Page from "../Page";
+import { QaNav } from "./qa/kit";
 import { useGroup } from "../group";
 import {
   deleteQaFlow,
@@ -159,6 +160,7 @@ export default function QaFlows() {
         </>
       }
     >
+      <QaNav />
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <span className="text-[12px] text-muted-foreground">{t("qa.flows.project")}</span>
         <SearchSelect

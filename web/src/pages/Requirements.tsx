@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { CheckCircle2, Circle, Plus, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api, isAdmin } from "../api";
@@ -105,11 +105,20 @@ function TestCell({ s }: { s?: QaSummary }) {
   const { t } = useTranslation();
   if (!s || s.status === "none") return <span className="text-muted-foreground">—</span>;
   const pair = QA_ST[s.status];
-  return (
+  const badge = (
     <Badge tone={pair?.[0] ?? "neutral"}>
       {pair ? t(pair[1]) : s.status}
       {s.pass_rate != null ? ` · ${pct(s.pass_rate)}` : ""}
     </Badge>
+  );
+  return (
+    <Link
+      to={`/qa/executions?requirement_id=${s.requirement_id}`}
+      className="inline-flex hover:opacity-80"
+      title={t("qa.req.executions")}
+    >
+      {badge}
+    </Link>
   );
 }
 

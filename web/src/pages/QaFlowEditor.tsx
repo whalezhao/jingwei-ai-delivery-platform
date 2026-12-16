@@ -14,6 +14,7 @@ import {
   Workflow,
 } from "lucide-react";
 import Page from "../Page";
+import { QaNav } from "./qa/kit";
 import { useGroup } from "../group";
 import {
   createQaFlow,
@@ -225,7 +226,7 @@ export default function QaFlowEditor() {
       const batchId = result.batches[0]?.batch_id;
       if (batchId) {
         toast.success(t("qa.flows.started"));
-        navigate(`/qa/batches/${batchId}`);
+        navigate(`/qa/executions/${batchId}`);
       } else {
         toast.info(t("qa.flows.startedNoBatch"));
       }
@@ -516,6 +517,7 @@ export default function QaFlowEditor() {
         </>
       }
     >
+      <QaNav />
       <div className="mb-3 grid gap-3 rounded-xl border border-border bg-card p-4 md:grid-cols-2">
         <Input
           label={t("qa.common.name")}

@@ -6,7 +6,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { QaNav } from "./qa/kit";
 import {
   Database,
   Focus,
@@ -345,11 +346,14 @@ export default function QaFeaturePage() {
   const { t } = useTranslation();
   const nav = useNavigate();
   const { id, fid } = useParams();
-  const systemId = Number(id);
+  const loc = useLocation();
+  const [sp] = useSearchParams();
+  const [systemId, setSystemId] = useState(Number(id) || 0);
   const [feature, setFeature] = useState<QaFeature | null>(null);
   const [cases, setCases] = useState<QaCase[]>([]);
   // undefined = 抽屉关闭；null = 新建；string = 编辑的用例 id
   const [editingId, setEditingId] = useState<string | null | undefined>(undefined);
+  const autoOpened = useRef(false);
   const form = useForm(emptyForm);
   const [errors, setErrors] = useState<string[]>([]);
   const [aiOpen, setAiOpen] = useState(false);
@@ -476,11 +480,23 @@ export default function QaFeaturePage() {
       ]);
       setFeature(f);
       setCases(cs);
+      if (f.system_id) setSystemId(f.system_id);
+      if (!autoOpened.current) {
+        autoOpened.current = true;
+        if (loc.pathname.includes("/cases/new/")) {
+          open();
+        } else {
+          const cid = sp.get("case");
+          const target = cid ? cs.find((c) => c.id === cid) : undefined;
+          if (target) open(target);
+        }
+      }
     } catch (e: any) {
       toast.error(e.message);
     }
   };
   useEffect(() => {
+    autoOpened.current = false;
     load();
   }, [fid]);
 
@@ -800,7 +816,7 @@ export default function QaFeaturePage() {
         }),
       });
       toast.success(t("qa.feature.started"));
-      nav(`/systems/${systemId}/qa?tab=batches`);
+      nav("/qa/executions");
     } catch (e: any) {
       toast.error(e.message);
     } finally {
@@ -916,7 +932,7 @@ export default function QaFeaturePage() {
       desc={feature?.description || undefined}
       actions={
         <>
-          <Link to={`/systems/${systemId}/qa`} className="text-[13px] text-primary hover:underline">
+          <Link to={`/qa/projects/${systemId}`} className="text-[13px] text-primary hover:underline">
             {t("qa.backFeatures")}
           </Link>
           <Button size="sm" className="rounded-lg" onClick={() => open()}>
@@ -934,6 +950,7 @@ export default function QaFeaturePage() {
         </>
       }
     >
+      <QaNav />
       <div className="mb-3">
         <Button variant="outline" size="sm" className="rounded-lg" onClick={load}>
           <RefreshCw className="size-4" />
@@ -1076,7 +1093,7 @@ export default function QaFeaturePage() {
               <div className="mt-4 rounded-lg bg-warning/10 px-3 py-3 text-[13px] leading-relaxed text-foreground">
                 <p className="m-0">{t("qa.case.aiModelMissing")}</p>
                 <Link
-                  to={`/systems/${systemId}/qa?tab=config`}
+                  to={`/qa/projects/${systemId}?tab=config`}
                   onClick={() => setAiOpen(false)}
                   className="mt-2 inline-block font-medium text-primary hover:underline"
                 >

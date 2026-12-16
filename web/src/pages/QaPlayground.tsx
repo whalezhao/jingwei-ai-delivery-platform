@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import { QaNav } from "./qa/kit";
 import {
   ExternalLink,
   MonitorPlay,
@@ -59,7 +61,15 @@ function absolute(url: string) {
 export default function QaPlayground() {
   const { t } = useTranslation();
   const { projects, projectId, setProjectId } = useGroup();
-  const [tab, setTab] = useState("session");
+  const [sp, setSp] = useSearchParams();
+  const [tab, setTabState] = useState(sp.get("tab") === "pool" ? "pool" : "session");
+  const setTab = (next: string) => {
+    setTabState(next);
+    const q = new URLSearchParams(sp);
+    if (next === "session") q.delete("tab");
+    else q.set("tab", next);
+    setSp(q, { replace: true });
+  };
 
   const [environments, setEnvironments] = useState<QaEnv[]>([]);
   const [envId, setEnvId] = useState<string | null>(null);
@@ -321,6 +331,7 @@ export default function QaPlayground() {
         </Button>
       }
     >
+      <QaNav />
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <span className="text-[12px] text-muted-foreground">{t("qa.flows.project")}</span>
         <SearchSelect

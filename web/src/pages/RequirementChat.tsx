@@ -53,6 +53,7 @@ import { api, isAdmin, token } from "../api";
 import { ballForAgentEvent, flashBall, setBallBase } from "../ball";
 import i18n, { type MsgKey } from "../i18n";
 import { qa, type QaEnv, type QaTestRun } from "../qa";
+import { TriggerBadge } from "./qa/kit";
 import { Button } from "../components/motion/button/index";
 import { Drawer } from "../components/motion/drawer";
 import {
@@ -1488,6 +1489,14 @@ export default function RequirementChat() {
   const [qaOpen, setQaOpen] = useState(false);
   const [qaEnv, setQaEnv] = useState<string | undefined>();
   const [qaBusy, setQaBusy] = useState(false);
+  const [qaAi, setQaAi] = useState<{
+    batch_id: string;
+    status: string;
+    verdict: string | null;
+    summary: string | null;
+    reasons: string[];
+    diagnoses: { case?: string; owner?: string; cause?: string; action?: string }[];
+  } | null>(null);
   const [preview, setPreview] = useState<Preview>(null);
   const [previewFull, setPreviewFull] = useState(false);
   // 气泡头像与顶栏同源：vega_me → /api/people
@@ -1625,14 +1634,65 @@ export default function RequirementChat() {
     return () => window.removeEventListener("vega-me-updated", load);
   }, []);
 
+  const loadQaAi = async (batchId: string) => {
+    try {
+      let a = await qa<any>(`/api/batches/${batchId}/ai-check`);
+      if (a.status === "none" || a.status === "empty" || !a.status) {
+        a = await qa<any>(`/api/batches/${batchId}/ai-check`, { method: "POST", body: "{}" });
+      }
+      setQaAi({
+        batch_id: batchId,
+        status: a.status,
+        verdict: a.verdict ?? null,
+        summary: a.summary ?? null,
+        reasons: a.reasons ?? [],
+        diagnoses: a.diagnoses ?? [],
+      });
+    } catch {
+      setQaAi((prev) => (prev?.batch_id === batchId ? prev : null));
+    }
+  };
+
   const loadQa = () =>
     qa<QaTestRun[]>(`/api/requirements/${reqId}/tests?limit=3`)
-      .then(setQaRuns)
+      .then((runs) => {
+        setQaRuns(runs);
+        // 失败批次自动取 AI 失败原因（部署自动触发或手动发起都会走到这里）
+        const failedLatest = runs.find((r) => r.failed > 0 || r.status === "failed");
+        if (failedLatest) void loadQaAi(failedLatest.batch_id);
+        else setQaAi(null);
+      })
       .catch(() => setQaRuns([]));
   useEffect(() => {
     loadQa();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reqId]);
+
+  const qaActive =
+    qaRuns.some((r) => ["pending", "queued", "running", "preparing", "parsing"].includes(r.status)) ||
+    qaAi?.status === "pending";
+  useEffect(() => {
+    if (!qaActive) return;
+    const timer = window.setInterval(() => loadQa(), 4000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [qaActive, reqId]);
+
+  const rerunQa = async (batchId: string) => {
+    setQaBusy(true);
+    try {
+      const r = await qa<{ case_count?: number }>(`/api/batches/${batchId}/rerun-failed`, {
+        method: "POST",
+        body: "{}",
+      });
+      toast.success(t("qa.req.rerunStarted", { n: r?.case_count ?? 0 }));
+      loadQa();
+    } catch (e: any) {
+      toast.error(e.message);
+    } finally {
+      setQaBusy(false);
+    }
+  };
 
   const openQa = async () => {
     setQaOpen(true);
@@ -3308,14 +3368,18 @@ export default function RequirementChat() {
                         r.status === "succeeded" && r.failed > 0
                           ? (["danger", "qa.status.failed"] as [BadgeTone, MsgKey])
                           : QA_RUN_ST[r.status] ?? (["neutral", "qa.status.draft"] as [BadgeTone, MsgKey]);
+                      const failed = r.failed > 0 || r.status === "failed";
                       return (
                         <li key={r.run_id}>
-                          <Link to={`/qa/batches/${r.batch_id}`} className="rc-qa-run">
+                          <Link to={`/qa/executions/${r.batch_id}`} className="rc-qa-run">
                             <span className="rc-qa-run-top">
                               <span className="rc-qa-run-name">
                                 {r.name || t("qa.req.cardTitle")}
                               </span>
-                              <Badge tone={tone}>{t(label as MsgKey)}</Badge>
+                              <span className="flex items-center gap-1">
+                                <TriggerBadge trigger={r.trigger || ""} />
+                                <Badge tone={tone}>{t(label as MsgKey)}</Badge>
+                              </span>
                             </span>
                             <span className="rc-qa-run-meta">
                               {r.total > 0 && (
@@ -3323,15 +3387,75 @@ export default function RequirementChat() {
                                   {r.passed}/{r.total}
                                 </span>
                               )}
+                              {r.environment_name && <span>{r.environment_name}</span>}
                               <span>{fmtQaTime(r.created_at)}</span>
                             </span>
                           </Link>
+                          <div className="mt-1 flex flex-wrap items-center gap-3 pl-0.5 text-[11px]">
+                            <Link to={`/qa/tasks/${r.task_id}`} className="text-primary hover:underline">
+                              {t("qa.req.taskLink")}
+                            </Link>
+                            {failed && (
+                              <>
+                                <Link
+                                  to={`/qa/runs/${r.run_id}/report`}
+                                  className="text-primary hover:underline"
+                                >
+                                  {t("qa.req.report")}
+                                </Link>
+                                <button
+                                  type="button"
+                                  className="text-primary hover:underline disabled:opacity-50"
+                                  disabled={qaBusy}
+                                  onClick={() => void rerunQa(r.batch_id)}
+                                >
+                                  {t("qa.req.rerun")}
+                                </button>
+                              </>
+                            )}
+                          </div>
                         </li>
                       );
                     })}
                   </ul>
                 ) : (
                   <div className="muted">{t("qa.req.none")}</div>
+                )}
+                {qaAi && qaAi.status === "done" && (qaAi.summary || qaAi.diagnoses.length > 0) && (
+                  <div className="mt-2 rounded-lg border border-border bg-muted/40 p-2 text-[12px]">
+                    <div className="mb-1 flex flex-wrap items-center gap-1.5 font-medium text-foreground">
+                      {t("qa.req.aiTitle")}
+                      {qaAi.verdict && (
+                        <Badge
+                          tone={
+                            qaAi.verdict === "healthy"
+                              ? "success"
+                              : qaAi.verdict === "risky"
+                                ? "warning"
+                                : "danger"
+                          }
+                        >
+                          {qaAi.verdict}
+                        </Badge>
+                      )}
+                      <Link
+                        to={`/qa/executions/${qaAi.batch_id}`}
+                        className="ml-auto text-[11px] font-normal text-primary hover:underline"
+                      >
+                        {t("qa.req.detail")}
+                      </Link>
+                    </div>
+                    {qaAi.summary && <div className="text-foreground">{qaAi.summary}</div>}
+                    {qaAi.diagnoses.slice(0, 3).map((d, i) => (
+                      <div key={i} className="mt-1 text-muted-foreground">
+                        {d.case ? <span className="font-medium text-foreground">{d.case}：</span> : null}
+                        {d.cause || d.action || ""}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {qaAi && qaAi.status === "pending" && (
+                  <div className="mt-2 text-[12px] text-muted-foreground">{t("qa.req.aiPending")}</div>
                 )}
                 <div className="rc-qa-actions">
                   <Button
@@ -3342,8 +3466,11 @@ export default function RequirementChat() {
                   >
                     {t("qa.req.start")}
                   </Button>
-                  <Link className="rc-qa-history" to={`/systems/${req.system_id}/qa?tab=batches`}>
+                  <Link className="rc-qa-history" to={`/qa/tasks?requirement_id=${reqId}`}>
                     {t("qa.req.history")}
+                  </Link>
+                  <Link className="rc-qa-history" to={`/qa/executions?requirement_id=${reqId}`}>
+                    {t("qa.req.executions")}
                   </Link>
                 </div>
                 {req.status !== "online" && (

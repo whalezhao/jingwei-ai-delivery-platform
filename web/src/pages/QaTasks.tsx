@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Plus, RefreshCw, Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import Page from "../Page";
+import { QaNav, ReqLink } from "./qa/kit";
 import { useGroup } from "../group";
 import { qa, type QaBatch, type QaFeature, type QaTask, type QaTaskList } from "../qa";
 import type { MsgKey } from "../i18n";
@@ -70,6 +71,8 @@ export default function QaTasks() {
   const { t } = useTranslation();
   const nav = useNavigate();
   const { groupId, projectId } = useGroup();
+  const [sp, setSp] = useSearchParams();
+  const requirementId = sp.get("requirement_id");
   const [rows, setRows] = useState<QaTask[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -101,6 +104,7 @@ export default function QaTasks() {
     if (type) p.set("type", type);
     if (status) p.set("status", status);
     if (keyword.trim()) p.set("q", keyword.trim());
+    if (requirementId) p.set("requirement_id", requirementId);
     p.set("limit", String(PAGE_SIZE));
     p.set("offset", String((page - 1) * PAGE_SIZE));
     setLoading(true);
@@ -256,7 +260,7 @@ export default function QaTasks() {
         { method: "POST" },
       );
       toast.success(t("qa.tasks.runStarted", { n: r.batches.length }));
-      nav(`/qa/batches/${r.batch_id}`);
+      nav(`/qa/executions/${r.batch_id}`);
     } catch (e: any) {
       toast.error(e.message);
     } finally {
@@ -386,7 +390,7 @@ export default function QaTasks() {
         // 名称先进执行记录列表，再从列表挑一条进详情，避免误以为是唯一一次执行
         <button
           type="button"
-          onClick={() => openRecords(r)}
+          onClick={() => nav(`/qa/tasks/${r.id}`)}
           className="w-full truncate text-left text-primary hover:underline"
         >
           {v}
@@ -413,7 +417,7 @@ export default function QaTasks() {
         r.requirement_id == null ? (
           "—"
         ) : (
-          <Badge tone="info">{r.requirement_code || `#${r.requirement_id}`}</Badge>
+          <ReqLink id={r.requirement_id} code={r.requirement_code} title={r.requirement_title} />
         ),
     },
     {
@@ -506,7 +510,7 @@ export default function QaTasks() {
             type="button"
             onClick={() => {
               setRecordsFor(null);
-              nav(`/qa/batches/${b.id}`);
+              nav(`/qa/executions/${b.id}`);
             }}
             className="min-w-0 truncate text-left text-primary hover:underline"
           >
@@ -577,6 +581,15 @@ export default function QaTasks() {
         </>
       }
     >
+      <QaNav />
+      {requirementId && (
+        <div className="mb-3 flex items-center gap-2 text-[12px]">
+          <Badge tone="info">{t("qa.tasks.reqFilter", { id: requirementId })}</Badge>
+          <Link to="/qa/tasks" className="text-primary hover:underline">
+            {t("qa.tasks.clearFilter")}
+          </Link>
+        </div>
+      )}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <SearchSelect
           value={type}

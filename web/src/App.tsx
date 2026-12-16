@@ -9,18 +9,23 @@ import {
   useNavigate,
 } from "react-router-dom";
 import {
+  BarChart3,
   Boxes,
   Brain,
+  Bug,
   ChevronDown,
   CirclePlay,
   Code2,
   FileText,
   FlaskConical,
   FolderKanban,
+  Gauge,
+  History,
+  Layers,
   LayoutDashboard,
   Laptop,
+  ListChecks,
   LogOut,
-  MonitorPlay,
   Network,
   PanelLeft,
   PlugZap,
@@ -62,6 +67,15 @@ import QaFlows from "./pages/QaFlows";
 import QaFlowEditor from "./pages/QaFlowEditor";
 import QaPlayground from "./pages/QaPlayground";
 import QaProjectSettings from "./pages/QaProjectSettings";
+import QaHome from "./pages/qa/QaHome";
+import QaProjects from "./pages/qa/QaProjects";
+import QaFeatures from "./pages/qa/QaFeatures";
+import QaCaseRedirect from "./pages/qa/QaCaseRedirect";
+import QaTaskDetail from "./pages/qa/QaTaskDetail";
+import QaExecutions from "./pages/qa/QaExecutions";
+import QaRunDetail from "./pages/qa/QaRunDetail";
+import QaStats from "./pages/qa/QaStats";
+import QaBatchReport from "./pages/qa/QaBatchReport";
 import {
   AnimatedSidebar,
   AnimatedSidebarContent,
@@ -96,8 +110,9 @@ type MenuItem = {
   path: string;
   key: MsgKey;
   icon: LucideIcon;
-  group: "navGroup.delivery" | "navGroup.org" | "navGroup.ops";
+  group: "navGroup.delivery" | "navGroup.qa" | "navGroup.org" | "navGroup.ops";
   match: string[];
+  exact?: boolean;
 };
 
 /** 菜单序：交付流（工作台→需求→任务→测试）→ 组织 → 运行。 */
@@ -124,25 +139,68 @@ const MENU: MenuItem[] = [
     match: ["/tasks"],
   },
   {
+    path: "/qa",
+    key: "qa.nav.home",
+    icon: Gauge,
+    group: "navGroup.qa",
+    match: ["/qa"],
+    exact: true,
+  },
+  {
+    path: "/qa/projects",
+    key: "qa.nav.projects",
+    icon: Layers,
+    group: "navGroup.qa",
+    match: ["/qa/projects", "/systems"],
+  },
+  {
+    path: "/qa/features",
+    key: "qa.nav.features",
+    icon: ListChecks,
+    group: "navGroup.qa",
+    match: ["/qa/features", "/qa/cases"],
+  },
+  {
     path: "/qa/tasks",
-    key: "nav.qaTasks",
+    key: "qa.nav.tasks",
     icon: CirclePlay,
-    group: "navGroup.delivery",
-    match: ["/qa/tasks", "/qa/batches", "/qa/runs"],
+    group: "navGroup.qa",
+    match: ["/qa/tasks"],
+  },
+  {
+    path: "/qa/executions",
+    key: "qa.nav.executions",
+    icon: History,
+    group: "navGroup.qa",
+    match: ["/qa/executions", "/qa/batches", "/qa/runs"],
+  },
+  {
+    path: "/qa/stats",
+    key: "qa.nav.stats",
+    icon: BarChart3,
+    group: "navGroup.qa",
+    match: ["/qa/stats"],
   },
   {
     path: "/qa/flows",
-    key: "nav.qaFlows",
+    key: "qa.nav.flows",
     icon: Workflow,
-    group: "navGroup.delivery",
+    group: "navGroup.qa",
     match: ["/qa/flows"],
   },
   {
-    path: "/qa/playground",
-    key: "nav.qaPlayground",
-    icon: MonitorPlay,
-    group: "navGroup.delivery",
-    match: ["/qa/playground"],
+    path: "/qa/debuggers",
+    key: "qa.nav.debuggers",
+    icon: Bug,
+    group: "navGroup.qa",
+    match: ["/qa/debuggers", "/qa/playground"],
+  },
+  {
+    path: "/qa/workers",
+    key: "qa.nav.workers",
+    icon: FlaskConical,
+    group: "navGroup.qa",
+    match: ["/qa/workers"],
   },
   {
     path: "/projects",
@@ -180,13 +238,6 @@ const MENU: MenuItem[] = [
     match: ["/nodes"],
   },
   {
-    path: "/qa/workers",
-    key: "nav.qaWorkers",
-    icon: FlaskConical,
-    group: "navGroup.ops",
-    match: ["/qa/workers"],
-  },
-  {
     path: "/integrations",
     key: "nav.integrations",
     icon: PlugZap,
@@ -197,6 +248,7 @@ const MENU: MenuItem[] = [
 
 const GROUPS = [
   "navGroup.delivery",
+  "navGroup.qa",
   "navGroup.org",
   "navGroup.ops",
 ] as const;
@@ -373,9 +425,11 @@ function Shell() {
   }, [loc.pathname]);
 
   const activePath = (item: MenuItem) =>
-    item.match.some(
-      (path) => loc.pathname === path || loc.pathname.startsWith(`${path}/`),
-    );
+    item.exact
+      ? loc.pathname === item.path
+      : item.match.some(
+          (path) => loc.pathname === path || loc.pathname.startsWith(`${path}/`),
+        );
 
   return (
     <AnimatedSidebarProvider
@@ -537,11 +591,26 @@ function Shell() {
             <Route path="/reqs/:id" element={<RequirementChat />} />
             <Route path="/tasks" element={<Tasks />} />
             <Route path="/tasks/:id" element={<TaskDetail />} />
+            <Route path="/qa" element={<QaHome />} />
+            <Route path="/qa/projects" element={<QaProjects />} />
+            <Route path="/qa/projects/:pid" element={<QaSystem />} />
+            <Route path="/qa/projects/:pid/settings" element={<QaProjectSettings />} />
+            <Route path="/qa/features" element={<QaFeatures />} />
+            <Route path="/qa/features/:fid" element={<QaFeature />} />
+            <Route path="/qa/cases/new/:fid" element={<QaFeature />} />
+            <Route path="/qa/cases/:cid" element={<QaCaseRedirect />} />
             <Route path="/qa/tasks" element={<QaTasks />} />
+            <Route path="/qa/tasks/:tid" element={<QaTaskDetail />} />
+            <Route path="/qa/executions" element={<QaExecutions />} />
+            <Route path="/qa/executions/:bid" element={<QaExecution />} />
+            <Route path="/qa/executions/:bid/report" element={<QaBatchReport />} />
+            <Route path="/qa/runs/:rid" element={<QaRunDetail />} />
+            <Route path="/qa/runs/:rid/report" element={<QaReport />} />
+            <Route path="/qa/stats" element={<QaStats />} />
+            <Route path="/qa/debuggers" element={<QaPlayground />} />
             <Route path="/qa/flows" element={<QaFlows />} />
             <Route path="/qa/flows/:fid" element={<QaFlowEditor />} />
             <Route path="/qa/playground" element={<QaPlayground />} />
-            <Route path="/qa/projects/:pid/settings" element={<QaProjectSettings />} />
             <Route path="/people" element={<People />} />
             <Route path="/groups" element={<Groups />} />
             <Route path="/projects" element={<Projects />} />
@@ -552,7 +621,6 @@ function Shell() {
               element={<QaFeature />}
             />
             <Route path="/qa/batches/:bid" element={<QaExecution />} />
-            <Route path="/qa/runs/:rid/report" element={<QaReport />} />
             <Route path="/qa/workers" element={<QaWorkers />} />
             <Route path="/nodes" element={<Nodes />} />
             <Route path="/integrations" element={<Integrations />} />
