@@ -18,7 +18,6 @@ import { cn } from "@/lib/utils";
 /** QA 子站导航：与 aster-qa 的侧栏分组对应，经纬里收成一条横向 pill 导航。 */
 const QA_NAV: { to: string; key: MsgKey; match: string[] }[] = [
   { to: "/qa", key: "qa.nav.home", match: ["/qa"] },
-  { to: "/qa/projects", key: "qa.nav.projects", match: ["/qa/projects"] },
   { to: "/qa/features", key: "qa.nav.features", match: ["/qa/features", "/qa/cases"] },
   { to: "/qa/tasks", key: "qa.nav.tasks", match: ["/qa/tasks"] },
   {
@@ -39,7 +38,7 @@ const QA_NAV: { to: string; key: MsgKey; match: string[] }[] = [
 export function QaNav() {
   const { t } = useTranslation();
   const { pathname } = useLocation();
-  // 最长前缀优先：/qa/projects/1 属于「系统」，不会命中「总览 /qa」
+  // 最长前缀优先：/qa/executions/1 属于「执行记录」，不会命中「总览 /qa」
   const active = QA_NAV.filter((item) =>
     item.match.some((m) => pathname === m || pathname.startsWith(`${m}/`)),
   ).sort((a, b) => {

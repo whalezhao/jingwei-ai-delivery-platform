@@ -458,7 +458,7 @@ export default function QaCaseDraft() {
         <div className="mb-4 rounded-xl border border-warning/30 bg-warning/10 p-4 text-[13px] leading-relaxed text-foreground">
           <p className="m-0">{t("qa.case.aiModelMissing")}</p>
           <Link
-            to={`/qa/projects/${systemId}?tab=config`}
+            to={`/systems/${systemId}/qa?tab=config`}
             className="mt-2 inline-block font-medium text-primary hover:underline"
           >
             {t("qa.case.aiGoConfig")}

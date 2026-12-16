@@ -146,7 +146,7 @@ export default function QaFeatures() {
       width: 180,
       render: (_v, r) => (
         <Link
-          to={`/qa/projects/${r.system_id}`}
+          to={`/systems/${r.system_id}/qa`}
           className="text-primary hover:underline"
         >
           {r.system_name || sysName.get(r.system_id) || `#${r.system_id}`}

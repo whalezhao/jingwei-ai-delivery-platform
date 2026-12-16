@@ -7,6 +7,7 @@ import {
   Routes,
   useLocation,
   useNavigate,
+  useParams,
 } from "react-router-dom";
 import {
   BarChart3,
@@ -21,7 +22,6 @@ import {
   FolderKanban,
   Gauge,
   History,
-  Layers,
   LayoutDashboard,
   Laptop,
   ListChecks,
@@ -68,7 +68,6 @@ import QaFlowEditor from "./pages/QaFlowEditor";
 import QaPlayground from "./pages/QaPlayground";
 import QaProjectSettings from "./pages/QaProjectSettings";
 import QaHome from "./pages/qa/QaHome";
-import QaProjects from "./pages/qa/QaProjects";
 import QaFeatures from "./pages/qa/QaFeatures";
 import QaCaseRedirect from "./pages/qa/QaCaseRedirect";
 import QaCaseEditor from "./pages/qa/QaCaseEditor";
@@ -148,27 +147,6 @@ const MENU: MenuItem[] = [
     match: ["/tasks"],
   },
   {
-    path: "/projects",
-    key: "nav.projects",
-    icon: FolderKanban,
-    group: "navGroup.delivery",
-    match: ["/projects"],
-  },
-  {
-    path: "/groups",
-    key: "nav.groups",
-    icon: Network,
-    group: "navGroup.delivery",
-    match: ["/groups"],
-  },
-  {
-    path: "/people",
-    key: "nav.people",
-    icon: Users,
-    group: "navGroup.delivery",
-    match: ["/people"],
-  },
-  {
     path: "/nodes",
     key: "nav.nodes",
     icon: Laptop,
@@ -183,19 +161,40 @@ const MENU: MenuItem[] = [
     match: ["/integrations"],
   },
   {
+    path: "/projects",
+    key: "nav.projects",
+    icon: FolderKanban,
+    group: "navGroup.org",
+    match: ["/projects"],
+  },
+  {
+    path: "/groups",
+    key: "nav.groups",
+    icon: Network,
+    group: "navGroup.org",
+    match: ["/groups"],
+  },
+  {
+    path: "/systems",
+    key: "nav.systems",
+    icon: Boxes,
+    group: "navGroup.org",
+    match: ["/systems"],
+  },
+  {
+    path: "/people",
+    key: "nav.people",
+    icon: Users,
+    group: "navGroup.org",
+    match: ["/people"],
+  },
+  {
     path: "/qa",
     key: "qa.nav.home",
     icon: Gauge,
     group: "navGroup.qa",
     match: ["/qa"],
     exact: true,
-  },
-  {
-    path: "/qa/projects",
-    key: "qa.nav.projects",
-    icon: Layers,
-    group: "navGroup.qaAssets",
-    match: ["/qa/projects", "/systems"],
   },
   {
     path: "/qa/features",
@@ -254,6 +253,7 @@ const GROUPS = [
   "navGroup.qaAssets",
   "navGroup.qaRun",
   "navGroup.qaInsight",
+  "navGroup.org",
 ] as const;
 
 function SidebarBrand() {
@@ -595,8 +595,8 @@ function Shell() {
             <Route path="/tasks" element={<Tasks />} />
             <Route path="/tasks/:id" element={<TaskDetail />} />
             <Route path="/qa" element={<QaHome />} />
-            <Route path="/qa/projects" element={<QaProjects />} />
-            <Route path="/qa/projects/:pid" element={<QaSystem />} />
+            <Route path="/qa/projects" element={<Navigate to="/systems" replace />} />
+            <Route path="/qa/projects/:pid" element={<LegacyQaProjectRedirect />} />
             <Route path="/qa/projects/:pid/settings" element={<QaProjectSettings />} />
             <Route path="/qa/features" element={<QaFeatures />} />
             <Route path="/qa/features/:fid" element={<QaFeature />} />
@@ -620,7 +620,7 @@ function Shell() {
             <Route path="/people" element={<People />} />
             <Route path="/groups" element={<Groups />} />
             <Route path="/projects" element={<Projects />} />
-            <Route path="/systems" element={<Navigate to="/qa/projects" replace />} />
+            <Route path="/systems" element={<Systems />} />
             <Route path="/systems/:id/qa" element={<QaSystem />} />
             <Route
               path="/systems/:id/qa/features/:fid"
@@ -657,6 +657,13 @@ function SidebarTagline() {
       </span>
     </div>
   );
+}
+
+/** 旧 QA 系统详情链接（/qa/projects/:pid）落到经纬系统测试页。 */
+function LegacyQaProjectRedirect() {
+  const { pid } = useParams();
+  const { search } = useLocation();
+  return <Navigate to={`/systems/${pid}/qa${search}`} replace />;
 }
 
 /** 登录态守卫：token 变化时靠 AUTH_EVENT 触发重渲染（否则元素会停留在登录前的取值）。 */

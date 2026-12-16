@@ -111,6 +111,10 @@ export default function Systems() {
   const [qaEnvs, setQaEnvs] = useState<string[]>([]);
   // EGM 项目级任务：bootstrap 生成 README 树，drift 出设计-代码漂移报告
   const [egmFor, setEgmFor] = useState<System | null>(null);
+  // QA 侧只读统计：系统下的功能数与用例数
+  const [qaCounts, setQaCounts] = useState<
+    Record<number, { features: number; cases: number | null }>
+  >({});
   const form = useForm(empty);
 
   const load = async () => {
@@ -124,6 +128,42 @@ export default function Systems() {
   useEffect(() => {
     load();
   }, [groupId, projectId]);
+
+  useEffect(() => {
+    if (!rows.length) return;
+    let alive = true;
+    qa<any[]>("/api/features")
+      .then((features) =>
+        Promise.all(
+          rows.map(async (s) => {
+            const features_count = features.filter(
+              (f) => String(f.system_id) === String(s.id),
+            ).length;
+            try {
+              const caseCounts = await qa<Record<string, number>>(
+                `/api/systems/${s.id}/features/case-counts`,
+              );
+              const cases = Object.values(caseCounts).reduce(
+                (a, b) => a + (Number(b) || 0),
+                0,
+              );
+              return [s.id, { features: features_count, cases }] as const;
+            } catch {
+              return [s.id, { features: features_count, cases: null }] as const;
+            }
+          }),
+        ),
+      )
+      .then((pairs) => {
+        if (alive) setQaCounts(Object.fromEntries(pairs));
+      })
+      .catch(() => {
+        if (alive) setQaCounts({});
+      });
+    return () => {
+      alive = false;
+    };
+  }, [rows]);
 
   // 项目筛选下只允许在该项目的组里建系统
   const formGroups = projectId
@@ -248,6 +288,22 @@ export default function Systems() {
       title: t("systems.colGroup"),
       width: 120,
       render: (_, r) => gname(r.group_id),
+    },
+    {
+      title: t("qa.projects.colFeatures"),
+      width: 80,
+      align: "right",
+      render: (_, r) => (
+        <span className="tabular-nums">{qaCounts[r.id]?.features ?? "—"}</span>
+      ),
+    },
+    {
+      title: t("qa.projects.colCases"),
+      width: 80,
+      align: "right",
+      render: (_, r) => (
+        <span className="tabular-nums">{qaCounts[r.id]?.cases ?? "—"}</span>
+      ),
     },
     {
       title: "GitLab ID",

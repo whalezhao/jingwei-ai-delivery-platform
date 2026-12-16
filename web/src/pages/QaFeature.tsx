@@ -270,12 +270,12 @@ export default function QaFeaturePage() {
     <Page
       title={
         <span className="flex flex-wrap items-center gap-1.5 text-[15px] font-medium text-muted-foreground">
-          <Link to="/qa/projects" className="hover:text-primary hover:underline">
-            {t("qa.nav.projects")}
+          <Link to="/systems" className="hover:text-primary hover:underline">
+            {t("nav.systems")}
           </Link>
           <ChevronRight className="size-3.5" />
           <Link
-            to={`/qa/projects/${feature.system_id}`}
+            to={`/systems/${feature.system_id}/qa`}
             className="hover:text-primary hover:underline"
           >
             {system?.name || `#${feature.system_id}`}
@@ -300,7 +300,7 @@ export default function QaFeaturePage() {
       actions={
         <div className="flex items-center gap-2">
           <Link
-            to={`/qa/projects/${feature.system_id}`}
+            to={`/systems/${feature.system_id}/qa`}
             className="text-[13px] text-primary hover:underline"
           >
             {t("qa.feature.backToSystem")}
@@ -351,7 +351,7 @@ export default function QaFeaturePage() {
             ) : null}
           </div>
           <Link
-            to={`/qa/projects/${feature.system_id}`}
+            to={`/systems/${feature.system_id}/qa`}
             className="shrink-0 rounded-lg border border-border px-3 py-1.5 text-[12px] text-muted-foreground transition-colors hover:border-(--color-border-strong) hover:text-foreground"
           >
             {t("qa.feature.backToSystem")}

@@ -237,7 +237,7 @@ export default function QaExecutions() {
       width: 120,
       render: (_v, b) => (
         <Link
-          to={`/qa/projects/${b.system_id}`}
+          to={`/systems/${b.system_id}/qa`}
           onClick={(e) => e.stopPropagation()}
           className="text-[12px] text-primary hover:underline"
         >

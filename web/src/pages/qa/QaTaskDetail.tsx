@@ -187,7 +187,7 @@ export default function QaTaskDetail() {
             <Badge tone="neutral">{t(`qa.taskType.${tk.type}` as any)}</Badge>
             <BatchStatus status={tk.status} />
             {tk.system_name && (
-              <Link to={`/qa/projects/${tk.system_id}`} className="text-primary hover:underline">
+              <Link to={`/systems/${tk.system_id}/qa`} className="text-primary hover:underline">
                 {tk.system_name}
               </Link>
             )}

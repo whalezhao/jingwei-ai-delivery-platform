@@ -756,7 +756,7 @@ export default function QaSystemPage() {
       title={`${t("qa.title")} · ${system.name}`}
       desc={system.path}
       actions={
-        <Link to="/qa/projects" className="text-[13px] text-primary hover:underline">
+        <Link to="/systems" className="text-[13px] text-primary hover:underline">
           {t("qa.backSystems")}
         </Link>
       }
