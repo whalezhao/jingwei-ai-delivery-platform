@@ -38,6 +38,7 @@ from app.models import (
     Feature,
     System,
     ProjectEnvironment,
+    ProjectFile,
     SystemModelConfig,
     Run,
     RunBatch,
@@ -46,6 +47,7 @@ from app.models import (
     TestTask,
     WorkerHeartbeat,
 )
+from app.project_files import referenced_file_keys, resolve_storage_path
 from app.runner import execute as exec_mod
 from app.runner import parsers, persist, staging
 from app.taskstatus import ACTIVE_RUN_STATUSES, refresh_task_status
@@ -138,6 +140,9 @@ def _build_env(
     else:
         env.pop("QA_CACHE_DIR", None)
     env.setdefault("HEADLESS", "true")
+    # 测试文件暂存在本次 run 的私有目录，路径以 JSON map 交给执行器
+    env["QA_FILES"] = json.dumps(staged.files, ensure_ascii=False)
+    env["QA_FILES_DIR"] = str(staged.files_dir)
 
     # 复刻参考实现的做法：每次执行换一个上游会话头，避免所有 run 挤在同一个会话里
     raw = env.get("MIDSCENE_MODEL_INIT_CONFIG_JSON")
@@ -528,6 +533,49 @@ async def _process(run_id: uuid.UUID) -> None:
             run.environment_base_url = env_row.base_url
         base_url = env_row.base_url if env_row is not None else None
 
+        # 测试文件按环境绑定：同名 key 在不同环境可以对应不同文件。
+        file_keys: set[str] = set()
+        for _case_id, yaml_text in cases:
+            file_keys |= referenced_file_keys(yaml_text)
+        staged_file_inputs: list[tuple[str, Path, str]] = []
+        if file_keys:
+            if env_row is None:
+                await _fail(db, run, "执行记录未关联环境，无法读取测试文件")
+                return
+            rows = list(
+                (
+                    await db.execute(
+                        select(ProjectFile).where(
+                            ProjectFile.environment_id == env_row.id,
+                            ProjectFile.key.in_(file_keys),
+                        )
+                    )
+                ).scalars()
+            )
+            missing = sorted(file_keys - {row.key for row in rows})
+            if missing:
+                await _fail(
+                    db,
+                    run,
+                    f"环境「{env_row.name}」缺少用例引用的测试文件：{'、'.join(missing)}；"
+                    "请在环境 → 测试文件里上传后重试。",
+                )
+                return
+            for row in rows:
+                try:
+                    source = resolve_storage_path(settings.assets_path, row.storage_path)
+                except ValueError:
+                    await _fail(db, run, f"测试文件「{row.key}」路径非法")
+                    return
+                if not source.is_file():
+                    await _fail(
+                        db,
+                        run,
+                        f"测试文件「{row.key}」在磁盘上不存在；请重新上传",
+                    )
+                    return
+                staged_file_inputs.append((row.key, source, row.original_name))
+
         try:
             staged = staging.stage(
                 runner_root=runner_root,
@@ -537,8 +585,9 @@ async def _process(run_id: uuid.UUID) -> None:
                 retry=retry,
                 timeout_ms=settings.case_timeout_ms,
                 variables=plain_vars,
+                files=staged_file_inputs,
             )
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             await _fail(db, run, f"准备工作目录失败：{exc}")
             return
 

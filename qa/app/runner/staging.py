@@ -11,6 +11,7 @@
         <run_id>/
           midscene.config.run.ts    # 生成的 config
           cases/<case_uuid>.yaml    # 暂存的选中用例，文件名就是 DB 用例 UUID
+          files/<key>/<name>        # 本次用例引用的测试文件
           result/<runId>/summary.json ...   # --result-dir
           midscene_run/{log,report}/  # MIDSCENE_RUN_DIR → 天然隔离
           stdout.log
@@ -24,6 +25,12 @@ import shutil
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+
+from ..project_files import (
+    sanitize_filename,
+    substitute_asset_paths,
+    validate_file_key,
+)
 
 _SAFE_RUN_ID = re.compile(r"[A-Za-z0-9._-]+")
 
@@ -113,6 +120,8 @@ class StagedRun:
     run_dir: Path  # MIDSCENE_RUN_DIR
     stdout_path: Path
     case_count: int
+    files_dir: Path
+    files: dict[str, str]
 
     @property
     def report_dir(self) -> Path:
@@ -214,8 +223,7 @@ def render_config(
 
     return (
         CONFIG_TEMPLATE.replace("__RUN_ID__", str(run_id))
-        # 实测：files.include 是相对 cwd（projectRoot）而不是相对 config 文件所在目录，
-        # 所以这里必须写从 runner 根算起的路径
+        # 1.18 起 projectRoot 是 config 文件所在目录，files.include 相对它解析
         .replace("__INCLUDE__", include_glob)
         .replace("__TAGS__", _json(tags))
         .replace("__RETRY__", str(max(0, retry)))
@@ -235,6 +243,7 @@ def stage(
     tag_exclude: list[str] | None = None,
     timeout_ms: int = 600_000,
     variables: dict[str, str] | None = None,
+    files: list[tuple[str, Path, str]] | None = None,
 ) -> StagedRun:
     """建立 run 私有目录、落盘用例 YAML、生成 config。
 
@@ -244,19 +253,31 @@ def stage(
     cases_dir = work_dir / "cases"
     result_dir = work_dir / "result"
     run_dir = work_dir / "midscene_run"
-    for path in (cases_dir, result_dir, run_dir):
+    files_dir = work_dir / "files"
+    for path in (cases_dir, result_dir, run_dir, files_dir):
         path.mkdir(parents=True, exist_ok=True)
+
+    staged_files: dict[str, str] = {}
+    for key, source, original_name in files or []:
+        key = validate_file_key(key)
+        dest_dir = files_dir / key
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / sanitize_filename(original_name)
+        shutil.copyfile(source, dest)
+        staged_files[key] = str(dest)
 
     for case_id, yaml_text in cases:
         # 文件名来自用例 UUID，UUID 的字符集里不可能出现 `..` 或路径分隔符，
         # 所以这是安全的（这是唯一由数据决定落盘路径的地方）
-        (cases_dir / f"{case_id}.yaml").write_text(yaml_text, encoding="utf-8")
+        (cases_dir / f"{case_id}.yaml").write_text(
+            substitute_asset_paths(yaml_text, staged_files), encoding="utf-8"
+        )
 
     config_path = work_dir / "midscene.config.run.ts"
     config_path.write_text(
         render_config(
             run_id=run_id,
-            include_glob=f".runs/{run_id}/cases/*.yaml",
+            include_glob="cases/*.yaml",
             retry=retry,
             tag_include=list(tag_include or []),
             tag_exclude=list(tag_exclude or []),
@@ -276,6 +297,8 @@ def stage(
         run_dir=run_dir,
         stdout_path=work_dir / "stdout.log",
         case_count=len(cases),
+        files_dir=files_dir,
+        files=staged_files,
     )
 
 

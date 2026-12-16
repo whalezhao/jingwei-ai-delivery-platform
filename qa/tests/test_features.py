@@ -85,7 +85,7 @@ def test_preflight_summary():
 def test_staging_writes_system_variables():
     config = staging.render_config(
         run_id=uuid.uuid4(),
-        include_glob=".runs/x/cases/*.yaml",
+        include_glob="cases/*.yaml",
         retry=1,
         tag_include=[],
         tag_exclude=[],
@@ -108,7 +108,7 @@ def test_shared_cache_dir_is_per_system(tmp_path):
 
     config = staging.render_config(
         run_id=uuid.uuid4(),
-        include_glob=".runs/x/cases/*.yaml",
+        include_glob="cases/*.yaml",
         retry=0,
         tag_include=[],
         tag_exclude=[],
@@ -118,6 +118,53 @@ def test_shared_cache_dir_is_per_system(tmp_path):
     # agent 必须显式拿到共享的 cacheDir，否则缓存会落在 run 私有目录里
     assert "QA_CACHE_DIR" in config
     assert "cacheDir" in config
+
+
+def test_stage_uses_config_relative_case_glob(tmp_path):
+    run_id = uuid.uuid4()
+    staged = staging.stage(
+        runner_root=tmp_path,
+        run_id=run_id,
+        cases=[(uuid.uuid4(), "cases: []\n")],
+        base_url=None,
+        retry=0,
+        timeout_ms=1000,
+    )
+    config = staged.config_path.read_text(encoding="utf-8")
+    # 1.18 起 files.include 相对 config 所在目录解析，不能再带 .runs/<run_id>/ 前缀
+    assert "include: ['cases/*.yaml']" in config
+    assert f".runs/{run_id}" not in config
+
+
+def test_stage_copies_files_and_substitutes_asset_reference(tmp_path):
+    image = tmp_path / "ref.png"
+    image.write_bytes(b"png")
+    yaml_text = (
+        "cases:\n"
+        "  - name: A\n"
+        "    steps:\n"
+        "      - aiAct:\n"
+        "          prompt:\n"
+        "            prompt: 按参考图\n"
+        "            images:\n"
+        "              - name: ref\n"
+        "                url: asset:REF_IMG\n"
+    )
+    staged = staging.stage(
+        runner_root=tmp_path,
+        run_id=uuid.uuid4(),
+        cases=[(uuid.uuid4(), yaml_text)],
+        base_url=None,
+        retry=0,
+        timeout_ms=1000,
+        files=[("REF_IMG", image, "ref.png")],
+    )
+
+    assert staged.files == {"REF_IMG": str(staged.files_dir / "REF_IMG" / "ref.png")}
+    assert (staged.files_dir / "REF_IMG" / "ref.png").read_bytes() == b"png"
+    written = next(staged.cases_dir.glob("*.yaml")).read_text(encoding="utf-8")
+    assert staged.files["REF_IMG"] in written
+    assert "asset:REF_IMG" not in written
 
 
 def test_relocate_report_handles_single_file(tmp_path):
