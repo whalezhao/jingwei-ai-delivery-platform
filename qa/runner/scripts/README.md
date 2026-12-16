@@ -23,7 +23,7 @@
 
 调试台（`playground*` 容器，host 网络）：
 
-- `playground-server.mjs` — 控制服务：`/health`、`/sessions`、`/history`、`/login-session`，每个槽位一个公网网关反代到容器内的 midscene UI 端口。环境变量 `PLAYGROUND_CONTROL_PORT`(5801)、`PLAYGROUND_UI_PORT_BASE`(19000)、`PLAYGROUND_SLOTS`(10)、`PLAYGROUND_TOKEN`、`PLAYGROUND_*_TIMEOUT_MS`、`PLAYGROUND_PYTHON`。
+- `playground-server.mjs` — 控制服务：`/health`、`/sessions`、`/history`、`/login-session`，每个槽位一个公网网关反代到容器内的 midscene UI 端口。环境变量 `PLAYGROUND_CONTROL_PORT`(5831)、`PLAYGROUND_UI_PORT_BASE`(19030)、`PLAYGROUND_SLOTS`(10)、`PLAYGROUND_TOKEN`、`PLAYGROUND_*_TIMEOUT_MS`、`PLAYGROUND_PYTHON`。
 - `playground-session.mjs` — 单个调试会话子进程，从 `@midscene/playground` 起 UI，就绪后向父进程打 `{"event":"ready"}`。
 - `patch-playground.mjs` — 构建期脚本（Dockerfile.worker 里 `npm ci` 之后跑）：去掉开源 Playground UI 的品牌展示，并给 midscene 的 `/execute` 注入文件上传入参。
 

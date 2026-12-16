@@ -109,7 +109,7 @@ docker compose --profile qa-playground up -d     # 需要调试台时再起三�
 | `qa-midscene` | `/app/runner/midscene_run` | AI 缓存，跨 run 共享，playground 也挂 |
 | `qa-test-assets` | `/app/assets` | 测试文件库：上传的附件执行时按名字取 |
 
-端口：`8100`（qa-api）、`5801/5811/5821`（调试台控制端口）、`19000+/19010+/19020+`（每个容器 10 个槽位的 UI 端口）。调试台用 host 网络，三个容器合计最多约 24G 内存与 12 核，机器扛不住时用 `PLAYGROUND_MEM_LIMIT` / `PLAYGROUND_CPUS` 调小，或先 `docker compose --profile qa-playground down` 关掉。
+端口：`8100`（qa-api）、`5831/5841/5851`（调试台控制端口）、`19030+/19040+/19050+`（每个容器 10 个槽位的 UI 端口）。调试台用 host 网络，三个容器合计最多约 24G 内存与 12 核，机器扛不住时用 `PLAYGROUND_MEM_LIMIT` / `PLAYGROUND_CPUS` 调小，或先 `docker compose --profile qa-playground down` 关掉。
 
 配置要点：
 

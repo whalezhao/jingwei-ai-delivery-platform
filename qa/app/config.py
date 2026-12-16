@@ -33,7 +33,7 @@ class Settings(BaseSettings):
 
     # 调试台（playground）：调试容器池由部署侧提供，未配置时相关路由返回 503
     playground_host: str = "127.0.0.1"
-    # 容器:端口 列表，例如 "5801:19000,5802:19000"
+    # 容器:端口 列表，例如 "5831:19030,5841:19040"
     playground_pool: str = ""
     playground_slots: int = 10
     playground_max_sessions_per_user: int = 2
