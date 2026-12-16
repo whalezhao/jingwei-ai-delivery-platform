@@ -20,11 +20,13 @@ import {
   LayoutDashboard,
   Laptop,
   LogOut,
+  MonitorPlay,
   Network,
   PanelLeft,
   PlugZap,
   Settings,
   Users,
+  Workflow,
   type LucideIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -56,6 +58,10 @@ import QaExecution from "./pages/QaExecution";
 import QaReport from "./pages/QaReport";
 import QaTasks from "./pages/QaTasks";
 import QaWorkers from "./pages/QaWorkers";
+import QaFlows from "./pages/QaFlows";
+import QaFlowEditor from "./pages/QaFlowEditor";
+import QaPlayground from "./pages/QaPlayground";
+import QaProjectSettings from "./pages/QaProjectSettings";
 import {
   AnimatedSidebar,
   AnimatedSidebarContent,
@@ -123,6 +129,20 @@ const MENU: MenuItem[] = [
     icon: CirclePlay,
     group: "navGroup.delivery",
     match: ["/qa/tasks", "/qa/batches", "/qa/runs"],
+  },
+  {
+    path: "/qa/flows",
+    key: "nav.qaFlows",
+    icon: Workflow,
+    group: "navGroup.delivery",
+    match: ["/qa/flows"],
+  },
+  {
+    path: "/qa/playground",
+    key: "nav.qaPlayground",
+    icon: MonitorPlay,
+    group: "navGroup.delivery",
+    match: ["/qa/playground"],
   },
   {
     path: "/projects",
@@ -518,6 +538,10 @@ function Shell() {
             <Route path="/tasks" element={<Tasks />} />
             <Route path="/tasks/:id" element={<TaskDetail />} />
             <Route path="/qa/tasks" element={<QaTasks />} />
+            <Route path="/qa/flows" element={<QaFlows />} />
+            <Route path="/qa/flows/:fid" element={<QaFlowEditor />} />
+            <Route path="/qa/playground" element={<QaPlayground />} />
+            <Route path="/qa/projects/:pid/settings" element={<QaProjectSettings />} />
             <Route path="/people" element={<People />} />
             <Route path="/groups" element={<Groups />} />
             <Route path="/projects" element={<Projects />} />
