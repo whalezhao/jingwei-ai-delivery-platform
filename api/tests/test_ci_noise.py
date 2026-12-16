@@ -311,3 +311,46 @@ async def test_webhook_env_failure_silent_and_handled(client, db, seeded, monkey
         .order_by(GitlabEvent.id.desc())
     )
     assert ev and ev.handled_at is not None
+
+
+POSEIDON_TRACE = """\
+$ python3 /scripts/gitlab_poseidon_cicd_fe.py build --project wukuan --branch feature/x
+Build triggered successfully. Build ID: 1321700
+Build queued...
+Build status unknown...
+Build ID: 1321700 - Build result: False
+Operation failed.
+ERROR: Job failed: exit code 1
+"""
+
+
+def test_poseidon_trigger_failure_is_env():
+    """Poseidon 触发脚本失败：trace 只有触发/轮询输出，判 env 静默。"""
+    job = {
+        "id": 350319,
+        "name": "Package-Wukuan_Platform_Base",
+        "stage": "Package",
+        "status": "failed",
+    }
+    kind, detail = jobs_mod._ci_failure_kind([job], {350319: POSEIDON_TRACE})
+    assert kind == "env"
+    assert detail and "poseidon" in detail
+
+
+def test_poseidon_poll_output_without_script_path_is_env():
+    trace = (
+        "Build triggered successfully. Build ID: 1321700\n"
+        "Build status unknown...\n"
+        "Build result: False\n"
+    )
+    job = {"id": 1, "name": "Package", "stage": "Package", "status": "failed"}
+    kind, _ = jobs_mod._ci_failure_kind([job], {1: trace})
+    assert kind == "env"
+
+
+def test_real_build_error_trace_still_build_test():
+    job = {"id": 2, "name": "build", "stage": "build", "status": "failed"}
+    kind, _ = jobs_mod._ci_failure_kind(
+        [job], {2: "error TS1005: ';' expected\nnpm ERR! code ELIFECYCLE"}
+    )
+    assert kind == "build-test"

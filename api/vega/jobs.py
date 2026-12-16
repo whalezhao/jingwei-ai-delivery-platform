@@ -88,6 +88,8 @@ CI_NOISE_TRACE_PATTERNS = (
     "job 时间到",
     "docker: error response",
     "temporary failure in name resolution",
+    # Poseidon 触发构建脚本：只触发/轮询外部构建平台，真实原因在下游，不是代码问题
+    "gitlab_poseidon_cicd",
 )
 CI_ALERT_DEDUP = timedelta(minutes=30)  # 同项目同分支的 ci_failed 告警窗口
 # shortcut: 去重状态只在进程内，重启或多实例会失效；单实例部署够用，多实例需落库
@@ -1060,6 +1062,10 @@ def _ci_noise_reason(failed: list[dict], traces: dict[int, str]) -> str | None:
         for pattern in CI_NOISE_TRACE_PATTERNS:
             if pattern in trace:
                 return f"trace={pattern}"
+        if "build triggered successfully" in trace and (
+            "build result: false" in trace or "build status unknown" in trace
+        ):
+            return "trace=poseidon build failed"
     return None
 
 
