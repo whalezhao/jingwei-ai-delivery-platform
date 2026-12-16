@@ -568,7 +568,7 @@ _DIGEST_MAX_MENTIONS = 20
 
 
 def _mr_ref(project: System, mr: dict) -> str:
-    """查重与展示共用的稳定 MR 标识：数据仓库路径 + iid。"""
+    """展示用的稳定 MR 标识：仓储路径 + iid；查重时须再拼紧随的《，防 !1 命中 !11。"""
     return f"{project.path} !{mr['iid']}"
 
 
@@ -643,7 +643,7 @@ async def blocked_mr_scan(db: AsyncSession, group: DevGroup) -> dict:
                 if not updated or updated > cutoff:
                     continue
                 person, _ = _mr_person(by_user, by_email, mr)
-                key = _mr_ref(proj, mr)
+                key = f"{_mr_ref(proj, mr)}《"  # 带右邻分隔符，否则 !1 会命中 !11 的历史记录
                 text = _blocked_mr_text(proj, mr, updated)
                 if not await _blocked_notified(db, group, "mr_blocked", key):
                     await notify(db, group, text, reason="mr_blocked", mention=[person] if person else [])

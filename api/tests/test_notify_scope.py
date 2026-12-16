@@ -76,6 +76,28 @@ async def test_blocked_each_level_once(db, seeded, monkeypatch):
     assert len(calls) == 3  # 第二小时不重发
 
 
+async def test_blocked_iid_suffix_does_not_swallow_neighbor(db, seeded, monkeypatch):
+    """!1 的查重不能命中 !11 的历史记录：LIKE 子串匹配必须带 iid 后的《。"""
+    calls: list[dict] = []
+    _patch_notify(monkeypatch, calls)
+    _patch_mrs(monkeypatch, [_mr(seeded, 1, updated_days=4), _mr(seeded, 11, updated_days=4)])
+    db.add(
+        NotifyLog(
+            group_id=seeded["group"].id,
+            reason="mr_blocked",
+            content=jobs_mod._blocked_mr_text(
+                seeded["project"], {"iid": 11, "title": "MR 11"}, utcnow() - timedelta(days=4)
+            ),
+            ok=True,
+        )
+    )
+    await db.commit()
+
+    assert (await jobs_mod.blocked_mr_scan(db, seeded["group"]))["notified"] == 1
+    assert [c["reason"] for c in calls] == ["mr_blocked"]
+    assert "team/repo !1《MR 1》" in calls[0]["content"]
+
+
 async def test_blocked_three_day_level_once(db, seeded, monkeypatch):
     calls: list[dict] = []
     _patch_notify(monkeypatch, calls)
