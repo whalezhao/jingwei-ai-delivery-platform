@@ -694,14 +694,6 @@ async def _finish_dev_task(db: AsyncSession, task: RunnerTask, body: TaskResultI
     dev.mr_iid = mr["iid"]
     dev.mr_url = mr.get("web_url")
     dev.status = "mr_created"
-    await notify(
-        db,
-        group,
-        f"✅ 任务 {dev.code} 完成，MR 待审核：{mr.get('web_url', '')}\n"
-        f"需求 {req.code}《{req.title}》（分支 {dev.branch} → {project.mr_target_branch}）",
-        reason="mr_created",
-        mention=merge_mentions(creator, *owners),
-    )
 
 
 def _review_comment(review: MrReview, gate: str) -> str:
@@ -724,7 +716,12 @@ _VERDICT_TEXT: dict[str, str] = {"approve": "✅ 可批准", "modify": "⚠️ �
 async def _notify_review_result(
     db: AsyncSession, group: DevGroup, project: System, review: MrReview
 ) -> None:
-    """评审结论双通道之一：GitLab 评论之外，octo 同步 @审核人（=任务创建人=需求认领人）。"""
+    """评审结论双通道之一：GitLab 评论之外，octo 同步 @审核人（=任务创建人=需求认领人）。
+
+    approve 不单发：并入每天 09:00 的「待你处理」汇总，避免一条 MR 反复刷群。
+    """
+    if review.verdict == "approve":
+        return
     row = (
         await db.execute(
             select(DevTask, Requirement, Person)
@@ -737,8 +734,6 @@ async def _notify_review_result(
         f"📋 代码评审结论：{project.path} !{review.mr_iid} "
         f"{_VERDICT_TEXT.get(review.verdict, review.verdict)}"
     )
-    if review.verdict == "approve" and review.gate:
-        text += f"（CI 未绿：{review.gate.removeprefix('ci:')}，转绿后自动放行）"
     detail = (review.summary or review.error or "").strip()
     if detail:
         text += f"\n{detail}"

@@ -28,13 +28,8 @@ async def test_webhook_secret_rejected(client, seeded):
     assert r.status_code == 403
 
 
-async def test_push_event_notifies(client, db, seeded):
+async def test_push_event_silent_but_stored(client, db, seeded):
     secret = await _secret(client, seeded)
-    # 张三的 octo_uid 已知 → 通知会带上他
-    person = await db.get(Person, seeded["person"].id)
-    person.octo_uid = "u-zhangsan"
-    await db.commit()
-
     u, e = seeded["person"].gitlab_username, seeded["person"].gitlab_email
     r = await client.post(
         "/webhooks/gitlab",
@@ -52,21 +47,22 @@ async def test_push_event_notifies(client, db, seeded):
 
     from sqlalchemy import select
 
-    log = (
-        await db.scalars(select(NotifyLog).where(NotifyLog.reason == "push").order_by(NotifyLog.id.desc()))
-    ).first()
-    assert log and "推送 2 个提交" in log.content and "u-zhangsan" in log.mentioned_uids
+    from vega.models import GitlabEvent
+
+    logs = (
+        await db.scalars(
+            select(NotifyLog).where(
+                NotifyLog.reason == "push", NotifyLog.group_id == seeded["group"].id
+            )
+        )
+    ).all()
+    assert logs == []  # 推送不再播报
+    ev = await db.scalar(select(GitlabEvent).where(GitlabEvent.event_type == "Push Hook"))
+    assert ev is not None  # 事件仍然落库
 
 
-async def test_mr_open_notifies(client, db, seeded):
+async def test_mr_open_silent(client, db, seeded):
     secret = await _secret(client, seeded)
-    from vega.models import SystemOwner
-
-    owner = Person(name="项目负责人乙", octo_uid="uid-mr-owner")
-    db.add(owner)
-    await db.flush()
-    db.add(SystemOwner(system_id=seeded["project"].id, person_id=owner.id))
-    await db.commit()
     r = await client.post(
         "/webhooks/gitlab",
         json={
@@ -86,13 +82,8 @@ async def test_mr_open_notifies(client, db, seeded):
     assert r.status_code == 200
     from sqlalchemy import select
 
-    log = (
-        await db.scalars(select(NotifyLog).where(NotifyLog.reason == "mr_opened").order_by(NotifyLog.id.desc()))
-    ).first()
-    assert log and "新 MR !5" in log.content
-    # 项目能按 project.id 反查到，播报才带得出项目名（认不出时是「?」）
-    assert seeded["project"].path in log.content
-    assert "uid-mr-owner" in log.mentioned_uids  # 新 MR 播报要 @项目负责人
+    logs = (await db.scalars(select(NotifyLog).where(NotifyLog.reason == "mr_opened"))).all()
+    assert logs == []  # 新 MR 不再单独播报
 
 
 async def test_mr_close_marks_task_and_notifies(client, db, seeded):

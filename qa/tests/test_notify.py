@@ -7,8 +7,10 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from app import octo
-from app.notify import build_finished_text, build_started_text
+from app.notify import build_finished_text, build_started_text, notify_batch_started
 
 BATCH = SimpleNamespace(name="登录回归", environment_name="预发", trigger="manual")
 SYSTEM = SimpleNamespace(id=1, name="用户中心", group_id=10)
@@ -106,6 +108,17 @@ def test_finished_text_failed_includes_ai_reason(tmp_path):
     assert "· 登录：页面上只有用户名，没有邮箱。" in text
     # 单条原因截断到 160 字，整条消息不会带着几千字进群
     assert len(text) < 1000
+
+
+@pytest.mark.asyncio
+async def test_batch_started_no_longer_notifies():
+    """口径 A：QA 开始不需要人动手，只保留结果通知。"""
+
+    class NoDb:
+        def __getattr__(self, name):
+            raise AssertionError(f"notify_batch_started must not touch {name}")
+
+    assert await notify_batch_started(NoDb(), SimpleNamespace()) is None
 
 
 def test_finished_text_infra_failure_uses_kind():

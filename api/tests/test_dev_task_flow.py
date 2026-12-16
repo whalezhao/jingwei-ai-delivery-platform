@@ -137,9 +137,9 @@ async def test_dev_task_loop(admin_client, client, db, seeded, claude_stub, monk
     out = subprocess.run(["git", "--git-dir", str(bare), "log", "--oneline", f"master..{branch}"], capture_output=True, text=True)
     assert out.returncode == 0 and "stub" in out.stdout
 
-    # octo 未配置 → 通知只留痕
+    # 口径 A：MR 创建不再单独播报（并入每天 09:00 汇总）
     logs = (await db.scalars(__import__("sqlalchemy").select(NotifyLog).where(NotifyLog.reason == "mr_created"))).all()
-    assert logs and "merge_requests/7" in logs[-1].content and task_code in logs[-1].content
+    assert logs == []
 
     # 需求上下文只带定稿计划：plan_md 在、需求描述原文不在、Git 门禁在
     payload_prompt = task["payload"]["prompt"]

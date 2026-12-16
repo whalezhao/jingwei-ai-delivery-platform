@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import httpx
 from sqlalchemy import delete, func, select
@@ -30,6 +31,7 @@ from .models import (
     GroupMember,
     GroupTechLead,
     MrReview,
+    NotifyLog,
     System,
     SystemOwner,
     SystemPM,
@@ -63,6 +65,19 @@ CI_ENV_FAILURE_REASONS = frozenset(
     }
 )
 CI_NOTIFY_NAME_WORDS = ("notify", "轻推", "qingtui")
+# 规范门禁类 job：只卡格式/提交信息，失败不需要人介入
+CI_LINT_NAME_WORDS = ("lint", "commit", "rule")
+# 构建/测试/打包类 job：只有这类失败才值得 LLM 根因分析
+CI_BUILD_TEST_NAME_WORDS = (
+    "build",
+    "compile",
+    "test",
+    "package",
+    "e2e",
+    "unit",
+    "integration",
+    "quality-gate",
+)
 CI_NOISE_TRACE_PATTERNS = (
     "packed-refs.lock",
     "could not resolve host",
@@ -545,8 +560,72 @@ async def daily_commit_stats(db: AsyncSession, group: DevGroup, day: date | None
     return {**res, "leads": len(leads)}
 
 
+MR_BLOCK_NOTIFY_LOOKBACK_DAYS = 60  # 查重窗口远大于 10 天最终升级，窗口外视为新 MR
+_DIGEST_TZ = ZoneInfo("Asia/Shanghai")
+_DIGEST_PENDING_DAYS = 7
+_DIGEST_MAX_PER_SECTION = 15
+_DIGEST_MAX_MENTIONS = 20
+
+
+def _mr_ref(project: System, mr: dict) -> str:
+    """查重与展示共用的稳定 MR 标识：数据仓库路径 + iid。"""
+    return f"{project.path} !{mr['iid']}"
+
+
+def _blocked_mr_text(project: System, mr: dict, updated: datetime) -> str:
+    """MR 阻塞提醒正文；查重靠其中的 _mr_ref，改格式会让旧记录匹配不上。"""
+    days = int((utcnow() - updated).total_seconds() // 86400)
+    return f"⏳ MR 阻塞提醒：{_mr_ref(project, mr)}《{mr['title']}》已 {days} 天无动态"
+
+
+def _mr_time(mr: dict, key: str) -> datetime | None:
+    raw = mr.get(key)
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _mr_person(
+    by_user: dict[str, Person], by_email: dict[str, Person], mr: dict
+) -> tuple[Person | None, str]:
+    """MR 的 @ 对象：指派人优先，退作者；返回 (人, 展示名)。"""
+    assignee = mr.get("assignee") or {}
+    author = mr.get("author") or {}
+    person = (
+        by_user.get(assignee.get("username"))
+        or by_email.get(assignee.get("email"))
+        or by_user.get(author.get("username"))
+        or by_email.get(author.get("email"))
+    )
+    who = assignee.get("name") or author.get("name") or (person.name if person else "?")
+    return person, who
+
+
+async def _blocked_notified(db: AsyncSession, group: DevGroup, reason: str, key: str) -> bool:
+    """同一 MR 的同一等级是否发过：查 notify_log，重启/多实例都不会重发。"""
+    cutoff = utcnow() - timedelta(days=MR_BLOCK_NOTIFY_LOOKBACK_DAYS)
+    hit = await db.scalar(
+        select(NotifyLog.id)
+        .where(
+            NotifyLog.group_id == group.id,
+            NotifyLog.reason == reason,
+            NotifyLog.created_at >= cutoff,
+            NotifyLog.content.contains(key, autoescape=True),
+        )
+        .limit(1)
+    )
+    return hit is not None
+
+
 async def blocked_mr_scan(db: AsyncSession, group: DevGroup) -> dict:
-    """open 超 3 天 @assignee，超 7 天 @系统负责人，超 10 天兜底 @技术负责人。"""
+    """open 超 3 天 @assignee，超 7 天 @系统负责人，超 10 天兜底 @技术负责人。
+
+    每个 MR 每个等级只发一次：notify_log 按「仓库路径 + !iid」查重，
+    每小时扫描只补发尚未发过的等级。
+    """
     gl = _gitlab(group)
     if not gl:
         return {"error": "研发组未配置 GitLab"}
@@ -560,42 +639,43 @@ async def blocked_mr_scan(db: AsyncSession, group: DevGroup) -> dict:
         for proj in projects:
             mrs = await gl.list_merge_requests(client, proj.gitlab_project_id, state="opened", wip="no")
             for mr in mrs:
-                updated = datetime.fromisoformat(mr["updated_at"].replace("Z", "+00:00"))
-                if updated > cutoff:
+                updated = _mr_time(mr, "updated_at")
+                if not updated or updated > cutoff:
                     continue
-                assignee = mr.get("assignee") or {}
-                person = by_user.get(assignee.get("username")) or by_email.get(assignee.get("email"))
-                author = mr.get("author") or {}
-                author_p = by_user.get(author.get("username")) or by_email.get(author.get("email"))
-                text = (
-                    f"⏳ MR 阻塞提醒：{proj.path} !{mr['iid']}《{mr['title']}》"
-                    f"已 {int((utcnow() - updated).total_seconds() // 86400)} 天无动态"
-                )
-                mention = [person or author_p] if (person or author_p) else []
-                await notify(db, group, text, reason="mr_blocked", mention=mention)
-                notified += 1
+                person, _ = _mr_person(by_user, by_email, mr)
+                key = _mr_ref(proj, mr)
+                text = _blocked_mr_text(proj, mr, updated)
+                if not await _blocked_notified(db, group, "mr_blocked", key):
+                    await notify(db, group, text, reason="mr_blocked", mention=[person] if person else [])
+                    notified += 1
                 if updated >= escalate_cutoff:
                     continue
                 owners = await _link_persons(db, SystemOwner, system_id=proj.id)
                 if not owners:
                     # 没配项目负责人：直接升到技术负责人，不再重复发第二条
                     leads = await _tech_leads(db, proj, group)
-                    if leads:
+                    if leads and not await _blocked_notified(db, group, "mr_blocked_escalate", key):
                         await notify(
                             db, group, f"🔔 技术负责人兜底：{text}", reason="mr_blocked_escalate", mention=leads
                         )
+                        notified += 1
                     continue
-                await notify(db, group, f"⚠️ 系统负责人升级：{text}", reason="mr_blocked_escalate", mention=owners)
+                if not await _blocked_notified(db, group, "mr_blocked_escalate", key):
+                    await notify(
+                        db, group, f"⚠️ 系统负责人升级：{text}", reason="mr_blocked_escalate", mention=owners
+                    )
+                    notified += 1
                 if updated < final_cutoff:
                     leads = await _tech_leads(db, proj, group)
-                    if leads:
+                    if leads and not await _blocked_notified(db, group, "mr_blocked_final", key):
                         await notify(
                             db, group, f"🔔 技术负责人兜底：{text}", reason="mr_blocked_final", mention=leads
                         )
+                        notified += 1
                 elif group.project_id:
                     # 满 10 天仍未推进：升到项目群（群里是各研发组负责人，一级一级汇报）
                     project = await db.get(Project, group.project_id)
-                    if project:
+                    if project and not await _blocked_notified(db, group, "mr_blocked_project", key):
                         await notify_project(
                             db,
                             project,
@@ -604,7 +684,64 @@ async def blocked_mr_scan(db: AsyncSession, group: DevGroup) -> dict:
                             mention=await _group_tech_leads(db, group),
                             source_group=group,
                         )
+                        notified += 1
     return {"notified": notified}
+
+
+async def blocked_mr_digest(db: AsyncSession, group: DevGroup) -> dict:
+    """每天 09:00 的「待你处理」汇总：阻塞 MR / 近 7 天待评审 / 昨天新增。"""
+    gl = _gitlab(group)
+    if not gl:
+        return {"error": "研发组未配置 GitLab"}
+    projects = list((await db.scalars(select(System).where(System.group_id == group.id))).all())
+    now = utcnow()
+    block_cutoff = now - timedelta(days=MR_BLOCK_DAYS)
+    pending_cutoff = now - timedelta(days=_DIGEST_PENDING_DAYS)
+    today = now.astimezone(_DIGEST_TZ).date()
+    yesterday_start = datetime.combine(today - timedelta(days=1), time.min, tzinfo=_DIGEST_TZ)
+    yesterday_end = yesterday_start + timedelta(days=1)
+    by_user, by_email = await _gitlab_identity_maps(db, group)
+    # (排序时间, 行文本, @ 对象)
+    blocked: list[tuple[datetime, str, Person | None]] = []
+    pending: list[tuple[datetime, str, Person | None]] = []
+    fresh: list[tuple[datetime, str, Person | None]] = []
+    async with client_ctx() as client:
+        for proj in projects:
+            # WIP MR 还没进入评审，不算待办（与 blocked_mr_scan 口径一致）
+            mrs = await gl.list_merge_requests(client, proj.gitlab_project_id, state="opened", wip="no")
+            for mr in mrs:
+                created = _mr_time(mr, "created_at")
+                updated = _mr_time(mr, "updated_at")
+                if not created or not updated:
+                    continue
+                person, who = _mr_person(by_user, by_email, mr)
+                ref = _mr_ref(proj, mr)
+                if updated <= block_cutoff:
+                    days = int((now - updated).total_seconds() // 86400)
+                    blocked.append((updated, f"{ref}《{mr['title']}》· {days} 天 · @{who}", person))
+                elif yesterday_start <= created < yesterday_end:
+                    # 昨天新增单独成节，避免和「最近 7 天待评审」重复列同一条
+                    fresh.append((created, f"{ref}《{mr['title']}》· 昨天新增 · @{who}", person))
+                elif created >= pending_cutoff:
+                    days = int((now - created).total_seconds() // 86400)
+                    pending.append((created, f"{ref}《{mr['title']}》· {days} 天前创建 · @{who}", person))
+    blocked.sort(key=lambda row: row[0])  # 最久没动的在前
+    pending = sorted(pending, key=lambda row: row[0], reverse=True)[:_DIGEST_MAX_PER_SECTION]
+    fresh = sorted(fresh, key=lambda row: row[0], reverse=True)[:_DIGEST_MAX_PER_SECTION]
+    items = blocked + pending + fresh
+    if not items:
+        log.info("mr digest skip group=%s: nothing todo", group.name)
+        return {"notified": 0, "items": 0}
+    lines = [f"📋 待你处理（{len(items)}）"]
+    for title, rows in (("⏳ 阻塞 MR", blocked), ("👀 待评审 MR", pending), ("🆕 昨天新增 MR", fresh)):
+        if not rows:
+            continue
+        lines.append("")
+        lines.append(f"{title}（{len(rows)}）")
+        lines.extend(line for _, line, _ in rows)
+    mention = merge_mentions(*[p for _, _, p in items if p])[:_DIGEST_MAX_MENTIONS]
+    await notify(db, group, "\n".join(lines), reason="mr_blocked_digest", mention=mention)
+    return {"notified": 1, "items": len(items)}
 
 
 async def review_head_mismatch(
@@ -937,6 +1074,20 @@ def _is_notify_job(job: dict) -> bool:
     )
 
 
+def _job_scope(job: dict) -> str:
+    return f"{job.get('name') or ''} {job.get('stage') or ''}".lower()
+
+
+def _is_lint_job(job: dict) -> bool:
+    """规范门禁类 job：lint / commit message / rule 检查。"""
+    return any(w in _job_scope(job) for w in CI_LINT_NAME_WORDS)
+
+
+def _is_build_test_job(job: dict) -> bool:
+    """构建/测试/打包类 job：值得做 LLM 根因分析。"""
+    return any(w in _job_scope(job) for w in CI_BUILD_TEST_NAME_WORDS)
+
+
 def _ci_noise_reason(failed: list[dict], traces: dict[int, str]) -> str | None:
     """环境/流程类失败的命中原因；None = 代码类或无法判断。"""
     if not failed:
@@ -955,13 +1106,30 @@ def _ci_noise_reason(failed: list[dict], traces: dict[int, str]) -> str | None:
     return None
 
 
+def _ci_failure_kind(failed: list[dict], traces: dict[int, str]) -> tuple[str, str | None]:
+    """(env / lint / build-test / unknown, 命中详情)。
+
+    全部失败 job 都是 lint 才静默：lint + 构建同时失败时，构建那半边必须告警。
+    """
+    if not failed:
+        return "unknown", None
+    noise = _ci_noise_reason(failed, traces)
+    if noise:
+        return "env", noise
+    if all(_is_lint_job(j) for j in failed):
+        return "lint", "lint job"
+    if any(_is_build_test_job(j) for j in failed):
+        return "build-test", None
+    return "unknown", None
+
+
 def _ci_alert_recent(project_id: int, ref: str) -> bool:
     last = _ci_alert_at.get((project_id, ref))
     return last is not None and utcnow() - last < CI_ALERT_DEDUP
 
 
 async def ci_failure_analysis(db: AsyncSession, group: DevGroup, project: System, payload: dict) -> None:
-    """pipeline 失败 → 拉 job 日志 → 规则预筛：环境/流程类静默，代码类才 LLM 分析 → @提交人。"""
+    """pipeline 失败 → 拉 job 日志 → 规则预筛：环境/流程/规范门禁类静默，代码类才 LLM 分析 → @提交人。"""
     gl = _gitlab(group)
     if not gl:
         return
@@ -988,17 +1156,29 @@ async def ci_failure_analysis(db: AsyncSession, group: DevGroup, project: System
         log.warning("ci trace fetch failed", exc_info=True)
 
     failed = [j for j in jobs if j.get("status") == "failed"]
-    noise = _ci_noise_reason(failed, traces) if fetched else None
-    if noise and get_settings().ci_noise_silent:
-        # 环境/流程类：不调 LLM、不发群，只留一条结构化日志；事件由调用方照常标记 handled
-        log.info(
-            "ci noise skipped project=%s ref=%s sha=%s jobs=[%s] reason=%s",
-            project.path,
-            ref,
-            sha[:8],
-            ", ".join(f"{j.get('name')}({j.get('stage')})" for j in failed) or "-",
-            noise,
-        )
+    kind, detail = _ci_failure_kind(failed, traces) if fetched else ("unknown", None)
+    job_list = ", ".join(f"{j.get('name')}({j.get('stage')})" for j in failed) or "-"
+    log.info(
+        "ci failure kind=%s project=%s ref=%s sha=%s jobs=[%s]",
+        kind,
+        project.path,
+        ref,
+        sha[:8],
+        job_list,
+    )
+    if kind in ("env", "lint") and get_settings().ci_noise_silent:
+        # 环境/流程/规范门禁类：不调 LLM、不发群，只留结构化日志；事件由调用方照常标记 handled
+        if kind == "lint":
+            log.info("ci lint skipped project=%s ref=%s sha=%s jobs=[%s]", project.path, ref, sha[:8], job_list)
+        else:
+            log.info(
+                "ci noise skipped project=%s ref=%s sha=%s jobs=[%s] reason=%s",
+                project.path,
+                ref,
+                sha[:8],
+                job_list,
+                detail,
+            )
         return
 
     if _ci_alert_recent(project.id, ref):
@@ -1006,13 +1186,23 @@ async def ci_failure_analysis(db: AsyncSession, group: DevGroup, project: System
         return
     _ci_alert_at[(project.id, ref)] = utcnow()
 
-    if noise:
+    if kind == "env":
         # 排查模式（VEGA_CI_NOISE_SILENT=false）：发一行无 LLM 分析的提示
         await notify(
             db,
             group,
             f"⚠️ CI 失败（环境/流程类，未做 AI 分析）：{project.path} 分支 {ref} {sha[:8]}\n"
-            f"命中：{noise}",
+            f"命中：{detail}",
+            reason="ci_failed",
+        )
+        return
+    if kind == "lint":
+        # 排查模式：规范门禁类失败也不再做 AI 分析
+        await notify(
+            db,
+            group,
+            f"⚠️ 规范门禁类失败，未做 AI 分析：{project.path} 分支 {ref} {sha[:8]}\n"
+            f"命中：{detail}",
             reason="ci_failed",
         )
         return

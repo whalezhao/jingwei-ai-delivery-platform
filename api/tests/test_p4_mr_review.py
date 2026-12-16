@@ -126,9 +126,9 @@ async def test_enqueue_partial_hit_only_matching_files(client, db, seeded, monke
     await _enqueue_mr_review_if_needed(seeded["group"].id, seeded["project"].gitlab_project_id, _mr_payload())
     n_after = len((await db.scalars(select(RunnerTask).where(RunnerTask.type == "mr_review"))).all())
     assert n_before == n_after == 1
-    # 评审开始播报：首次入队有留痕；同 sha 第二次被唯一约束挡下，不重复播报
+    # 口径 A：评审开始不再播报
     started = (await db.scalars(select(NotifyLog).where(NotifyLog.reason == "mr_review_started"))).all()
-    assert len(started) == 1 and "代码评审开始" in started[0].content and "!7" in started[0].content
+    assert started == []
 
 
 async def test_enqueue_retries_failed_review(client, db, seeded, monkeypatch):
@@ -252,9 +252,10 @@ async def test_finish_mr_review_idempotent_row_gate_comment(client, db, seeded, 
     assert rv.verdict == "approve" and rv.commented is True
     assert rv.gate == "ci:running"  # 取 id 最大的 pipeline，非 success → 未绿
     assert len(notes) == 1 and "✅ 可批准" in notes[0] and "待 CI 转绿" in notes[0]
-    # 评审结论 octo 双通道：留痕含结论与 CI 门禁（本用例无 dev 任务 → 不 @ 人）
+    # approve 不再单发群消息（并入每天 09:00 汇总），GitLab 评论仍照发
     reviewed = (await db.scalars(select(NotifyLog).where(NotifyLog.reason == "mr_reviewed"))).all()
-    assert any("代码评审结论" in l.content and "!7" in l.content and "转绿后自动放行" in l.content for l in reviewed)
+    assert reviewed == []
+    assert len(notes) == 1
 
 
 async def test_finish_mr_review_ci_green_no_gate(client, db, seeded, monkeypatch):

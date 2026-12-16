@@ -260,11 +260,8 @@ async def _send(
 
 
 async def notify_batch_started(db: AsyncSession, batch: RunBatch) -> None:
-    if batch.trigger == "deployment":
-        # 一次部署会同时起多个批次，逐条“测试开始”会刷屏；由 vega 的一条汇总消息替代
-        return
-    for group, bucket, people in (await _targets(db, batch)).values():
-        await _send(db, group, people, build_started_text(batch, bucket), "qa_run_started")
+    # 口径 A：测试开始不需要人动手，不再发群；结果通知（notify_batch_finished）保持不变
+    return
 
 
 async def notify_batch_finished(db: AsyncSession, batch: RunBatch) -> None:

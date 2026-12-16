@@ -1,7 +1,8 @@
-"""CI 失败告警去噪：环境/流程类静默、代码类照发、拉取失败退回旧行为、30 分钟去重。"""
+"""CI 失败告警去噪：环境/流程/规范门禁类静默、构建测试类照发、拉取失败退回旧行为、30 分钟去重。"""
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 
 import pytest
@@ -99,6 +100,94 @@ async def test_env_patterns_silent(db, seeded, monkeypatch, extra, trace):
     )
     await jobs_mod.ci_failure_analysis(db, seeded["group"], seeded["project"], _payload(seeded))
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    "name,stage",
+    [
+        ("Git-Lint", "lint"),
+        ("eslint", "Quality-Gate"),
+        ("commitlint", "check"),
+        ("rule-check", "verify"),
+    ],
+)
+async def test_lint_job_silent(db, seeded, monkeypatch, caplog, name, stage):
+    calls = []
+    _patch_notify(monkeypatch, calls)
+    _forbid_llm(monkeypatch)
+    _patch_gitlab(
+        monkeypatch,
+        [{"id": 1, "name": name, "stage": stage, "status": "failed"}],
+        {1: "prettier: code style issues found"},
+    )
+    with caplog.at_level(logging.INFO, logger="vega.jobs"):
+        await jobs_mod.ci_failure_analysis(
+            db, seeded["group"], seeded["project"], _payload(seeded, ref=f"feature/{stage}")
+        )
+    assert calls == []
+    assert "ci lint skipped" in caplog.text and "kind=lint" in caplog.text
+
+
+async def test_lint_plus_build_still_alerts(db, seeded, monkeypatch):
+    """lint 和构建同时失败：构建那半边必须照常分析告警，不能整条静默。"""
+    calls = []
+    _patch_notify(monkeypatch, calls)
+
+    async def fake_llm(prompt, **kw):
+        return "根因：编译失败"
+
+    monkeypatch.setattr(jobs_mod, "ask_llm", fake_llm)
+    _patch_gitlab(
+        monkeypatch,
+        [
+            {"id": 1, "name": "eslint", "stage": "lint", "status": "failed"},
+            {"id": 2, "name": "build", "stage": "build", "status": "failed"},
+        ],
+        {1: "style error", 2: "error TS1005"},
+    )
+    await jobs_mod.ci_failure_analysis(
+        db, seeded["group"], seeded["project"], _payload(seeded, ref="feature/lint-build")
+    )
+    assert len(calls) == 1 and "根因：编译失败" in calls[0]["content"]
+
+
+async def test_lint_warn_mode_sends_one_line(db, seeded, monkeypatch):
+    calls = []
+    _patch_notify(monkeypatch, calls)
+    _forbid_llm(monkeypatch)
+    monkeypatch.setattr(get_settings(), "ci_noise_silent", False)
+    _patch_gitlab(
+        monkeypatch,
+        [{"id": 1, "name": "eslint", "stage": "lint", "status": "failed"}],
+        {1: "style error"},
+    )
+    await jobs_mod.ci_failure_analysis(
+        db, seeded["group"], seeded["project"], _payload(seeded, ref="feature/lint-warn")
+    )
+    assert len(calls) == 1
+    assert "规范门禁类失败，未做 AI 分析" in calls[0]["content"]
+    assert calls[0]["mention"] == []
+
+
+async def test_failure_kind_logged(db, seeded, monkeypatch, caplog):
+    """每次失败都记一条分类结果：env / lint / build-test / unknown。"""
+    calls = []
+    _patch_notify(monkeypatch, calls)
+
+    async def fake_llm(prompt, **kw):
+        return "根因：编译错误"
+
+    monkeypatch.setattr(jobs_mod, "ask_llm", fake_llm)
+    _patch_gitlab(
+        monkeypatch,
+        [{"id": 1, "name": "build", "stage": "build", "status": "failed"}],
+        {1: "error TS1005"},
+    )
+    with caplog.at_level(logging.INFO, logger="vega.jobs"):
+        await jobs_mod.ci_failure_analysis(
+            db, seeded["group"], seeded["project"], _payload(seeded, ref="feature/kind")
+        )
+    assert "kind=build-test" in caplog.text
 
 
 async def test_code_failure_alerts_with_llm(db, seeded, monkeypatch):

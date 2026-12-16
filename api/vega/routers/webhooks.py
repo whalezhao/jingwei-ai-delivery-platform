@@ -2,8 +2,8 @@
 
 组识别靠 X-Gitlab-Token 与各组 webhook_secret 比对（单一地址没有 group_id 路径段）。
 事件路由（13.12 语义）：
-- Push Hook → 群播报 + @推送人
-- Merge Request Hook → open 播报；update（新推送）若命中项目 audit_prefixes → 入队 AI 初审；
+- Push Hook → 只落库，不播报（提交统计由定时任务扫描）
+- Merge Request Hook → update（新推送）若命中项目 audit_prefixes → 入队 AI 初审；
   merge / close 动作当场收尾任务并播报（13.12 有时不发 merge，merge_poll 轮询兜底）
 - Pipeline Hook → success 静默；failed → 后台 LLM 根因分析 → @提交人
 - Deployment Hook → success 落 deploy_event（去重）→ 后台匹配待测需求并触发 QA 测试
@@ -44,7 +44,6 @@ from ..models import (
     System,
     utcnow,
 )
-from ..notify import merge_mentions, notify, project_owners
 from ..person_links import gitlab_username_for, person_by_gitlab
 from ..queue import enqueue
 
@@ -89,7 +88,7 @@ async def gitlab_webhook(
 
     try:
         if x_gitlab_event == "Push Hook":
-            await _on_push(db, group, payload)
+            pass  # 推送不再播报；事件已落库，提交统计由 collect_day 扫描
         elif x_gitlab_event == "Merge Request Hook":
             await _on_mr(db, group, payload, background)
         elif x_gitlab_event == "Pipeline Hook":
@@ -103,49 +102,10 @@ async def gitlab_webhook(
     return {"ok": True}
 
 
-async def _on_push(db: AsyncSession, group: DevGroup, payload: dict) -> None:
-    n = payload.get("total_commits_count", 0)
-    if n == 0 and payload.get("after", "").rstrip("0") == "":
-        return  # 纯分支删除/空推送静默
-    user_email = payload.get("user_email")
-    person = await person_by_gitlab(db, group, email=user_email, username=payload.get("user_name"))
-    project = await db.scalar(
-        select(System).where(
-            System.group_id == group.id,
-            System.gitlab_project_id == _project_id(payload),
-        )
-    )
-    pname = project.path if project else (payload.get("project") or {}).get("path_with_namespace", "?")
-    branch = (payload.get("ref") or "").removeprefix("refs/heads/")
-    await notify(
-        db,
-        group,
-        f"🚀 {payload.get('user_name', '?')} 推送 {n} 个提交到 {pname}（{branch}）",
-        reason="push",
-        mention=[person] if person else None,
-    )
-
-
 async def _on_mr(db: AsyncSession, group: DevGroup, payload: dict, background: BackgroundTasks) -> None:
     attrs = payload.get("object_attributes") or {}
     action = attrs.get("action")
-    if action in ("open", "reopen"):
-        author = payload.get("author") or {}
-        person = await person_by_gitlab(db, group, email=author.get("email"), username=author.get("username"))
-        project = await db.scalar(
-            select(System).where(System.group_id == group.id, System.gitlab_project_id == _project_id(payload))
-        )
-        pname = project.path if project else "?"
-        owners = await project_owners(db, project.id) if project else []
-        await notify(
-            db,
-            group,
-            f"📋 新 MR !{attrs.get('iid')}《{attrs.get('title')}》\n"
-            f"{attrs.get('source_branch')} → {attrs.get('target_branch')}（{pname}，by {author.get('name', '?')}）",
-            reason="mr_opened",
-            mention=merge_mentions(person, *owners),
-        )
-    elif action in ("merge", "close"):
+    if action in ("merge", "close"):
         # 人工在 GitLab 关闭/合并 MR：当场收尾并播报。只靠 merge_poll 兜底时，
         # 任务创建人和项目负责人最多要等 10 分钟，且 close 事件过去完全没处理。
         await _mark_task_final(
@@ -267,7 +227,6 @@ async def _enqueue_mr_review_if_needed(group_id: int, gitlab_project_id, payload
             reviewer = row.Person if row else None
             if not reviewer and author:
                 reviewer = await person_by_gitlab(s, group, username=author)
-            owners = await project_owners(s, project.id)
             token = decrypt(get_settings().secret_key, group.gitlab_token_enc)
             # 评审也是「这个人提的改动」，用本人配置的模型（p-url/p-api-key 随请求下发）；
             # 外部 MR 匹配不到人时 reviewer 为空，自然落到研发组 → proxy 默认
@@ -299,15 +258,6 @@ async def _enqueue_mr_review_if_needed(group_id: int, gitlab_project_id, payload
                     "changed_files": hits,
                 },
                 secrets={"git_token": token, "claude_env": env},
-            )
-            # 评审开始即播报：任务创建人 + 项目负责人一起 @（外部 MR 退回按作者匹配）
-            await notify(
-                s,
-                group,
-                f"🔍 代码评审开始：{project.path} !{iid}《{attrs.get('title') or ''}》\n"
-                f"AI 初审已排队（{len(hits)} 个文件命中审计前缀）",
-                reason="mr_review_started",
-                mention=merge_mentions(reviewer, *owners),
             )
     except Exception:  # noqa: BLE001 初审入队失败不影响 webhook；下个 update 事件还会再试
         log.exception("enqueue mr_review failed")
