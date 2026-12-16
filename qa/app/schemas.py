@@ -507,27 +507,6 @@ class BatchDetailOut(BatchOut):
     gate: dict | None = None
 
 
-class SignoffIn(In):
-    note: str | None = Field(default=None, max_length=500)
-
-
-class SignoffInfo(BaseModel):
-    id: uuid.UUID
-    case_hash: str
-    case_count: int = 0
-    note: str | None = None
-    signed_at: datetime
-    signed_by_name: str | None = None
-
-
-class TaskSignoffOut(BaseModel):
-    signed: bool
-    # 用例按引用存、内容不冻结：签完之后有人改用例，指纹就对不上
-    stale: bool = False
-    current_case_count: int = 0
-    signoff: SignoffInfo | None = None
-
-
 class BatchSignoffInfo(BaseModel):
     id: uuid.UUID
     report_hash: str

@@ -1,11 +1,9 @@
 import uuid
-from datetime import UTC, datetime
 from decimal import Decimal
 
 from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import delete, func, select
 
-from ..case_versions import case_set_hash
 from ..deps import CurrentPerson, DbSession, require_system_access
 from ..environments import resolve_run_environments, snapshot_environment_code
 from ..models import (
@@ -18,20 +16,16 @@ from ..models import (
     System,
     TaskCase,
     TaskFeature,
-    TaskSignoff,
     TestCase,
     TestTask,
 )
 from ..schemas import (
     CaseIdList,
     FeatureIdList,
-    SignoffIn,
-    SignoffInfo,
     TaskCreate,
     TaskIdList,
     TaskListOut,
     TaskOut,
-    TaskSignoffOut,
     TaskUpdate,
 )
 from ..taskstatus import aggregate
@@ -599,106 +593,3 @@ async def set_task_features(
     task.system_id = min(system_ids)
     await db.commit()
     return {"count": len(body.feature_ids), "case_count": case_count}
-
-# --------------------------------------------------------------------- 人工签名
-
-
-def _signoff_info(row, signer_name: str | None) -> SignoffInfo:
-    return SignoffInfo(
-        id=row.id,
-        case_hash=row.case_hash,
-        case_count=row.case_count,
-        note=row.note,
-        signed_at=row.signed_at,
-        signed_by_name=signer_name,
-    )
-
-
-async def _active_signoff(db, task_id: uuid.UUID) -> TaskSignoff | None:
-    return (
-        await db.execute(
-            select(TaskSignoff)
-            .where(TaskSignoff.task_id == task_id, TaskSignoff.revoked_at.is_(None))
-            .order_by(TaskSignoff.signed_at.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-
-
-async def _signoff_view(db, task_id: uuid.UUID) -> TaskSignoffOut:
-    row = await _active_signoff(db, task_id)
-    current_hash, current_count = await case_set_hash(db, task_id)
-    info = None
-    if row is not None:
-        signer = await db.get(Person, row.signed_by) if row.signed_by else None
-        info = _signoff_info(row, signer.name if signer else None)
-    return TaskSignoffOut(
-        signed=row is not None,
-        # 任务里的用例是按引用存的、内容不冻结，签名之后只要有人用了例，
-        # 指纹就对不上 —— 这时签名不能再当作有效
-        stale=bool(row is not None and row.case_hash != current_hash),
-        current_case_count=current_count,
-        signoff=info,
-    )
-
-
-@router.get("/api/tasks/{task_id}/signoff", response_model=TaskSignoffOut)
-async def get_task_signoff(
-    task_id: uuid.UUID, user: CurrentPerson, db: DbSession
-) -> TaskSignoffOut:
-    await require_task(db, task_id, user)
-    return await _signoff_view(db, task_id)
-
-
-@router.post("/api/tasks/{task_id}/signoff", response_model=TaskSignoffOut)
-async def sign_task(
-    task_id: uuid.UUID, body: SignoffIn, user: CurrentPerson, db: DbSession
-) -> TaskSignoffOut:
-    """人工签名：把「谁、何时、审的是哪版用例」钉下来。
-
-    要系统写权限 —— 签名是替系统背书，不是随手点个赞。
-    """
-    await require_task(db, task_id, user, "member")
-
-    case_hash, case_count = await case_set_hash(db, task_id)
-    if case_count == 0:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "这个任务还没有用例，没什么可签的")
-
-    # 重新签名 = 撤回旧的 + 记一条新的：历史留着，不覆盖
-    now = datetime.now(UTC)
-    for old in (
-        await db.execute(
-            select(TaskSignoff).where(
-                TaskSignoff.task_id == task_id, TaskSignoff.revoked_at.is_(None)
-            )
-        )
-    ).scalars():
-        old.revoked_at = now
-        old.revoked_by = user.id
-
-    db.add(
-        TaskSignoff(
-            task_id=task_id,
-            case_hash=case_hash,
-            case_count=case_count,
-            note=body.note,
-            signed_by=user.id,
-        )
-    )
-    await db.commit()
-    return await _signoff_view(db, task_id)
-
-
-@router.post("/api/tasks/{task_id}/signoff/revoke", response_model=TaskSignoffOut)
-async def revoke_task_signoff(
-    task_id: uuid.UUID, user: CurrentPerson, db: DbSession
-) -> TaskSignoffOut:
-    """撤回签名。不删记录 —— 撤回过这件事本身也要留痕。"""
-    await require_task(db, task_id, user, "member")
-    row = await _active_signoff(db, task_id)
-    if row is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "当前没有生效的签名")
-    row.revoked_at = datetime.now(UTC)
-    row.revoked_by = user.id
-    await db.commit()
-    return await _signoff_view(db, task_id)

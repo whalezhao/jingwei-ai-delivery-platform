@@ -413,25 +413,25 @@ def _new_tables() -> None:
                 ["task_id", "case_id"],
                 ["qa_task_cases.task_id", "qa_task_cases.case_id"],
                 ondelete="CASCADE",
-                name="fk_qa_task_case_deps_case",
+                name="fk_qa_task_case_dependencies_case",
             ),
             sa.ForeignKeyConstraint(
                 ["task_id", "depends_on_case_id"],
                 ["qa_task_cases.task_id", "qa_task_cases.case_id"],
                 ondelete="CASCADE",
-                name="fk_qa_task_case_deps_dep",
+                name="fk_qa_task_case_dependencies_dep",
             ),
             sa.CheckConstraint(
-                "case_id <> depends_on_case_id", name="ck_qa_task_case_deps_no_self"
+                "case_id <> depends_on_case_id", name="ck_qa_task_case_dependencies_no_self"
             ),
             sa.PrimaryKeyConstraint(
                 "task_id", "case_id", "depends_on_case_id", name="qa_task_case_dependencies_pkey"
             ),
         )
         op.create_index(
-            "ix_qa_task_case_deps_dep",
+            "ix_qa_task_case_dependencies_task",
             "qa_task_case_dependencies",
-            ["task_id", "depends_on_case_id"],
+            ["task_id"],
         )
 
     if "qa_run_dependencies" not in tables:
@@ -507,9 +507,9 @@ def _new_tables() -> None:
             sa.Column("id", PGUUID(as_uuid=True), nullable=False),
             sa.Column("batch_id", PGUUID(as_uuid=True), nullable=False),
             sa.Column("report_hash", sa.String(64), nullable=False),
-            sa.Column("case_count", sa.Integer()),
-            sa.Column("passed", sa.Integer()),
-            sa.Column("failed", sa.Integer()),
+            sa.Column("case_count", sa.Integer(), nullable=False),
+            sa.Column("passed", sa.Integer(), nullable=False),
+            sa.Column("failed", sa.Integer(), nullable=False),
             sa.Column("note", sa.Text()),
             sa.Column("signed_by", sa.Integer()),
             sa.Column(

@@ -1,7 +1,42 @@
--- 由 aster-qa 迁移带来的新增表（qa/migrations/_pending）
--- 说明：vega 的 qa 用 alembic（qa_alembic_version），本文件是待 core 归并进 versions/ 的 DDL 草稿。
--- 全部 IF NOT EXISTS，可在 246 现有库（qa0001..qa0007 已应用）上原地执行，不删表不丢数据。
+"""落库 aster-qa 新表（特性/编排线剩余 16 张），替代 _pending 里的 SQL 草稿。
 
+Revision ID: qa0009astertables
+Revises: qa0008coresync
+
+qa0008（core 线）已建 qa_task_case_dependencies / qa_task_signoffs /
+qa_batch_report_signoffs / qa_run_dependencies / qa_environment_probes；
+这里补齐 features 线（PR #32）模型对应的其余 16 张表。全部 IF NOT EXISTS，
+在已有 qa0007 的库和全新库上都能重复执行。
+"""
+
+import sqlalchemy as sa
+from alembic import op
+
+revision = "qa0009astertables"
+down_revision = "qa0008coresync"
+branch_labels = None
+depends_on = None
+
+NEW_TABLES = (
+    "qa_case_flows",
+    "qa_case_flow_versions",
+    "qa_case_flow_nodes",
+    "qa_case_flow_edges",
+    "qa_environment_data_sources",
+    "qa_project_session_configs",
+    "qa_project_session_states",
+    "qa_project_files",
+    "qa_iterations",
+    "qa_tags",
+    "qa_task_tags",
+    "qa_task_schedules",
+    "qa_webhooks",
+    "qa_webhook_deliveries",
+    "qa_case_ai_drafts",
+    "qa_external_links",
+)
+
+DDL = """\
 CREATE TABLE IF NOT EXISTS qa_case_flows (
 	id UUID NOT NULL, 
 	system_id INTEGER NOT NULL, 
@@ -19,6 +54,7 @@ CREATE TABLE IF NOT EXISTS qa_case_flows (
 	FOREIGN KEY(created_by) REFERENCES person (id) ON DELETE SET NULL, 
 	FOREIGN KEY(updated_by) REFERENCES person (id) ON DELETE SET NULL
 );
+
 CREATE INDEX IF NOT EXISTS ix_qa_case_flows_system ON qa_case_flows (system_id);
 
 CREATE TABLE IF NOT EXISTS qa_case_flow_versions (
@@ -39,6 +75,7 @@ CREATE TABLE IF NOT EXISTS qa_case_flow_versions (
 	FOREIGN KEY(flow_id) REFERENCES qa_case_flows (id) ON DELETE CASCADE, 
 	FOREIGN KEY(created_by) REFERENCES person (id) ON DELETE SET NULL
 );
+
 CREATE INDEX IF NOT EXISTS ix_qa_case_flow_versions_flow ON qa_case_flow_versions (flow_id, version_no);
 
 CREATE TABLE IF NOT EXISTS qa_case_flow_nodes (
@@ -53,6 +90,7 @@ CREATE TABLE IF NOT EXISTS qa_case_flow_nodes (
 	FOREIGN KEY(flow_id) REFERENCES qa_case_flows (id) ON DELETE CASCADE, 
 	FOREIGN KEY(case_id) REFERENCES qa_test_cases (id) ON DELETE CASCADE
 );
+
 CREATE INDEX IF NOT EXISTS ix_qa_case_flow_nodes_case ON qa_case_flow_nodes (case_id);
 
 CREATE TABLE IF NOT EXISTS qa_case_flow_edges (
@@ -64,18 +102,8 @@ CREATE TABLE IF NOT EXISTS qa_case_flow_edges (
 	CONSTRAINT fk_qa_case_flow_edges_node FOREIGN KEY(flow_id, case_id) REFERENCES qa_case_flow_nodes (flow_id, case_id) ON DELETE CASCADE, 
 	CONSTRAINT fk_qa_case_flow_edges_dep FOREIGN KEY(flow_id, depends_on_case_id) REFERENCES qa_case_flow_nodes (flow_id, case_id) ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS ix_qa_case_flow_edges_dep ON qa_case_flow_edges (depends_on_case_id);
 
-CREATE TABLE IF NOT EXISTS qa_task_case_dependencies (
-	task_id UUID NOT NULL, 
-	case_id UUID NOT NULL, 
-	depends_on_case_id UUID NOT NULL, 
-	PRIMARY KEY (task_id, case_id, depends_on_case_id), 
-	CONSTRAINT ck_qa_task_case_dependencies_no_self CHECK (case_id <> depends_on_case_id), 
-	CONSTRAINT fk_qa_task_case_dependencies_case FOREIGN KEY(task_id, case_id) REFERENCES qa_task_cases (task_id, case_id) ON DELETE CASCADE, 
-	CONSTRAINT fk_qa_task_case_dependencies_dep FOREIGN KEY(task_id, depends_on_case_id) REFERENCES qa_task_cases (task_id, case_id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS ix_qa_task_case_dependencies_task ON qa_task_case_dependencies (task_id);
+CREATE INDEX IF NOT EXISTS ix_qa_case_flow_edges_dep ON qa_case_flow_edges (depends_on_case_id);
 
 CREATE TABLE IF NOT EXISTS qa_environment_data_sources (
 	id UUID NOT NULL, 
@@ -99,6 +127,7 @@ CREATE TABLE IF NOT EXISTS qa_environment_data_sources (
 	CONSTRAINT ck_qa_environment_data_sources_dialect CHECK (dialect IN ('mysql', 'oceanbase', 'postgres')), 
 	FOREIGN KEY(environment_id) REFERENCES qa_project_environments (id) ON DELETE CASCADE
 );
+
 CREATE INDEX IF NOT EXISTS ix_qa_environment_data_sources_env ON qa_environment_data_sources (environment_id);
 
 CREATE TABLE IF NOT EXISTS qa_project_session_configs (
@@ -122,6 +151,7 @@ CREATE TABLE IF NOT EXISTS qa_project_session_configs (
 	FOREIGN KEY(created_by) REFERENCES person (id) ON DELETE SET NULL, 
 	FOREIGN KEY(updated_by) REFERENCES person (id) ON DELETE SET NULL
 );
+
 CREATE INDEX IF NOT EXISTS ix_qa_project_session_configs_project ON qa_project_session_configs (project_id);
 
 CREATE TABLE IF NOT EXISTS qa_project_session_states (
@@ -143,6 +173,7 @@ CREATE TABLE IF NOT EXISTS qa_project_session_states (
 	FOREIGN KEY(login_case_id) REFERENCES qa_test_cases (id) ON DELETE SET NULL, 
 	FOREIGN KEY(login_case_version_id) REFERENCES qa_test_case_versions (id) ON DELETE SET NULL
 );
+
 CREATE INDEX IF NOT EXISTS ix_qa_project_session_states_project ON qa_project_session_states (project_id);
 
 CREATE TABLE IF NOT EXISTS qa_project_files (
@@ -165,7 +196,9 @@ CREATE TABLE IF NOT EXISTS qa_project_files (
 	FOREIGN KEY(environment_id) REFERENCES qa_project_environments (id) ON DELETE CASCADE, 
 	FOREIGN KEY(created_by) REFERENCES person (id) ON DELETE SET NULL
 );
+
 CREATE INDEX IF NOT EXISTS ix_qa_project_files_environment ON qa_project_files (environment_id);
+
 CREATE INDEX IF NOT EXISTS ix_qa_project_files_project ON qa_project_files (project_id);
 
 CREATE TABLE IF NOT EXISTS qa_iterations (
@@ -183,6 +216,7 @@ CREATE TABLE IF NOT EXISTS qa_iterations (
 	CONSTRAINT ck_qa_iterations_status CHECK (status IN ('planned', 'active', 'released', 'archived')), 
 	FOREIGN KEY(system_id) REFERENCES dev_system (id) ON DELETE CASCADE
 );
+
 CREATE INDEX IF NOT EXISTS ix_qa_iterations_system ON qa_iterations (system_id);
 
 CREATE TABLE IF NOT EXISTS qa_tags (
@@ -199,7 +233,9 @@ CREATE TABLE IF NOT EXISTS qa_tags (
 	FOREIGN KEY(system_id) REFERENCES dev_system (id) ON DELETE CASCADE, 
 	FOREIGN KEY(iteration_id) REFERENCES qa_iterations (id) ON DELETE SET NULL
 );
+
 CREATE INDEX IF NOT EXISTS ix_qa_tags_iteration ON qa_tags (iteration_id);
+
 CREATE INDEX IF NOT EXISTS ix_qa_tags_system ON qa_tags (system_id);
 
 CREATE TABLE IF NOT EXISTS qa_task_tags (
@@ -211,42 +247,6 @@ CREATE TABLE IF NOT EXISTS qa_task_tags (
 	FOREIGN KEY(task_id) REFERENCES qa_test_tasks (id) ON DELETE CASCADE, 
 	FOREIGN KEY(tag_id) REFERENCES qa_tags (id) ON DELETE CASCADE
 );
-
-CREATE TABLE IF NOT EXISTS qa_task_signoffs (
-	id UUID NOT NULL, 
-	task_id UUID NOT NULL, 
-	case_hash VARCHAR(64) NOT NULL, 
-	case_count INTEGER NOT NULL, 
-	note TEXT, 
-	signed_by INTEGER, 
-	signed_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL, 
-	revoked_at TIMESTAMP WITH TIME ZONE, 
-	revoked_by INTEGER, 
-	PRIMARY KEY (id), 
-	FOREIGN KEY(task_id) REFERENCES qa_test_tasks (id) ON DELETE CASCADE, 
-	FOREIGN KEY(signed_by) REFERENCES person (id) ON DELETE SET NULL, 
-	FOREIGN KEY(revoked_by) REFERENCES person (id) ON DELETE SET NULL
-);
-CREATE INDEX IF NOT EXISTS ix_qa_task_signoffs_task ON qa_task_signoffs (task_id);
-
-CREATE TABLE IF NOT EXISTS qa_batch_report_signoffs (
-	id UUID NOT NULL, 
-	batch_id UUID NOT NULL, 
-	report_hash VARCHAR(64) NOT NULL, 
-	case_count INTEGER NOT NULL, 
-	passed INTEGER NOT NULL, 
-	failed INTEGER NOT NULL, 
-	note TEXT, 
-	signed_by INTEGER, 
-	signed_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL, 
-	revoked_at TIMESTAMP WITH TIME ZONE, 
-	revoked_by INTEGER, 
-	PRIMARY KEY (id), 
-	FOREIGN KEY(batch_id) REFERENCES qa_run_batches (id) ON DELETE CASCADE, 
-	FOREIGN KEY(signed_by) REFERENCES person (id) ON DELETE SET NULL, 
-	FOREIGN KEY(revoked_by) REFERENCES person (id) ON DELETE SET NULL
-);
-CREATE INDEX IF NOT EXISTS ix_qa_batch_report_signoffs_batch ON qa_batch_report_signoffs (batch_id);
 
 CREATE TABLE IF NOT EXISTS qa_task_schedules (
 	id UUID NOT NULL, 
@@ -270,6 +270,7 @@ CREATE TABLE IF NOT EXISTS qa_task_schedules (
 	FOREIGN KEY(last_batch_id) REFERENCES qa_run_batches (id) ON DELETE SET NULL, 
 	FOREIGN KEY(created_by) REFERENCES person (id) ON DELETE SET NULL
 );
+
 CREATE INDEX IF NOT EXISTS ix_qa_task_schedules_due ON qa_task_schedules (enabled, next_run_at);
 
 CREATE TABLE IF NOT EXISTS qa_webhooks (
@@ -290,6 +291,7 @@ CREATE TABLE IF NOT EXISTS qa_webhooks (
 	FOREIGN KEY(system_id) REFERENCES dev_system (id) ON DELETE CASCADE, 
 	FOREIGN KEY(created_by) REFERENCES person (id) ON DELETE SET NULL
 );
+
 CREATE INDEX IF NOT EXISTS ix_qa_webhooks_system ON qa_webhooks (system_id);
 
 CREATE TABLE IF NOT EXISTS qa_webhook_deliveries (
@@ -308,7 +310,9 @@ CREATE TABLE IF NOT EXISTS qa_webhook_deliveries (
 	PRIMARY KEY (id), 
 	FOREIGN KEY(webhook_id) REFERENCES qa_webhooks (id) ON DELETE CASCADE
 );
+
 CREATE INDEX IF NOT EXISTS ix_qa_webhook_deliveries_due ON qa_webhook_deliveries (status, next_attempt_at);
+
 CREATE INDEX IF NOT EXISTS ix_qa_webhook_deliveries_hook ON qa_webhook_deliveries (webhook_id, created_at);
 
 CREATE TABLE IF NOT EXISTS qa_case_ai_drafts (
@@ -327,6 +331,7 @@ CREATE TABLE IF NOT EXISTS qa_case_ai_drafts (
 	FOREIGN KEY(case_id) REFERENCES qa_test_cases (id) ON DELETE CASCADE, 
 	FOREIGN KEY(feature_id) REFERENCES qa_features (id) ON DELETE CASCADE
 );
+
 CREATE INDEX IF NOT EXISTS ix_qa_case_ai_drafts_person ON qa_case_ai_drafts (person_id);
 
 CREATE TABLE IF NOT EXISTS qa_external_links (
@@ -344,4 +349,26 @@ CREATE TABLE IF NOT EXISTS qa_external_links (
 	CONSTRAINT uq_qa_external_links_external UNIQUE (system_id, provider, external_type, external_id), 
 	FOREIGN KEY(system_id) REFERENCES dev_system (id) ON DELETE CASCADE
 );
+
 CREATE INDEX IF NOT EXISTS ix_qa_external_links_local ON qa_external_links (local_type, local_id);
+"""
+
+
+def _statements() -> list[str]:
+    return [s.strip() for s in DDL.split(";") if s.strip()]
+
+
+def _tables() -> set[str]:
+    return set(sa.inspect(op.get_bind()).get_table_names())
+
+
+def upgrade() -> None:
+    for statement in _statements():
+        op.execute(statement)
+
+
+def downgrade() -> None:
+    # 逆序删，先删引用方；只删本次新增的表
+    for table in reversed(NEW_TABLES):
+        if table in _tables():
+            op.drop_table(table)

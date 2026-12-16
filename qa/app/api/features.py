@@ -4,6 +4,7 @@ import uuid
 
 from fastapi import APIRouter, HTTPException, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
 from ..deps import (
     CurrentPerson,
@@ -150,8 +151,24 @@ async def update_feature(
 @router.delete("/api/features/{feature_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_feature(feature_id: uuid.UUID, user: CurrentPerson, db: DbSession) -> None:
     feature = await require_feature_access(db, feature_id, user, "admin")
+    child = (
+        await db.execute(
+            select(Feature.id).where(Feature.parent_id == feature_id).limit(1)
+        )
+    ).first()
+    if child is not None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "该功能下还有子功能，请先删除或移走子功能"
+        )
     await db.delete(feature)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        # 并发下刚挂上子功能：数据库 FK 兜底，仍然按业务错误返回
+        await db.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "该功能下还有子功能，请先删除或移走子功能"
+        ) from exc
 
 
 @router.get("/api/systems/{system_id}/features/case-counts")
