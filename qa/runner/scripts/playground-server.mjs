@@ -446,12 +446,24 @@ function killGroup(proc, signal) {
   }
 }
 
+const LOGIN_TIMEOUT_DEFAULT_MS = 240_000;
+const LOGIN_TIMEOUT_MIN_MS = 30_000;
+const LOGIN_TIMEOUT_MAX_MS = 20 * 60 * 1000;
+
+// 登录超时来自请求体，必须先夹到固定区间再交给 setTimeout：
+// 这里刻意用显式分段返回常量，不用 Math.min/Math.max 透传入参 ——
+// 透传会让 CodeQL 的 js/resource-exhaustion 认为定时器时长仍由调用方控制。
+function loginTimeoutMs(raw) {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return LOGIN_TIMEOUT_DEFAULT_MS;
+  if (value < LOGIN_TIMEOUT_MIN_MS) return LOGIN_TIMEOUT_MIN_MS;
+  if (value > LOGIN_TIMEOUT_MAX_MS) return LOGIN_TIMEOUT_MAX_MS;
+  return value;
+}
+
 function runLoginCase(payload) {
   if (loginRuns.size >= LOGIN_CONCURRENCY) return null;
-  const timeoutMs = Math.min(
-    20 * 60 * 1000,
-    Math.max(30_000, Number(payload.timeoutMs || 240_000)),
-  );
+  const timeoutMs = loginTimeoutMs(payload.timeoutMs);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-login-'));
   const savePath = path.join(tmpDir, 'storage-out.json');
   let storageStatePath = null;
@@ -680,8 +692,10 @@ const server = http.createServer(async (req, res) => {
     res.statusCode = 404;
     res.end(JSON.stringify({ error: 'not found' }));
   } catch (error) {
+    // 详情只进容器日志，不回给调用方：异常消息可能带路径/栈信息（CodeQL js/stack-trace-exposure）
+    console.error('[playground] request failed:', error);
     res.statusCode = 500;
-    res.end(JSON.stringify({ error: String(error?.message ?? error) }));
+    res.end(JSON.stringify({ error: 'internal error, see playground container logs' }));
   }
 });
 
