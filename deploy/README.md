@@ -10,6 +10,9 @@
 | `api` | FastAPI，容器内 8000，不对外暴露 |
 | `web` | nginx 托管前端 + 反代 `/api` `/webhooks`，宿主机 `8180` |
 | `runner` | 可选（`--profile runner`），执行 claude 的节点；工具链全在镜像里 |
+| `qa-api` | 测试域 API，容器内 8000，宿主机 `8100`；与 vega 共库，只建 `qa_*` 表 |
+| `qa-worker` | 测试域执行器（Python + Node + Chromium），长任务，独立进程 |
+| `playground*` | 可选（`--profile qa-playground`），三台调试台容器，host 网络，各 8G/4 核上限 |
 
 ## 前置
 
@@ -83,9 +86,58 @@ docker compose --profile runner up -d --build --no-deps runner
 
 镜像内置：claude CLI、LSP（Python `pyright-langserver` / TypeScript `typescript-language-server` / Java `jdtls` + JRE 25）、code-review-graph、serena、ast-grep、git。code-review-graph 与 serena 的 MCP 条目在 runner 启动时按 `.env` 写入 `CLAUDE_CONFIG_DIR/.claude.json`（即 `/root/.claude-vega/.claude.json`）。全局提示词在 `api/runner-claude.md`，构建时写到 `/root/.claude-vega/CLAUDE.md`。
 
+## 测试域（qa-api / qa-worker / 调试台）
+
+`deploy/remote.sh` 只管 vega 主链路的 api/web/runner（第 3 步 `docker compose build api web runner`），**测试域三件套不在自动部署范围内**，要单独构建与启动。原因：测试域和 vega 共库，qa 侧迁移一执行就动生产表结构，必须由人确认时机。
+
+```bash
+cd <部署目录>
+bash deploy/remote.sh --yes                      # 先按常规流程部署 vega（可选）
+docker compose build qa-api qa-worker            # 首次/升级测试域时构建；worker 镜像约 1.5GB
+docker compose up -d qa-api qa-worker            # qa-api 起来时自动 alembic upgrade head
+docker compose logs -f qa-api | head -50         # 看迁移与启动日志
+docker compose --profile qa-playground up -d     # 需要调试台时再起三个容器
+```
+
+构建期如果机器上开了代理（`~/.docker/config.json` 里有 `proxies.default`），docker 会把它注入构建容器；代理监听 `127.0.0.1` 时构建容器里连不通，表现为 `pip install uv` / `apt-get update` 全部 `Connection refused`。绕法：临时用一份去掉了 `proxies` 的 docker 配置构建，例如 `cp -R ~/.docker /tmp/dockercfg`、删掉 `/tmp/dockercfg/config.json` 的 `proxies` 键，再 `DOCKER_CONFIG=/tmp/dockercfg docker compose build qa-api qa-worker`。
+
+卷与共享要求（两容器必须挂同一份，否则功能静默失效）：
+
+| 卷 | 挂载点 | 说明 |
+|---|---|---|
+| `qa-run-artifacts` | `/app/runner/.runs` | 执行产物是权威，qa-api 托管报告与截图 |
+| `qa-midscene` | `/app/runner/midscene_run` | AI 缓存，跨 run 共享，playground 也挂 |
+| `qa-test-assets` | `/app/assets` | 测试文件库：上传的附件执行时按名字取 |
+
+端口：`8100`（qa-api）、`5801/5811/5821`（调试台控制端口）、`19000+/19010+/19020+`（每个容器 10 个槽位的 UI 端口）。调试台用 host 网络，三个容器合计最多约 24G 内存与 12 核，机器扛不住时用 `PLAYGROUND_MEM_LIMIT` / `PLAYGROUND_CPUS` 调小，或先 `docker compose --profile qa-playground down` 关掉。
+
+配置要点：
+
+- `QA_ENVIRONMENT_SECRET_KEY` 是测试环境变量的加密密钥，**上线后不可更换**（换了已存的环境密钥全解不开）；vega 侧另有 `VEGA_SECRET_KEY`，两边要一致。
+- `QA_PUBLIC_BASE_URL` 填浏览器能访问到的 qa-api 地址（报告/附件链接用它拼绝对地址）。
+- `PLAYGROUND_TOKEN` 控制端口共享令牌；留空则不校验，仅适合内网自用。
+- `MAX_UPLOAD_BYTES` / `MAX_PROJECT_ASSETS_BYTES` / `MAX_DOWNLOAD_BYTES` 按需要调，默认 20MB / 100MB / 50MB。
+- 调试台容器不接数据库：登录/检查用例的配置由 qa-api 随请求传进来。
+
+回滚：
+
+```bash
+docker images | grep aster-qa-(api|worker)        # 找回上一个镜像 ID
+docker tag <旧镜像ID> aster-qa-api:vega            # worker 同理
+docker compose up -d --no-deps qa-api qa-worker    # 只重建这两个，不动 vega 主链路
+```
+
+镜像回滚**不会回滚已经执行的 alembic 迁移**。测试域升级前先备份：
+
+```bash
+pg_dump -h <db-host> -U <user> vega | gzip > vega-$(date +%F)-pre-qa-upgrade.sql.gz
+```
+
+升级后若要真的退回旧 schema，只能用备份恢复（或手写 downgrade SQL），别指望重建旧镜像。升级前把 qa-worker 停掉、等手头 run 结束（`stop_grace_period` 900s），避免旧代码写新表。
+
 ## 数据与备份
 
-卷：`pgdata`（仅内置 PG）、`claude-config`（claude 会话/插件/全局提示词）、`runner-home`、`runner-workspace`（常驻仓库与 worktree）。
+卷：`pgdata`（仅内置 PG）、`claude-config`（claude 会话/插件/全局提示词）、`runner-home`、`runner-workspace`（常驻仓库与 worktree）、`qa-run-artifacts`、`qa-midscene`、`qa-test-assets`（测试域，见上节）。
 
 用外部 PG 时，vega 的数据在数据库主机的卷里，备份也在那边做（连接信息见部署机的 `.env`）：
 

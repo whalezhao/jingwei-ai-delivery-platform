@@ -7,11 +7,13 @@
     "test": "midscene-test"
   },
   "dependencies": {
-    "@midscene/core": "1.17.3",
-    "@midscene/shared": "1.17.3",
-    "@midscene/test": "1.20.1",
-    "@midscene/web": "1.17.3",
+    "@midscene/core": "1.18.2",
+    "@midscene/shared": "1.18.2",
+    "@midscene/test": "1.18.2",
+    "@midscene/web": "1.18.2",
     "@playwright/test": "1.64.1",
+    "mysql2": "^3.24.6",
+    "pg": "^8.23.1",
     "playwright": "1.64.1"
   },
   "overrides": {
@@ -21,5 +23,8 @@
     "glob": "11.1.0",
     "basic-ftp": "6.2.1",
     "@puppeteer/browsers": "3.2.5"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1"
   }
 }

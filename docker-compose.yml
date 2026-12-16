@@ -19,6 +19,53 @@ x-no-proxy: &no-proxy
   NO_PROXY: "*"
   no_proxy: "*"
 
+# 测试域（qa-*）的公共环境：执行产物、AI 缓存、测试文件库、调试台容器池。
+# 只在 QA 服务里展开，vega 主链路不读这些变量。
+x-qa-env: &qa-env
+  <<: *no-proxy
+  DATABASE_URL: ${VEGA_DATABASE_URL:-postgresql+asyncpg://vega:${POSTGRES_PASSWORD:?请在 .env 设置 POSTGRES_PASSWORD}@db:5432/vega}
+  VEGA_SECRET_KEY: ${VEGA_SECRET_KEY:?请在 .env 设置 VEGA_SECRET_KEY}
+  ENVIRONMENT_SECRET_KEY: ${QA_ENVIRONMENT_SECRET_KEY:-dev-environment-key-change-me}
+  # 测试文件库：api 与 worker 必须共享同一个卷，否则上传的附件执行时找不到
+  ASSETS_DIR: /app/assets
+  MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-20971520}
+  MAX_PROJECT_ASSETS_BYTES: ${MAX_PROJECT_ASSETS_BYTES:-104857600}
+  MAX_DOWNLOAD_BYTES: ${MAX_DOWNLOAD_BYTES:-52428800}
+  CASE_TIMEOUT_MS: ${CASE_TIMEOUT_MS:-600000}
+  # 调试台容器池：控制端口:UI 端口基数；每个容器再分 PLAYGROUND_SLOTS 个槽位。
+  # 三个池成员由 --profile qa-playground 启动；不启动时调试台页面不可用，其余功能不受影响。
+  PLAYGROUND_HOST: ${PLAYGROUND_HOST:-host.docker.internal}
+  PLAYGROUND_POOL: ${PLAYGROUND_POOL:-5801:19000,5811:19010,5821:19020}
+  PLAYGROUND_SLOTS: ${PLAYGROUND_SLOTS:-10}
+  # 浏览器访问调试台 UI 用的主机名；留空取请求 Host
+  PLAYGROUND_PUBLIC_HOST: ${PLAYGROUND_PUBLIC_HOST:-}
+  # 控制端口共享令牌（宿主机上其它进程也能看到这些端口）
+  PLAYGROUND_TOKEN: ${PLAYGROUND_TOKEN:-}
+
+# 调试台容器的公共配置（复用 worker 镜像，因为要跑 midscene + 登录用例）；
+# 每个池成员只改控制/UI 端口。用 host 网络，调试时才能访问宿主机的代理和被测内网地址。
+x-qa-playground: &qa-playground
+  image: aster-qa-worker:vega
+  build:
+    context: ./qa
+    dockerfile: Dockerfile.worker
+    args:
+      DEBIAN_MIRROR: ${DEBIAN_MIRROR:-}
+      PLAYWRIGHT_DOWNLOAD_HOST: ${PLAYWRIGHT_DOWNLOAD_HOST:-https://cdn.npmmirror.com/binaries/playwright}
+      UV_INDEX_URL: ${PIP_INDEX_URL:-}
+      NPM_REGISTRY: ${NPM_REGISTRY:-}
+  profiles: ["qa-playground"]
+  restart: unless-stopped
+  network_mode: host
+  init: true
+  # 与 qa-worker 共用 AI 缓存目录，调试重放能命中已执行的步骤
+  volumes:
+    - qa-midscene:/app/runner/midscene_run
+    - qa-test-assets:/app/assets
+  mem_limit: ${PLAYGROUND_MEM_LIMIT:-8g}
+  cpus: ${PLAYGROUND_CPUS:-4}
+  command: ["node", "/app/runner/scripts/playground-server.mjs"]
+
 services:
   # 内置 PG：本地和单机部署默认用它。要复用现成 PG 时，把 .env 的
   # VEGA_DATABASE_URL 指过去，并只启动 api/web/qa-* 这些服务。
@@ -94,10 +141,7 @@ services:
         UV_INDEX_URL: ${PIP_INDEX_URL:-}
     restart: unless-stopped
     environment:
-      <<: *no-proxy
-      DATABASE_URL: ${VEGA_DATABASE_URL:-postgresql+asyncpg://vega:${POSTGRES_PASSWORD:?请在 .env 设置 POSTGRES_PASSWORD}@db:5432/vega}
-      VEGA_SECRET_KEY: ${VEGA_SECRET_KEY:?请在 .env 设置 VEGA_SECRET_KEY}
-      ENVIRONMENT_SECRET_KEY: ${QA_ENVIRONMENT_SECRET_KEY:-dev-environment-key-change-me}
+      <<: *qa-env
       # 测试通知复用 Vega 集成中心的 octo 全局 bot（配置仍以集成中心录入的为准）
       OCTO_API_URL: ${VEGA_OCTO_API_URL:-}
       OCTO_BOT_TOKEN: ${VEGA_OCTO_BOT_TOKEN:-}
@@ -110,8 +154,12 @@ services:
     volumes:
       - qa-run-artifacts:/app/runner/.runs
       - qa-midscene:/app/runner/midscene_run
+      - qa-test-assets:/app/assets
     ports:
       - "${QA_API_PORT:-8100}:8000"
+    # 访问宿主机上的调试台容器（host 网络）
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       api:
         condition: service_healthy
@@ -142,10 +190,7 @@ services:
     restart: unless-stopped
     init: true
     environment:
-      <<: *no-proxy
-      DATABASE_URL: ${VEGA_DATABASE_URL:-postgresql+asyncpg://vega:${POSTGRES_PASSWORD:?请在 .env 设置 POSTGRES_PASSWORD}@db:5432/vega}
-      VEGA_SECRET_KEY: ${VEGA_SECRET_KEY:?请在 .env 设置 VEGA_SECRET_KEY}
-      ENVIRONMENT_SECRET_KEY: ${QA_ENVIRONMENT_SECRET_KEY:-dev-environment-key-change-me}
+      <<: *qa-env
       OCTO_API_URL: ${VEGA_OCTO_API_URL:-}
       OCTO_BOT_TOKEN: ${VEGA_OCTO_BOT_TOKEN:-}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
@@ -159,11 +204,57 @@ services:
     volumes:
       - qa-run-artifacts:/app/runner/.runs
       - qa-midscene:/app/runner/midscene_run
+      - qa-test-assets:/app/assets
     depends_on:
       qa-api:
         condition: service_healthy
     stop_grace_period: 900s
     <<: *logging
+
+  # Midscene Playground 调试容器池（可选：docker compose --profile qa-playground up -d）。
+  # 每个容器单会话、按槽位分配；qa-api 通过 host.docker.internal 调控制端口。
+  # 用 host 网络才能访问宿主机代理与被测内网地址，所以端口直接占宿主机：
+  # 控制端口 5801/5811/5821，UI 端口 19000+/19010+/19020+（与 PLAYGROUND_POOL 对应）。
+  # 三个容器各 8G 内存 / 4 核上限，机器扛不住时用 PLAYGROUND_MEM_LIMIT / PLAYGROUND_CPUS 调。
+  playground:
+    <<: *qa-playground
+    environment:
+      HEADLESS: "true"
+      CHROMIUM_NO_SANDBOX: "1"
+      MIDSCENE_PLAYGROUND_HOST: "0.0.0.0"
+      PLAYGROUND_CONTROL_PORT: "5801"
+      PLAYGROUND_UI_PORT_BASE: "19000"
+      PLAYGROUND_SLOTS: "10"
+      PLAYGROUND_COMPLETED_TIMEOUT_MS: ${PLAYGROUND_COMPLETED_TIMEOUT_MS:-600000}
+      PLAYGROUND_TOKEN: ${PLAYGROUND_TOKEN:-}
+      # 调试容器不接数据库（登录/检查用例的配置全由 qa-api 随请求传进来）
+      VEGA_SECRET_KEY: ${VEGA_SECRET_KEY:?请在 .env 设置 VEGA_SECRET_KEY}
+
+  playground-2:
+    <<: *qa-playground
+    environment:
+      HEADLESS: "true"
+      CHROMIUM_NO_SANDBOX: "1"
+      MIDSCENE_PLAYGROUND_HOST: "0.0.0.0"
+      PLAYGROUND_CONTROL_PORT: "5811"
+      PLAYGROUND_UI_PORT_BASE: "19010"
+      PLAYGROUND_SLOTS: "10"
+      PLAYGROUND_COMPLETED_TIMEOUT_MS: ${PLAYGROUND_COMPLETED_TIMEOUT_MS:-600000}
+      PLAYGROUND_TOKEN: ${PLAYGROUND_TOKEN:-}
+      VEGA_SECRET_KEY: ${VEGA_SECRET_KEY:?请在 .env 设置 VEGA_SECRET_KEY}
+
+  playground-3:
+    <<: *qa-playground
+    environment:
+      HEADLESS: "true"
+      CHROMIUM_NO_SANDBOX: "1"
+      MIDSCENE_PLAYGROUND_HOST: "0.0.0.0"
+      PLAYGROUND_CONTROL_PORT: "5821"
+      PLAYGROUND_UI_PORT_BASE: "19020"
+      PLAYGROUND_SLOTS: "10"
+      PLAYGROUND_COMPLETED_TIMEOUT_MS: ${PLAYGROUND_COMPLETED_TIMEOUT_MS:-600000}
+      PLAYGROUND_TOKEN: ${PLAYGROUND_TOKEN:-}
+      VEGA_SECRET_KEY: ${VEGA_SECRET_KEY:?请在 .env 设置 VEGA_SECRET_KEY}
 
   # 可选：runner 节点。界面里创建节点拿 token 后，填进 .env 再
   #   docker compose --profile runner up -d --build runner
@@ -204,3 +295,4 @@ volumes:
   runner-workspace:
   qa-run-artifacts:
   qa-midscene:
+  qa-test-assets:
