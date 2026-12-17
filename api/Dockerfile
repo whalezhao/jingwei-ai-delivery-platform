@@ -61,7 +61,9 @@ RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && npm cache clean --force
 # document-skills（xlsx/docx/pptx/pdf）的 SKILL.md 写明依赖预装：Python 包装进 /app/.venv
 # （PATH 默认 python）；npm 包已在上一行全局安装，NODE_PATH 让脚本 require 得到。
-RUN --mount=type=cache,target=/root/.cache/uv uv pip install --python /app/.venv/bin/python \
+# 这批依赖不做构建期字节码编译（base 阶段开了 UV_COMPILE_BYTECODE，慢速文件系统上
+# compileall 会超时导致构建失败）；运行时 Python 会按需生成 .pyc。
+RUN --mount=type=cache,target=/root/.cache/uv UV_COMPILE_BYTECODE=0 uv pip install --python /app/.venv/bin/python \
       openpyxl pandas "markitdown[docx]" mammoth python-pptx Pillow defusedxml lxml \
       pypdf pdfplumber pypdfium2 pytesseract pdf2image
 # IS_SANDBOX：claude 以 root 跑 --dangerously-skip-permissions 时的放行开关（容器内即沙箱）
