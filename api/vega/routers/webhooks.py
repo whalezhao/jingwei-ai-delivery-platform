@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import datetime
 import logging
+import re
 
+import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request
 from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -293,32 +295,93 @@ async def _on_pipeline(
     background.add_task(_run)
 
 
-async def _on_deployment(
-    db: AsyncSession, group: DevGroup, payload: dict, background: BackgroundTasks
-) -> None:
-    """部署成功 → 落 deploy_event → 后台匹配待测需求并触发 QA 测试。
+_COMMIT_URL_SHA = re.compile(r"/commit/([0-9a-fA-F]{7,40})(?=[/?#]|$)")
 
-    13.12 的 Deployment Hook：status / environment / deployable{ref, sha}。
-    只认 success、且 ref 在系统配置的分支里；重复事件由唯一键挡住。
-    """
-    if payload.get("status") != "success":
-        return
-    project = await db.scalar(
-        select(System).where(
-            System.group_id == group.id, System.gitlab_project_id == _project_id(payload)
-        )
-    )
-    if not project:
-        return
-    deployable = payload.get("deployable") or {}
-    ref = (deployable.get("ref") or payload.get("ref") or "").removeprefix("refs/heads/")
+
+def _deploy_sha(payload: dict, deployable: dict) -> str:
+    """部署提交 sha：deployable/payload 字段 → commit_url 完整 sha → short_sha。"""
+    sha = deployable.get("sha") or payload.get("sha") or ""
+    if sha:
+        return str(sha).strip()
+    m = _COMMIT_URL_SHA.search(str(payload.get("commit_url") or ""))
+    if m:
+        return m.group(1)
+    return str(payload.get("short_sha") or "").strip()
+
+
+def _same_sha(a: str, b: str) -> bool:
+    if not a or not b:
+        return False
+    return a == b or a.startswith(b) or b.startswith(a)
+
+
+def _pick_allowed_ref(candidates: list[str], allowed: list[str]) -> str:
+    if not allowed:
+        return candidates[0] if candidates else ""
+    return next((r for r in candidates if r in allowed), "")
+
+
+async def _resolve_deploy_ref(
+    group: DevGroup, project: System, environment: str, sha: str
+) -> str:
+    """从 GitLab 反查部署分支：先查同环境同 sha 的成功部署，再查提交所在分支。"""
+    gl = _gitlab(group)
+    if not gl:
+        return ""
+    allowed = project.deploy_refs or [project.mr_target_branch]
+    candidates: list[str] = []
+    try:
+        async with client_ctx() as client:
+            try:
+                rows = await gl.list_deployments(
+                    client, project.gitlab_project_id, environment=environment
+                )
+            except httpx.HTTPError:
+                rows = []
+            for row in rows:
+                row_env = str((row.get("environment") or {}).get("name") or "").strip()
+                if row_env and row_env != environment:
+                    continue
+                row_deployable = row.get("deployable") or {}
+                row_sha = str(row.get("sha") or row_deployable.get("sha") or "")
+                if row.get("status") != "success" or not _same_sha(row_sha, sha):
+                    continue
+                ref = str(row.get("ref") or row_deployable.get("ref") or "").removeprefix(
+                    "refs/heads/"
+                )
+                if ref and ref not in candidates:
+                    candidates.append(ref)
+            picked = _pick_allowed_ref(candidates, allowed)
+            if picked:
+                return picked
+            try:
+                refs = await gl.commit_branches(client, project.gitlab_project_id, sha)
+            except httpx.HTTPError:
+                refs = []
+            for row in refs:
+                if row.get("type", "branch") != "branch":
+                    continue
+                ref = str(row.get("name") or "").removeprefix("refs/heads/")
+                if ref and ref not in candidates:
+                    candidates.append(ref)
+            return _pick_allowed_ref(candidates, allowed)
+    except Exception:  # noqa: BLE001 GitLab 不可用：解析不到就跳过，不放宽分支校验
+        log.exception("resolve deploy ref failed: project=%s sha=%s", project.gitlab_project_id, sha)
+        return ""
+
+
+async def _store_deploy_event(
+    db: AsyncSession,
+    project: System,
+    environment: str,
+    ref: str,
+    sha: str,
+    payload: dict,
+) -> int | None:
+    """校验分支并落去重 DeployEvent；分支不允许或已存在返回 None。"""
     allowed = project.deploy_refs or [project.mr_target_branch]
     if allowed and ref not in allowed:
-        return
-    environment = (payload.get("environment") or "").strip()
-    sha = deployable.get("sha") or payload.get("sha") or ""
-    if not environment or not sha:
-        return
+        return None
     exists = await db.scalar(
         select(DeployEvent.id).where(
             DeployEvent.system_id == project.id,
@@ -327,7 +390,7 @@ async def _on_deployment(
         )
     )
     if exists:
-        return
+        return None
     ev = DeployEvent(
         system_id=project.id,
         gitlab_project_id=project.gitlab_project_id,
@@ -340,7 +403,65 @@ async def _on_deployment(
     )
     db.add(ev)
     await db.flush()
-    event_id = ev.id
+    return ev.id
+
+
+async def _on_deployment(
+    db: AsyncSession, group: DevGroup, payload: dict, background: BackgroundTasks
+) -> None:
+    """部署成功 → 落 deploy_event → 后台匹配待测需求并触发 QA 测试。
+
+    13.12 的 Deployment Hook 有时不带 deployable/ref/sha（只有 commit_url + short_sha）：
+    sha 从 commit_url/short_sha 兜底；ref 缺失时在后台调 GitLab API 反查，不阻塞响应。
+    只认 success、且 ref 在系统配置的分支里；重复事件由唯一键挡住。
+    """
+    if payload.get("status") != "success":
+        return
+    project = await db.scalar(
+        select(System).where(
+            System.group_id == group.id, System.gitlab_project_id == _project_id(payload)
+        )
+    )
+    if not project:
+        return
+    deployable = payload.get("deployable") or {}
+    environment = (payload.get("environment") or "").strip()
+    sha = _deploy_sha(payload, deployable)
+    if not environment or not sha:
+        return
+    ref = (deployable.get("ref") or payload.get("ref") or "").removeprefix("refs/heads/")
+    if not ref:
+        group_id, project_id = group.id, project.id
+
+        async def _resolve_and_store() -> None:
+            from ..deploy import handle_deploy_event
+
+            async with sessionmaker()() as s:
+                g = await s.get(DevGroup, group_id)
+                p = await s.get(System, project_id)
+                if not g or not p:
+                    return
+                resolved = await _resolve_deploy_ref(g, p, environment, sha)
+                if not resolved:
+                    return
+                try:
+                    event_id = await _store_deploy_event(s, p, environment, resolved, sha, payload)
+                except IntegrityError:
+                    await s.rollback()
+                    return
+                if event_id is None:
+                    return
+                await s.commit()
+                try:
+                    await handle_deploy_event(s, event_id)
+                except Exception:  # noqa: BLE001 失败时 handled_at 留空，兜底轮询会重试
+                    log.exception("deploy event handling failed: %s", event_id)
+
+        background.add_task(_resolve_and_store)
+        return
+    event_id = await _store_deploy_event(db, project, environment, ref, sha, payload)
+    if event_id is None:
+        return
 
     async def _run() -> None:
         from ..deploy import handle_deploy_event

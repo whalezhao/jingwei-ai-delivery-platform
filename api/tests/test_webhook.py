@@ -190,3 +190,207 @@ async def test_pipeline_failed_triggers_llm_analysis(client, db, seeded, monkeyp
     assert r.status_code == 200
     n_ok = len((await db.scalars(select(NotifyLog).where(NotifyLog.reason == "ci_failed"))).all())
     assert n_ok == 1
+
+
+def test_deploy_sha_fallback_order():
+    from vega.routers.webhooks import _deploy_sha
+
+    full = "511b0abc6f14b7ba8fe7c059c7712c660c078b90"
+    url = f"https://git.cisdigital.cn/team/repo/-/commit/{full}"
+    assert _deploy_sha({"sha": "payload"}, {"sha": "deployable"}) == "deployable"
+    assert _deploy_sha({"sha": "payload", "commit_url": url}, {}) == "payload"
+    assert _deploy_sha({"commit_url": url, "short_sha": "511b0abc"}, {}) == full
+    assert _deploy_sha({"short_sha": "511b0abc"}, {}) == "511b0abc"
+    assert _deploy_sha({"commit_url": f"{url}?w=1", "short_sha": "511b0abc"}, {}) == full
+
+
+async def _seed_online_req(db, project, person):
+    from datetime import timedelta
+
+    from vega.models import DevTask, Requirement, utcnow
+
+    req = Requirement(
+        system_id=project.id,
+        code="REQ-DEPLOY-REAL",
+        title="部署兜底触发",
+        status="online",
+        claimant_id=person.id,
+    )
+    db.add(req)
+    await db.flush()
+    db.add(
+        DevTask(
+            requirement_id=req.id,
+            code="TASK-DEPLOY-REAL-1",
+            status="done",
+            creator_id=person.id,
+            merged_at=utcnow() - timedelta(minutes=10),
+        )
+    )
+    await db.commit()
+    return req
+
+
+async def test_deploy_webhook_real_payload_fallback_sha_and_ref(client, db, seeded, monkeypatch):
+    """13.12 真实 Deployment Hook：无 deployable/ref/sha，只有 commit_url + short_sha。
+
+    sha 从 commit_url 补全、ref 由 GitLab 部署记录反查，最终仍需落 DeployEvent 并触发 QA。
+    """
+    from sqlalchemy import select
+
+    from vega import deploy
+    from vega.models import DeployEvent
+
+    secret = await _secret(client, seeded)
+    project = seeded["project"]
+    project.deploy_env_map = [{"gitlab": "test", "qa": "测试环境"}]
+    await db.commit()
+    req = await _seed_online_req(db, project, seeded["person"])
+
+    full_sha = "511b0abc6f14b7ba8fe7c059c7712c660c078b90"
+    seen: dict = {}
+
+    async def fake_list_deployments(self, client_, project_id, **params):
+        seen["params"] = params
+        return [
+            {
+                "id": 1,
+                "status": "success",
+                "sha": full_sha,
+                "ref": "nightly",
+                "environment": {"name": "test"},
+            }
+        ]
+
+    async def fake_commit_branches(self, client_, project_id, sha):
+        raise AssertionError("部署记录已给出 ref，不应再查提交分支")
+
+    qa_calls: list[tuple] = []
+
+    async def fake_qa(requirement_id, environment, deploy_event_id):
+        qa_calls.append((requirement_id, environment, deploy_event_id))
+        return "ok", None
+
+    async def fake_notify(*_a, **_k):
+        return True
+
+    monkeypatch.setattr(GitlabClient, "list_deployments", fake_list_deployments)
+    monkeypatch.setattr(GitlabClient, "commit_branches", fake_commit_branches)
+    monkeypatch.setattr(deploy, "call_qa_run", fake_qa)
+    monkeypatch.setattr(deploy, "notify", fake_notify)
+
+    payload = {
+        "object_kind": "deployment",
+        "status": "success",
+        "status_changed_at": "2026-12-17 23:23:06 +0800",
+        "deployable_id": None,
+        "deployable_url": None,
+        "environment": "test",
+        "short_sha": "511b0abc",
+        "project": {"id": project.gitlab_project_id},
+        "commit_url": f"https://git.cisdigital.cn/team/repo/-/commit/{full_sha}",
+        "commit_title": "feat: deploy fallback",
+    }
+    headers = {"X-Gitlab-Event": "Deployment Hook", "X-Gitlab-Token": secret}
+    r = await client.post("/webhooks/gitlab", json=payload, headers=headers)
+    assert r.status_code == 200, r.text
+    assert seen["params"].get("environment") == "test"
+
+    ev = await db.scalar(select(DeployEvent).where(DeployEvent.sha == full_sha))
+    assert ev is not None
+    assert ev.system_id == project.id and ev.environment == "test"
+    assert ev.ref == "nightly"
+    assert ev.handled_at is not None
+    assert qa_calls == [(req.id, "测试环境", ev.id)]
+
+    # 重复事件幂等：不新增 DeployEvent，也不再触发 QA
+    r = await client.post("/webhooks/gitlab", json=payload, headers=headers)
+    assert r.status_code == 200
+    events = (await db.scalars(select(DeployEvent).where(DeployEvent.sha == full_sha))).all()
+    assert len(events) == 1
+    assert qa_calls == [(req.id, "测试环境", ev.id)]
+
+
+async def test_deploy_webhook_ref_falls_back_to_commit_branches(client, db, seeded, monkeypatch):
+    from sqlalchemy import select
+
+    from vega.models import DeployEvent
+
+    secret = await _secret(client, seeded)
+    project = seeded["project"]
+
+    async def fake_list_deployments(self, client_, project_id, **params):
+        return [
+            {
+                "id": 2,
+                "status": "success",
+                "sha": "511b0abc6f14b7ba8fe7c059c7712c660c078b90",
+                "ref": "",
+                "environment": {"name": "test"},
+            }
+        ]
+
+    async def fake_commit_branches(self, client_, project_id, sha):
+        return [
+            {"type": "tag", "name": "v1.0"},
+            {"type": "branch", "name": "nightly"},
+        ]
+
+    monkeypatch.setattr(GitlabClient, "list_deployments", fake_list_deployments)
+    monkeypatch.setattr(GitlabClient, "commit_branches", fake_commit_branches)
+
+    r = await client.post(
+        "/webhooks/gitlab",
+        json={
+            "object_kind": "deployment",
+            "status": "success",
+            "environment": "test",
+            "short_sha": "511b0abc",
+            "project": {"id": project.gitlab_project_id},
+            "commit_url": "https://git.cisdigital.cn/team/repo/-/commit/511b0abc6f14b7ba8fe7c059c7712c660c078b90",
+        },
+        headers={"X-Gitlab-Event": "Deployment Hook", "X-Gitlab-Token": secret},
+    )
+    assert r.status_code == 200, r.text
+
+    ev = await db.scalar(
+        select(DeployEvent).where(DeployEvent.sha == "511b0abc6f14b7ba8fe7c059c7712c660c078b90")
+    )
+    assert ev is not None and ev.ref == "nightly"
+
+
+async def test_deploy_webhook_unresolved_ref_still_skipped(client, db, seeded, monkeypatch):
+    """反查不到允许分支（或 GitLab 不可用）时跳过，不放宽分支校验。"""
+    from sqlalchemy import select
+
+    from vega.models import DeployEvent
+
+    secret = await _secret(client, seeded)
+    project = seeded["project"]
+
+    async def fake_list_deployments(self, client_, project_id, **params):
+        return []
+
+    async def fake_commit_branches(self, client_, project_id, sha):
+        return [{"type": "branch", "name": "feature/not-allowed"}]
+
+    monkeypatch.setattr(GitlabClient, "list_deployments", fake_list_deployments)
+    monkeypatch.setattr(GitlabClient, "commit_branches", fake_commit_branches)
+
+    r = await client.post(
+        "/webhooks/gitlab",
+        json={
+            "object_kind": "deployment",
+            "status": "success",
+            "environment": "test",
+            "short_sha": "511b0abc",
+            "project": {"id": project.gitlab_project_id},
+            "commit_url": "https://git.cisdigital.cn/team/repo/-/commit/511b0abc6f14b7ba8fe7c059c7712c660c078b90",
+        },
+        headers={"X-Gitlab-Event": "Deployment Hook", "X-Gitlab-Token": secret},
+    )
+    assert r.status_code == 200, r.text
+    events = (
+        await db.scalars(select(DeployEvent).where(DeployEvent.system_id == project.id))
+    ).all()
+    assert events == []
