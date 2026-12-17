@@ -1,0 +1,26 @@
+hint: Using 'master' as the name for the initial branch. This default branch name
+hint: is subject to change. To configure the initial branch name to use in all
+hint: of your new repositories, which will suppress this warning, call:
+hint:
+hint: 	git config --global init.defaultBranch <name>
+hint:
+hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+hint: 'development'. The just-created branch can be renamed via this command:
+hint:
+hint: 	git branch -m <name>
+cache_env= {'PRE_COMMIT_HOME': '/root/vega-runner/.cache/pre-commit', 'MAVEN_USER_HOME': '/root/vega-runner/.cache/m2', 'MAVEN_OPTS': '-Dmaven.repo.local=/root/vega-runner/.cache/m2/repository', 'npm_config_store_dir': '/root/vega-runner/.cache/pnpm-store', 'npm_config_userconfig': '/root/.npmrc'}
+COMMIT_RC= 0
+STDOUT:
+[detached HEAD 1a283f3] feat(#1): verify pre-commit hooks
+ 1 file changed, 1 insertion(+)
+
+STDERR:
+JAVA代码风格是否符合规范.................................................Passed
+GIT防止提交大文件........................................................Passed
+确保文本文件以单个换行符结尾.............................................Passed
+检查json文件是否可以被解析...........................(no files to check)Skipped
+检查xml文件是否可以被解析............................(no files to check)Skipped
+检查yaml文件是否可以被解析...........................(no files to check)Skipped
+GIT提交信息是否符合规范..................................................Passed
+
+HEAD: 1a283f3 feat(#1): verify pre-commit hooks

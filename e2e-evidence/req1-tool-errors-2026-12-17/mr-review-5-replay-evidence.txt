@@ -1,0 +1,10 @@
+== 修复前（16:32:38 UTC 重放前查询）==
+runner_task 34: type=mr_review status=done (fix 前 cat-file 失败后 skipped，API 将 skipped 记为 failed)
+mr_review 5: system_id=133 mr_iid=116 head_sha=672a99592d9a verdict=failed error=commit 672a9959 不可达
+
+== 修复后重放（复制 task 34 的 payload+secrets 为 task 43，sha 不变）==
+runner_task|43|mr_review|done||2026-12-17 16:32:31.881461+00|2026-12-17 16:32:32.318397+00|2026-12-17 16:32:50.828677+00
+== mr_review 5 重放后 ==
+5|133|116|672a99592d9a|approve||t|Top N 选择、其他系列排序与请求序号防抖实现逻辑正确，i18n 同步补齐，未发现逻辑错误、安全问题或明显兼容性破坏。
+== payload sha ==
+672a99592d9a417a18e767b23241fdddab771eae|116

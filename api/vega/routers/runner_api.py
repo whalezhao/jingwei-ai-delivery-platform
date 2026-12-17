@@ -786,6 +786,7 @@ async def _finish_mr_review(db: AsyncSession, task: RunnerTask, body: TaskResult
     data = body.data or {}
     if body.status == "done" and data.get("status") == "reviewed":
         review.verdict = data.get("verdict", "failed")
+        review.error = None
         # summary 存完整 Markdown 评审报告（报告体约 6–12KB；Text 列无需迁移）
         review.summary = (data.get("summary") or "")[:60_000]
         review.issues = data.get("issues") or []

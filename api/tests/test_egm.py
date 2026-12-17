@@ -54,7 +54,10 @@ def test_egm_args_are_shaped_for_the_skills():
 
 def test_review_args_allow_lsp_and_crg_read_tools():
     """方案评审要能查现有实现：两种评审档都放行 LSP + CRG 只读工具，只加载用户设置。"""
-    for args in (egm_review_args("sid", "/tmp/art"), light_review_args("sid", "/tmp/art")):
+    for args in (
+        egm_review_args("sid", "/tmp/art"),
+        light_review_args("sid", "/tmp/art", extra_dirs=["/tmp/wt"]),
+    ):
         tools = _tools(args)
         assert "LSP" in tools
         assert "mcp__code-review-graph__semantic_search_nodes_tool" in tools
@@ -62,6 +65,14 @@ def test_review_args_allow_lsp_and_crg_read_tools():
         assert "mcp__code-review-graph__build_or_update_graph_tool" not in tools
         assert args[args.index("--setting-sources") + 1] == "user"
         assert any("code-review-graph" in a for a in args)
+        # Claude Code 2.1.351：Write 工具按 Edit 路径规则判权；缺 Edit(art/**) 会拒写报告
+        assert any(t.startswith("Edit(") and t.endswith("/art/**)") for t in tools)
+
+    # 关联仓 worktree 也要进 --add-dir，否则 Bash 只读命令被工作目录白名单拦；但不给写权限
+    args = light_review_args("sid", "/tmp/art", extra_dirs=["/tmp/wt"])
+    assert "/tmp/wt" in [args[i + 1] for i, a in enumerate(args) if a == "--add-dir"]
+    assert not any("/tmp/wt" in t and t.startswith(("Write(", "Edit(")) for t in _tools(args))
+    assert int(args[args.index("--max-turns") + 1]) >= 50
 
 
 async def test_egm_review_points_crg_at_baseline(tmp_path, monkeypatch):

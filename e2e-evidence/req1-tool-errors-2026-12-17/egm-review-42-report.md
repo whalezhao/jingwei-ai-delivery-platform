@@ -1,0 +1,21 @@
+# 评审结论（REQ-APP_CISDIGIT-2612-001 缓存中心监控页面性能优化）
+
+核对范围：主仓 `app-cisdigital-cap-cache-center`（Param/DTO/VO/Controller/Service/Repository/Mapper/SummaryMapper.xml）与关联仓 `fe-cisdigital-cap-cache-center`（cache-monitoring 页面、common.ts、LineChart.vue、TimeRangeSelector.vue、api/CacheMonitoring.ts、type.d.ts、locales）。评审目录未提供 PRD 原文，涉及 PRD 口径（默认 20、选项集合 10/20/50/100、两张图是否各自独立 Top N）无法独立核实；仓内无 `.sql` DDL，`cache_summary` 列是否可空、现有索引均未核实。
+
+## 阻塞项
+- **合并曲线（“其他”）的接口标识未定，前后端契约会不一致并产生重名合并 bug**（位置：设计 §二.3、§三 接口契约、§四 两仓改动表、§二.5 前端设计）。
+  - 问题：后端约定响应 `cacheKey = "其他"`（Service 把 SQL 哨兵 `__OTHER__` 转成中文字面量），但前端同时又规划新增 i18n 键 `monitoring.other`（中文“其他”/英文“Others”）并要求“将‘其他’曲线固定排在最后”；设计没有定义前端如何识别这条合并曲线——按字面量 `"其他"` 匹配则英文环境显示中文且文案一改就失效，按 `t('monitoring.other')` 匹配英文环境下又匹配不到。更严重的是：若某真实缓存 Key 恰好叫“其他”，Service 转换后响应里会出现两条 `cacheKey="其他"` 的记录，前端 `index.vue` 的 `seriesMap[cur.cacheKey]`（L109-115、L167-173）会把真实曲线与合并曲线并入同一系列，`LineChart.vue` 的 `dimensions`/`dataset` 也以 `series.name` 为唯一键（L64-80、L125、L140-143、L232-240），等于丢数据点，且“置尾”逻辑失效。
+  - 为什么：这是跨两仓的响应契约字段，开工前不敲定，后端按“中文名”、前端按 i18n 各写各的，联调必然返工或带缺陷上线；“真实 Key 名为‘其他’”在风险表中只考虑了 SQL 分组阶段，遗漏了 Service 转换后与前端系列键的重名问题。
+  - 怎么改：在 `SummaryDto` / `CacheHitDiagramsVo` / `CacheCountDiagramsVo` 增加可选布尔字段 `other`（或保留哨兵 `__OTHER__` 不回填中文，由前端本地化），并写入 §三 接口契约：后端返回 `other=true`（`cacheKey` 可继续给 `"其他"` 兼顾旧调用方），前端以 `cur.other`（或哨兵）识别合并曲线、展示名用 `t('monitoring.other')`、内部系列键与真实 Key 隔离（例如 `other ? '__OTHER__' : cacheKey`），并明确真实 Key 为“其他”时的区分/展示策略；同步更新 §四 改动表与 §五 测试项（含真实 Key 名为“其他”的用例）。
+
+## 建议
+- **SQL 骨架里的 `<timeExpr>` 不是 MyBatis 语法，落地时需展开**（§二.2）：现有 `SummaryMapper.xml` 是对 select/group by/order by 三处分别写 `<choose>`（L59-72、L87-116），设计只给了占位符，实现时容易漏掉某一处或字段前缀不一致；建议在 §二.2 明确三处均用 `s.` 前缀展开同一 `<choose>`，`order by` 可直接用别名 `hitTime asc, sum(s.total_count) desc`，并注意 `group by` 的 `CASE` 表达式与 select 完全一致以兼容 `ONLY_FULL_GROUP_BY`。
+- **`limit #{topN}` 在 XML 侧缺少空值兜底**（§二.2 / §二.3）：正常路径由 `normalizeTopN` 兜底，但若后续有人直接调 `SummaryMapper.cacheHitDiagrams` 且 `topN` 为 null，`LIMIT ?` 绑定 null 在 MySQL/OceanBase 会报错；建议 XML 用 `<if test="topN != null">` 或 `coalesce`/固定默认值，或在 Mapper 方法上补参数校验与单测。
+- **系列顺序“按 Top Key 顺序”无法由现有响应保证**（§二.2 排序、§二.5）：SQL 是 `order by 时间 asc, sum(total_count) desc`，只保证同一时间点内的顺序；某 Top Key 在最早时间点无数据就不会出现在首行，前端按返回顺序建 `seriesMap` 得到的序列顺序与全局 Top N 排名不一致。建议后端返回排名/排序值，或前端按各序列汇总 `totalCount` 重新排序（“其他”置尾仍按 `other` 标记）。
+- **请求竞态防护建议从“可选”改为必做**（§二.5、§五）：新增 Top N 下拉后会更频繁触发两个接口并发，现有 `index.vue` 两个请求都是 `.then` 不等待（L89-142、L148-200），快速切换时间范围/Top N/服务时旧响应可能覆盖新结果；建议两处请求都加递增序号或 `AbortController`，并在 §五 中作为验收项。
+- **英文文案来源需确认**（§四 前端改动表）：`src/locales/merge-lang.js` 只生成 `merged-lang.json`（中文），`merged-lang-en.json` 在 `src` 内未被引用（运行时由 `getLangJson()` + 后端语言模块 `mi-cache-center-language` 下发，`src/locales/index.ts:16-39`）；建议确认 `monitoring.other` 等新增键是否还需在语言平台/英文包同步维护，而不只是改仓内 JSON。
+- **兼容性说明需补全“行为变化”**（§三 兼容策略、§六 回滚）：`topN` 字段本身向后兼容，但“不传时默认 Top20”会改变旧调用方的返回行数（由全量变为 Top20+其他），且 SQL 排序由 `desc` 改为 `asc`；建议在 §三 明确这是行为变更、在仓内外确认这两个接口无其他调用方（当前两仓 grep 仅命中该监控页），回滚说明里避免写成“向后兼容”。
+- **Param 的 `@AllArgsConstructor` 受新增字段影响**（§四 主仓改动表）：`CacheHitDiagramsParam` / `CacheCountDiagramsParam` 都带 `@AllArgsConstructor`（L16-18、L18-20），新增 `topN` 会改变全参构造签名；仓内无全参调用（仅 Controller/Service/Mapper/Repository 引用），但 `cache-center-model` 若被仓外依赖建议确认，或改为显式构造/Builer 以免二进制不兼容。
+- **索引建议可更具体，并明确为联调前置交付物**（§二.4、§六）：仓内确无 `.sql`，建议与 DBA 明确交付 `(svc_id, hit_time)` 及覆盖 `(svc_id, hit_time, cache_key, total_count, hit_count)`（Top N 子查询与主查询都只扫描过滤区间），并在 `svcId` 可空场景补充仅按 `hit_time` 的索引评估；`EXPLAIN` 验证写入 §五 验收。
+- **前端布局与组件契约细节**（§二.5、§四）：`.chart-header` 现在是 `justify-content: space-between` 的直接两子元素布局（`index.vue:283-311`、`index.vue:441-455`），直接并列放 `TopNSelector` 与 `TimeRangeSelector` 会把标题挤在中间；建议在右侧包一个 flex 容器。`TopNSelector` 建议与 `TimeRangeSelector` 保持一致的 `modelValue` + `update:modelValue`/`change` 事件契约并在 §四 注明。
+- **测试用例补充**（§五）：建议增加 `cache_key` 为 NULL 的历史数据用例（`top.cache_key = s.cache_key` 对 NULL 不匹配，NULL Key 行会被归入 `__OTHER__`，即使 Key 总数 ≤ N；若 `cache_key` 非空需在文档注明）、重复访问量的并列排名（`cache_key asc` 稳定性）用例，以及两张图分别传不同 `topN` 时的隔离用例；`normalizeTopN` 边界值建议覆盖 `Integer.MAX_VALUE`/非数字字符串反序列化失败的接口行为。

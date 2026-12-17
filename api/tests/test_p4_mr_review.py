@@ -131,6 +131,26 @@ async def test_enqueue_partial_hit_only_matching_files(client, db, seeded, monke
     assert started == []
 
 
+async def test_enqueue_prefers_current_detail_sha(client, db, seeded, monkeypatch):
+    """事件里的 last_commit 可能是强推前旧头（close/reopen 事件）；入队必须用 MR 详情当前 head。"""
+    notes: list[str] = []
+    await _patch_gl(monkeypatch, changes=CHANGES, pipelines=[], notes=notes)
+    seeded["project"].audit_prefixes = ["api/"]
+    await db.commit()
+
+    async def fake_detail(self, client, system_id, mr_iid):
+        return {"sha": SHA, "state": "opened"}
+
+    monkeypatch.setattr(GitlabClient, "mr_detail", fake_detail)
+    await _enqueue_mr_review_if_needed(
+        seeded["group"].id, seeded["project"].gitlab_project_id, _mr_payload(sha="b" * 40)
+    )
+    task = await db.scalar(select(RunnerTask).where(RunnerTask.type == "mr_review"))
+    review = await db.scalar(select(MrReview))
+    assert task and review
+    assert review.head_sha == SHA and task.payload["mr"]["sha"] == SHA
+
+
 async def test_enqueue_retries_failed_review(client, db, seeded, monkeypatch):
     """初审失败 → 同 sha 的 update 事件要能重试，不能被唯一约束永久挡住。"""
     notes: list[str] = []

@@ -279,3 +279,34 @@ async def test_dev_task_events_persisted(admin_client, client, db, seeded):
     assert [e["kind"] for e in evs] == ["thinking", "text", "tool_use", "tool_result", "result"]
     assert [e["seq"] for e in evs] == [1, 2, 3, 4, 5]
     assert evs[2]["name"] == "Read" and "a.py" in evs[2]["input"]
+
+
+def test_dev_cache_env_shares_caches(tmp_path):
+    env = Runner._dev_cache_env(tmp_path)
+    cache = tmp_path / ".cache"
+    assert env["PRE_COMMIT_HOME"] == str(cache / "pre-commit")
+    assert env["MAVEN_USER_HOME"] == str(cache / "m2")
+    assert f"-Dmaven.repo.local={cache / 'm2' / 'repository'}" in env["MAVEN_OPTS"]
+    assert env["npm_config_store_dir"] == str(cache / "pnpm-store")
+
+
+async def test_prepare_dev_workspace_installs_and_warms(tmp_path, monkeypatch):
+    """有锁文件先装依赖；spotless 钩子先在线预热 Maven 缓存（钩子自身固定 --offline）。"""
+    from types import SimpleNamespace
+
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, *a, **k):
+        calls.append(list(cmd))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(__import__("vega.runner", fromlist=["subprocess"]).subprocess, "run", fake_run)
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n", encoding="utf-8")
+    (tmp_path / "mvnw").write_text("#!/bin/sh\n", encoding="utf-8")
+    (tmp_path / ".pre-commit-config.yaml").write_text("repo: x\nhooks:\n- id: spotless-check\n", encoding="utf-8")
+
+    await Runner._prepare_dev_workspace(tmp_path, {"HOME": "/tmp/fake"})
+    assert calls[0][:2] == ["pnpm", "install"]
+    assert calls[1][0] == "./mvnw" and "spotless:check" in calls[1]
+    assert "--offline" not in calls[1]

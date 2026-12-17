@@ -118,3 +118,67 @@ def test_crg_report_marks_truncated_context(tmp_path, monkeypatch):
     out = Runner._crg_report(tmp_path, "master", ["a.py"])
     assert "已截断" in out
     assert len(out) < 150_000
+
+
+async def test_mr_review_fetches_commit_vanished_from_heads(tmp_path, monkeypatch):
+    """强推/删建分支后旧 head 不在 refs/heads/*；仍应能按 sha 从远端拉下来评审。"""
+    bare, master, old_feat = _seed_repo(tmp_path)
+    subprocess.run(
+        ["git", "--git-dir", str(bare), "config", "uploadpack.allowAnySHA1InWant", "true"],
+        check=True,
+    )
+    rewritten = tmp_path / "rewritten"
+    rewritten.mkdir()
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(["git", "init", "-q", "-b", "master", str(rewritten)], check=True)
+    (rewritten / "README.md").write_text("# rewritten\n", encoding="utf-8")
+    subprocess.run([*git, "add", "-A"], cwd=rewritten, check=True)
+    subprocess.run([*git, "commit", "-qm", "rewritten"], cwd=rewritten, check=True)
+    subprocess.run(
+        [*git, "push", "-qf", f"file://{bare}", "HEAD:refs/heads/feature/x"],
+        cwd=rewritten, check=True,
+    )
+
+    monkeypatch.setattr(Runner, "_crg_sync_bg", lambda self, repo: None)
+    monkeypatch.setattr(Runner, "_daemon_register", lambda self, repo: None)
+    monkeypatch.setattr(Runner, "_crg_report", lambda self, repo, base, files, graph_repo=None: "CRG-STUB")
+
+    seen: dict = {}
+
+    async def fake_run_claude(args, env, *, cwd=None, prompt=None, partial=False):
+        seen["cwd"] = cwd
+        seen["head"] = _rev(Path(cwd), "HEAD")
+        yield {"kind": "result", "text": '{"verdict": "approve", "summary": "ok"}'}
+
+    monkeypatch.setattr(runner_mod, "run_claude", fake_run_claude)
+
+    runner = Runner(workdir=tmp_path / "review-runner-home2")
+
+    async def noop_emit(*_a, **_k):
+        return None
+
+    async def fake_result(task_id, status, error=None, data=None):
+        seen["result"] = (status, error, data)
+
+    monkeypatch.setattr(runner, "_emit", noop_emit)
+    monkeypatch.setattr(runner, "_result", fake_result)
+
+    payload = {
+        "git_http_url": f"file://{bare}",
+        "git_token": "",
+        "default_branch": "master",
+        "changed_files": ["README.md"],
+        "claude_env": {},
+        "mr": {
+            "sha": old_feat,
+            "title": "强推后旧头",
+            "author": "zhangsan",
+            "source_branch": "feature/x",
+            "target_branch": "master",
+        },
+    }
+    await runner._exec_mr_review(1, payload)
+
+    status, _err, data = seen["result"]
+    assert status == "done" and data["status"] == "reviewed" and data["head_sha"] == old_feat
+    assert seen["head"] == old_feat

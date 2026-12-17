@@ -102,11 +102,12 @@ LIGHT_REVIEW_PROMPT = """你是资深架构评审，只做一轮设计评审（�
    代码库只读：不要修改、不要 commit、不要 push。
    设计跨多个仓库时，逐个仓核对实现，并检查「接口契约」在各仓之间是否一致
    （字段名、调用方向、兼容策略）；只核对了部分仓的结论要标注未核实。
-2. 找出两类问题：
+2. 只使用 Read/Grep/Glob/LS 读代码，用 Write/Edit 工具写产物文件；不要使用 Bash（无头评审环境不提供 Bash 写权限，重定向写文件会被拒）。
+3. 找出两类问题：
    - 阻塞项：不改就不能开工（遗漏的兼容性、错误的接口契约、会出错的数据/状态迁移）
    - 建议：可以后补（命名、结构、补充测试）
-3. 每条写清楚：位置（章节/文件）、问题、为什么、怎么改，尽量一句话说清。
-4. 把结论写到 {art}/consolidated_review_report.md，格式：
+4. 每条写清楚：位置（章节/文件）、问题、为什么、怎么改，尽量一句话说清。
+5. 把结论写到 {art}/consolidated_review_report.md，格式：
 
 ## 阻塞项
 - （没有就写「无」）
@@ -122,8 +123,9 @@ EGM_REVIEW_RULES = """[Vega 无头运行适配]
    设计跨多个仓库时，每个仓都要核对其中的改动点，并检查「接口契约」在各仓之间是否一致
    （字段名、调用方向、兼容策略）；只核对了部分仓的结论要标注未核实。
 3) 所有报告写到产物目录 {art}，不要写进代码库；代码库只读，不要修改、不要 commit、不要 push。
-4) 最后必须产出 consolidated_review_report.md（写在产物目录）。
-5) 任何评委读不到 persona / 标准 / 上下文时，按 EGM 规则如实报「未完成评审」，不要编造结论。"""
+4) 只用 Read/Grep/Glob/LS 与产物目录的 Write/Edit 工具；不要使用 Bash（无头评审环境不提供 Bash 写权限）。
+5) 最后必须产出 consolidated_review_report.md（写在产物目录）。
+6) 任何评委读不到 persona / 标准 / 上下文时，按 EGM 规则如实报「未完成评审」，不要编造结论。"""
 
 EGM_DRIFT_RULES = """[Vega 无头运行适配]
 1) 设计文档目录：{target}。代码库当前检出在 {repo}，设计里的文件/符号都在这个目录下找。
@@ -729,7 +731,62 @@ class Runner:
         return final_text or "".join(chunks), timing
 
     @staticmethod
-    def _install_precommit_hooks(wt: Path) -> None:
+    def _dev_cache_env(wd: Path) -> dict[str, str]:
+        """开发任务共享的构建缓存（跨任务复用 pre-commit / Maven / pnpm 缓存）。
+
+        每个任务的 HOME 是临时目录；不显式指定时，钩子会重装 pre-commit 环境、
+        `--offline` 的 Maven 找不到已缓存依赖。
+        """
+        cache = wd / ".cache"
+        env = {
+            "PRE_COMMIT_HOME": str(cache / "pre-commit"),
+            "MAVEN_USER_HOME": str(cache / "m2"),
+            "MAVEN_OPTS": f"-Dmaven.repo.local={cache / 'm2' / 'repository'}",
+            "npm_config_store_dir": str(cache / "pnpm-store"),
+        }
+        npmrc = Path("/root/.npmrc")
+        if npmrc.exists():
+            env["npm_config_userconfig"] = str(npmrc)
+        return env
+
+    @staticmethod
+    async def _prepare_dev_workspace(wt: Path, env: dict[str, str]) -> None:
+        """装前端依赖、预热 Maven 缓存：仓库自带的 pre-commit 钩子要在离线/空 HOME 下也能跑。"""
+        run_env = {**os.environ, **env}
+        if (wt / "pnpm-lock.yaml").exists() and (wt / "package.json").exists():
+            try:
+                r = await asyncio.to_thread(
+                    subprocess.run,
+                    ["pnpm", "install", "--frozen-lockfile", "--prefer-offline"],
+                    cwd=str(wt), env=run_env, capture_output=True, text=True, timeout=600,
+                )
+                if r.returncode != 0:
+                    log.warning("pnpm install 失败（任务继续）: %s", (r.stderr or r.stdout)[-300:])
+            except (OSError, subprocess.TimeoutExpired):
+                log.warning("pnpm install 无法完成（任务继续）", exc_info=True)
+        # spotless 钩子固定带 --offline：先在线跑一次同目标，把 parent POM/插件预热进共享 .m2
+        cfg = wt / ".pre-commit-config.yaml"
+        if (
+            (wt / "mvnw").exists()
+            and cfg.exists()
+            and "spotless-check" in cfg.read_text(encoding="utf-8", errors="ignore")
+        ):
+            try:
+                r = await asyncio.to_thread(
+                    subprocess.run,
+                    [
+                        "./mvnw", "-B", "spotless:check",
+                        "-Drevision=nightly-SNAPSHOT", "-DratchetFrom=HEAD", "-q",
+                    ],
+                    cwd=str(wt), env=run_env, capture_output=True, text=True, timeout=300,
+                )
+                if r.returncode != 0:
+                    log.warning("spotless 缓存预热未通过（任务继续）: %s", (r.stderr or r.stdout)[-300:])
+            except (OSError, subprocess.TimeoutExpired):
+                log.warning("spotless 缓存预热无法完成（任务继续）", exc_info=True)
+
+    @staticmethod
+    def _install_precommit_hooks(wt: Path, env: dict[str, str] | None = None) -> None:
         """把仓库的 pre-commit 钩子装进 worktree（钩子目录是仓库共享的）。"""
         if not (wt / ".pre-commit-config.yaml").exists():
             return
@@ -745,6 +802,7 @@ class Runner:
                     "--hook-type", "commit-msg", "--hook-type", "pre-commit",
                 ],
                 cwd=str(wt),
+                env={**os.environ, **(env or {})},
                 capture_output=True,
                 text=True,
                 timeout=300,
@@ -1024,22 +1082,26 @@ class Runner:
 
         _git("config", "user.name", "Vega Agent", cwd=str(wt))
         _git("config", "user.email", "vega@runner.local", cwd=str(wt))
+        cache_env = self._dev_cache_env(wd)
         # 仓库自带 .pre-commit-config.yaml 时先装 hooks：commit-msg / pre-commit 这些规则
         # 在 AI 提交那一刻就生效，不用等流水线跑完才发现（也省一次白跑的 CI）
-        self._install_precommit_hooks(wt)
+        self._install_precommit_hooks(wt, cache_env)
 
         # ④ claude 在 worktree 里干活（只见自己的目录，碰不到别的分支）。
         # 每任务独立 HOME：缓存、历史、工具配置都落在任务自己的目录，任务之间互不可见；
         # CLAUDE_CONFIG_DIR 仍指向共享配置目录（会话续跑与 MCP 条目在那里）。
+        # 构建工具缓存（pre-commit/Maven/pnpm）走共享目录：临时 HOME 里它们看不到宿主的缓存。
         home = Path(tempfile.mkdtemp(prefix=f"vega-home-{task_id}-"))
         # 开发任务的 cwd 是 worktree，CRG 按 cwd 找图会落空；显式指向常驻仓的基线图。
         # 图里是基线路径：用法约定仍以工作区源码为准（见 runner-claude.md）。
         env = {
+            **cache_env,
             **payload["claude_env"],
             "HOME": str(home),
             "TMPDIR": str(home),
             "CRG_REPO_ROOT": str(repo_dir),
         }
+        await self._prepare_dev_workspace(wt, env)
         # 图落后 HEAD 时 CRG 拒绝回答；增量更新通常几秒，最多等 30 秒，等不到就先降级
         await self._crg_ready(repo_dir, timeout=30)
         try:
@@ -1183,11 +1245,19 @@ class Runner:
             try:
                 _git("cat-file", "-e", f"{mr['sha']}^{{commit}}", cwd=str(repo))
             except RuntimeError:
-                # sha 已不可达（强推/删分支）→ 无可审内容，跳过不算失败
-                await self._result(
-                    task_id, "done", data={"status": "skipped", "reason": f"commit {mr['sha'][:8]} 不可达"}
-                )
-                return
+                # 目标分支被强推/删重建后，旧 sha 不在 refs/heads/* 里；GitLab 仍可按 sha 取对象
+                try:
+                    authed = self._with_token(url, payload.get("git_token", ""))
+                    _git("fetch", "--no-tags", authed, mr["sha"], cwd=str(repo))
+                    _git("cat-file", "-e", f"{mr['sha']}^{{commit}}", cwd=str(repo))
+                except RuntimeError:
+                    # sha 已不可达（强推并回收）→ 无可审内容，跳过不算失败
+                    await self._result(
+                        task_id,
+                        "done",
+                        data={"status": "skipped", "reason": f"commit {mr['sha'][:8]} 不可达"},
+                    )
+                    return
             if wt.exists():  # 同一任务上次崩溃的残留
                 _git("--git-dir", git_dir, "worktree", "remove", "--force", str(wt), check=False)
                 if wt.exists():
@@ -1363,10 +1433,12 @@ class Runner:
                 cwd = Path(primary["wt"])
                 # 评审跑在 worktree 里，CRG 按 cwd 找不到图；指向主仓常驻基线的图
                 env = {**env, "CRG_REPO_ROOT": primary["repo"]}
+            # 关联仓的 worktree 不在主仓 cwd 下：不显式 --add-dir，Bash 只读命令会被工作目录白名单拦
+            extra_dirs = [p["wt"] for p in prepared]
             args = (
-                light_review_args(gen_session_id(), str(art))
+                light_review_args(gen_session_id(), str(art), extra_dirs=extra_dirs)
                 if light
-                else egm_review_args(gen_session_id(), str(art))
+                else egm_review_args(gen_session_id(), str(art), extra_dirs=extra_dirs)
             )
             async for evt in run_claude(args, env, cwd=str(cwd), prompt=prompt):
                 if evt["kind"] == "text" and not evt.get("parent"):

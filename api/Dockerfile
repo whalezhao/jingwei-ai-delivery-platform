@@ -35,20 +35,22 @@ ARG APT_MIRROR=deb.debian.org
 RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
  && apt-get update \
  && apt-get install -y --no-install-recommends -o Acquire::Retries=5 git jq ca-certificates curl \
+      libxml2-utils maven \
       pandoc poppler-utils qpdf tesseract-ocr tesseract-ocr-eng \
       libreoffice-writer libreoffice-calc libreoffice-impress fonts-dejavu-core fonts-liberation \
  && rm -rf /var/lib/apt/lists/*
 # python 镜像里没有 node：直接搬 node:22 的二进制与 npm，避免再叠一层发行版差异
 COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
 COPY --from=node:22-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
-# jdtls 的 latest 快照要求 Java 25（bookworm 只有 17）：从 temurin 搬一份 JRE 进 /opt/java/openjdk。
+# jdtls 的 latest 快照要求 Java 25（bookworm 只有 17），且 spotless 需要 jdk.compiler：
+# 从 temurin 搬完整 JDK 进 /opt/java/openjdk。
 # 快照跟着最新 JDK 走，日后快照再抬高版本要求时这里会构建失败而不是静默降级。
-COPY --from=eclipse-temurin:25-jre-jammy /opt/java/openjdk /opt/java/openjdk
+COPY --from=eclipse-temurin:25-jdk-jammy /opt/java/openjdk /opt/java/openjdk
 RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -sf /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
  && npm config set registry ${NPM_REGISTRY} \
  && npm install -g @anthropic-ai/claude-code@2.1.351 @ast-grep/cli typescript typescript-language-server pyright \
-      docx pptxgenjs react-icons react react-dom sharp \
+      docx pptxgenjs react-icons react react-dom sharp pnpm@10.4.1 \
  && uv tool install code-review-graph \
  && uv tool install serena-agent \
  && uv tool install pre-commit \

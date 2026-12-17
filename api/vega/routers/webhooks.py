@@ -155,7 +155,9 @@ async def _enqueue_mr_review_if_needed(group_id: int, gitlab_project_id, payload
             author = ((detail.get("author") or {}).get("username")) or (
                 (payload.get("author") or {}).get("username")
             )
-            sha = sha or detail.get("sha") or ""
+            # MR 详情里的 head sha 才是当前真实头；事件里 last_commit 可能是 close/reopen
+            # 之前的旧头（分支被强推/删建后已不可达），优先用详情值
+            sha = detail.get("sha") or sha or ""
             if not sha:
                 return
             # 熔断：同一 MR 24h 内最多审 5 次，高频推分支不再持续烧初审 token

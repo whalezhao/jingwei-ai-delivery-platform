@@ -568,7 +568,11 @@ def egm_plan_args(
     ]
 
 
-def egm_review_args(session_id: str, artifact_dir: str) -> list[str]:
+def egm_review_args(
+    session_id: str,
+    artifact_dir: str,
+    extra_dirs: list[str] | None = None,
+) -> list[str]:
     """Goldfish 评审：只读 + 子代理，不碰仓库、不跑命令。
 
     写权限只给产物目录 —— 主编排要落 consolidated_review_report.md；
@@ -587,6 +591,7 @@ def egm_review_args(session_id: str, artifact_dir: str) -> list[str]:
         artifact_dir.rstrip("/"),
         "--add-dir",
         get_settings().egm_plugin_dir,
+        *[x for d in (extra_dirs or []) for x in ("--add-dir", d)],
         "--max-turns",
         "120",
         "--plugin-dir",
@@ -596,23 +601,29 @@ def egm_review_args(session_id: str, artifact_dir: str) -> list[str]:
     ]
 
 
-def light_review_args(session_id: str, artifact_dir: str) -> list[str]:
+def light_review_args(
+    session_id: str,
+    artifact_dir: str,
+    extra_dirs: list[str] | None = None,
+) -> list[str]:
     """轻量方案评审：单评委一轮直评，不加载 EGM 插件。
 
     对「加个参数」这类小改动，5 阶段多评委要跑近两小时，得不偿失；
-    这里只读、只写产物目录，30 轮足够读完设计文档和相关实现。
+    这里只读、只写产物目录。Claude Code 2.1.351 里 Write 工具实际按 Edit 的路径规则判权，
+    只写 Write({art}/**) 会被拒（见 review-27 事故），必须同时给出 Edit({art}/**)。
     """
     art = _rule_path(artifact_dir)
     return [
         "--allowedTools",
-        f"Read,Grep,Glob,LS,LSP,{_CRG_READ_TOOLS},Write({art}/**)",
+        f"Read,Grep,Glob,LS,LSP,{_CRG_READ_TOOLS},Write({art}/**),Edit({art}/**)",
         *_SETTING_SOURCES,
         "--append-system-prompt",
         f"EGM artifact directory: {artifact_dir.rstrip('/')}\n{_CRG_PROMPT}",
         "--add-dir",
         artifact_dir.rstrip("/"),
+        *[x for d in (extra_dirs or []) for x in ("--add-dir", d)],
         "--max-turns",
-        "30",
+        "50",
         "--session-id",
         session_id,
     ]
