@@ -98,9 +98,11 @@ export const CACHE_KIND = "aiAct";
 export const TIMEOUT_KIND = "aiWaitFor";
 
 export type StepOption = {
-  cache?: boolean;
-  deep?: boolean;
-  /** aiWaitFor 的 options.timeoutMs；空 = 不写这个键 */
+  /** null = 显式删掉 options.cacheable；false 写 cacheable: false */
+  cache?: boolean | null;
+  /** null = 显式删掉 options.deepLocate；false 写 deepLocate: false */
+  deep?: boolean | null;
+  /** aiWaitFor 的 options.timeoutMs；null = 不写这个键 */
   timeoutMs?: number | null;
   /** aiAct 的规划力度；balance 是框架默认，不写这个键 */
   effort?: "fast" | "balance" | "deepThink";
@@ -126,8 +128,9 @@ export function optionSpec(
   const opts: Record<string, string | null> = {};
   const stepKeys: Record<string, string | null> = {};
   if (kind === CACHE_KIND) {
-    if (o.cache !== undefined) opts.cacheable = o.cache ? "true" : null;
-    if (o.deep !== undefined) opts.deepLocate = o.deep ? "true" : null;
+    // 显式写 true/false：false 也要落盘，否则执行器按默认缓存策略跑
+    if (o.cache !== undefined) opts.cacheable = o.cache === null ? null : String(o.cache);
+    if (o.deep !== undefined) opts.deepLocate = o.deep === null ? null : String(o.deep);
   }
   if (kind === TIMEOUT_KIND && o.timeoutMs !== undefined) {
     opts.timeoutMs = o.timeoutMs == null ? null : String(o.timeoutMs);
@@ -164,6 +167,39 @@ export function mergeBlockOptions(
   if (shorthand) {
     const m = first.match(/^(\s*-\s*\w+\s*:)\s*(.*)$/);
     if (!m) return;
+    const flow = m[2].trim().startsWith("{") ? parseFlowMap(m[2]) : null;
+    if (flow) {
+      // 整行 flow 写法（- aiAct: { prompt: ..., options: {...} }）改成块写法后再合并
+      const pairs = flow;
+      const oi = pairs.findIndex(([k]) => k === "options");
+      let optPairs: [string, string][] = [];
+      if (oi >= 0) {
+        optPairs = parseFlowMap(pairs[oi][1]) ?? [];
+        pairs.splice(oi, 1);
+      }
+      const apply = (list: [string, string][], key: string, value: string | null) => {
+        const idx = list.findIndex(([k]) => k === key);
+        if (value === null) {
+          if (idx >= 0) list.splice(idx, 1);
+        } else if (idx >= 0) {
+          list[idx] = [key, value];
+        } else {
+          list.push([key, value]);
+        }
+      };
+      for (const [k, v] of Object.entries(stepKeys)) apply(pairs, k, v);
+      for (const [k, v] of Object.entries(opts)) apply(optPairs, k, v);
+      const next = [m[1]];
+      for (const [k, v] of pairs) next.push(`${childIndent}${k}: ${v}`);
+      if (optPairs.length) {
+        next.push(
+          `${childIndent}options:`,
+          ...optPairs.map(([k, v]) => `${childIndent}  ${k}: ${v}`),
+        );
+      }
+      block.splice(0, 1, ...next);
+      return;
+    }
     if (!entries.length && !stepEntries.length) return; // 本身没有这些键，没什么可删
     const next = [`${m[1]}`, `${childIndent}prompt: ${m[2]}`];
     next.push(...stepEntries.map(([k, v]) => `${childIndent}${k}: ${v}`));
@@ -229,6 +265,184 @@ export function mergeBlockOptions(
     `${childIndent}options:`,
     ...entries.map(([k, v]) => `${childIndent}  ${k}: ${v}`),
   );
+}
+
+function unquoteYaml(raw: string): string {
+  const s = raw.trim();
+  if (s.startsWith('"') && s.endsWith('"')) {
+    try {
+      return JSON.parse(s) as string;
+    } catch {
+      // 非法 JSON 字符串按原样展示，用户还能在 YAML 页签里改
+    }
+  }
+  if (s.startsWith("'") && s.endsWith("'")) return s.slice(1, -1).replace(/''/g, "'");
+  return s;
+}
+
+function readBlockValue(
+  lines: string[],
+  start: number,
+  keyIndent: number,
+  raw: string,
+): { value: string; next: number } {
+  const v = raw.trim();
+  if (!/^[|>][-+0-9]*$/.test(v)) return { value: unquoteYaml(v), next: start };
+  const body: string[] = [];
+  let j = start + 1;
+  let minIndent = Infinity;
+  while (j < lines.length) {
+    const l = lines[j];
+    if (l.trim() === "") {
+      body.push("");
+      j++;
+      continue;
+    }
+    const ind = (l.match(/^\s*/) as RegExpMatchArray)[0].length;
+    if (ind <= keyIndent) break;
+    minIndent = Math.min(minIndent, ind);
+    body.push(l);
+    j++;
+  }
+  while (body.length && body[body.length - 1] === "") body.pop();
+  const stripped = body.map((l) =>
+    l.trim() === "" ? "" : l.slice(Number.isFinite(minIndent) ? minIndent : 0),
+  );
+  return {
+    value: v.startsWith(">") ? stripped.join(" ").replace(/\s+/g, " ").trim() : stripped.join("\n"),
+    next: j - 1,
+  };
+}
+
+function splitFlowEntries(inner: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let quote = "";
+  let depth = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (quote) {
+      cur += ch;
+      if (ch === "\\" && quote === '"' && i + 1 < inner.length) cur += inner[++i];
+      else if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === "{" || ch === "[") depth++;
+    else if (ch === "}" || ch === "]") depth--;
+    if (ch === "," && depth === 0) {
+      if (cur.trim()) out.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+
+/** 解析 `{ a: 1, b: "x,y" }` 形式的 flow mapping，返回原始值文本 */
+function parseFlowMap(raw: string): [string, string][] | null {
+  const s = raw.trim();
+  if (!s.startsWith("{") || !s.endsWith("}")) return null;
+  const pairs: [string, string][] = [];
+  for (const part of splitFlowEntries(s.slice(1, -1))) {
+    const idx = part.indexOf(":");
+    if (idx > 0) pairs.push([part.slice(0, idx).trim(), part.slice(idx + 1).trim()]);
+  }
+  return pairs;
+}
+
+function parseInlineOptions(raw: string, out: Record<string, string>): boolean {
+  const pairs = parseFlowMap(raw);
+  if (!pairs) return false;
+  for (const [k, v] of pairs) out[k] = unquoteYaml(v);
+  return true;
+}
+
+/**
+ * 从步骤 YAML 块读回当前选项，卡片展示以 YAML 为唯一真相。
+ * 同时支持块写法和 `- aiAct: { prompt: ..., options: {...} }` 整行 flow 写法。
+ */
+export function parseStepOptions(kind: string, block: string[]): StepOption {
+  const out: StepOption = {};
+  const first = block[0]?.match(/^(\s*)-\s+\S+\s*:\s*(.*)$/);
+  if (!first) return out;
+  const firstIndent = first[1].length;
+  const fields: Record<string, string> = {};
+  const flow = first[2].trim().startsWith("{") ? parseFlowMap(first[2]) : null;
+  if (flow) {
+    for (const [key, raw] of flow) {
+      if (key === "options") parseInlineOptions(raw, fields);
+      else if (key === "message") fields.__message = unquoteYaml(raw);
+    }
+  }
+  let optionsIndent = -1;
+  let childIndent = -1;
+  for (let i = 1; !flow && i < block.length; i++) {
+    const line = block[i];
+    if (!line.trim() || line.trim().startsWith("#")) continue;
+    const m = line.match(/^(\s*)([A-Za-z0-9_]+)\s*:\s*(.*)$/);
+    if (!m) continue;
+    const indent = m[1].length;
+    const key = m[2];
+    if (indent <= firstIndent) break;
+    if (key === "options" && !m[3].trim()) {
+      optionsIndent = indent;
+      childIndent = -1;
+      continue;
+    }
+    if (key === "options" && parseInlineOptions(m[3], fields)) continue;
+    if (optionsIndent >= 0) {
+      if (indent > optionsIndent) {
+        if (childIndent < 0) childIndent = indent;
+        if (indent === childIndent) {
+          const { value, next } = readBlockValue(block, i, indent, m[3]);
+          fields[key] = value;
+          i = next;
+        }
+        continue;
+      }
+      optionsIndent = -1;
+      childIndent = -1;
+    }
+    if (childIndent < 0) childIndent = indent;
+    if (indent === childIndent && key === "message") {
+      const { value, next } = readBlockValue(block, i, indent, m[3]);
+      fields.__message = value;
+      i = next;
+    }
+  }
+  if (kind === CACHE_KIND) {
+    if (fields.cacheable === "true") out.cache = true;
+    else if (fields.cacheable === "false") out.cache = false;
+    if (fields.deepLocate === "true") out.deep = true;
+    else if (fields.deepLocate === "false") out.deep = false;
+    if (fields.effort === "fast" || fields.effort === "deepThink" || fields.effort === "balance") {
+      out.effort = fields.effort;
+    }
+  }
+  if (kind === TIMEOUT_KIND && fields.timeoutMs) {
+    const n = Number(fields.timeoutMs);
+    if (Number.isFinite(n)) out.timeoutMs = n;
+  }
+  if (CONTEXT_KINDS.has(kind) && fields.context !== undefined) out.context = fields.context;
+  if (MESSAGE_KINDS.has(kind) && fields.__message !== undefined) out.message = fields.__message;
+  return out;
+}
+
+/** 把某个步骤的改动写回 YAML 文本（卡片控件走这里，不维护独立的选项状态） */
+export function updateStepOption(
+  yaml: string,
+  steps: Step[],
+  step: Step,
+  patch: StepOption,
+): string {
+  return previewStepOptions(yaml, steps, { [`${step.case_index}:${step.index}`]: patch });
 }
 
 /**

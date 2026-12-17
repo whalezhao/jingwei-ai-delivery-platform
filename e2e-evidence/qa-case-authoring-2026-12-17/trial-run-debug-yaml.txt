@@ -1,0 +1,16 @@
+beforeEach:
+- gotoUrl: ${BASE_URL}
+cases:
+- name: 缓存中心监控 Top N 选择器切换与 OTHER 归并
+  steps:
+  - aiWaitFor:
+      prompt: 页面加载完成，显示缓存中心监控标题
+      options:
+        timeoutMs: 25000
+        context: 等待缓存中心监控页面加载完成
+  - aiAssert:
+      prompt: 页面显示 Top N 选择器且当前值为 10，热点 Key 表格显示排名 1 开始的数据行（至少可见前 5 行）且页面无报错
+      message: 页面应显示 Top N 选择器（当前 10）和热点 Key 表格
+      options:
+        context: 缓存中心监控页
+
