@@ -157,6 +157,18 @@ def test_plan_args_plan_mode_is_platform_prompt():
         got = plan_args("sid", False, permission_mode=perm)
         assert got[got.index("--append-system-prompt") + 1] == _DIALOG_TOOLS_PROMPT
 
+    # 默认与计划模式都必须点名 CRG 图谱/向量工具，并说明多仓 repo_root 与降级约束
+    for perm in (None, "default", "plan"):
+        got = plan_args("sid", False, permission_mode=perm)
+        prompt = got[got.index("--append-system-prompt") + 1]
+        for name in (
+            "mcp__code-review-graph__semantic_search_nodes_tool",
+            "mcp__code-review-graph__query_graph_tool",
+            "mcp__code-review-graph__get_impact_radius_tool",
+        ):
+            assert name in prompt
+        assert "repo_root" in prompt and "降级" in prompt and "Grep" in prompt
+
 
 def test_plan_args_strict_mcp_only_crg(tmp_path, monkeypatch):
     """每轮只加载 CRG 这一个 MCP（省 serena 冷启动），定义仍来自 runner 的 .claude.json。"""
@@ -408,6 +420,7 @@ async def test_plan_turn_prepares_every_repo_and_survives_one_failure(tmp_path, 
     assert "team/svc2（关联仓）：基线 未能检出" in prompt
     # 拉不到的仓不能挡住主仓的基线可见性
     assert str(runner._repo_dir(primary_url)) in prompt
+    assert "repo_root" in prompt and "关联仓" in prompt
 
 
 async def test_plan_turn_adds_related_repo_and_workspace_read_dirs(tmp_path, monkeypatch):
@@ -475,3 +488,15 @@ async def test_plan_payload_carries_repo(client, db, seeded):
     # 收尾：别把排队任务留给后面的 /runner/next 用例
     task.status = "done"
     await db.commit()
+
+
+def test_plan_and_doc_rules_direct_crg_tools():
+    from vega.routers.requirements import _DOC_RULE, _PLAN_RULE
+
+    for rule in (_PLAN_RULE, _DOC_RULE):
+        assert "mcp__code-review-graph__semantic_search_nodes_tool" in rule
+        assert "mcp__code-review-graph__query_graph_tool" in rule
+        assert "mcp__code-review-graph__get_impact_radius_tool" in rule
+        assert "repo_root" in rule
+        assert "不要一上来就用 Grep/Read" in rule
+        assert "查看文件与仓库只用 Read/Grep" not in rule

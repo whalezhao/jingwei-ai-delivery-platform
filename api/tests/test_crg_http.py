@@ -5,7 +5,12 @@ from __future__ import annotations
 import threading
 import time
 
-from vega.crg_http import CrgHttpPool
+from vega.crg_http import READY_TIMEOUT, CrgHttpPool
+
+
+def test_default_ready_timeout_covers_slow_cold_start():
+    """20MB graph 加载 + 容器负载下 15s 会误判失败回退 stdio；默认超时至少 30s。"""
+    assert READY_TIMEOUT >= 30
 
 
 class FakeProc:

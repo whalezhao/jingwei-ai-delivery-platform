@@ -48,9 +48,14 @@ _OFFICE_READ = ",".join(
 
 # 方案讨论/方案评审用 CRG 查现有实现；图谱路径指向基线仓，按行审阅仍以工作区为准
 _CRG_PROMPT = (
-    "符号级定位优先用 LSP（定义/引用/类型）；跨文件、多跳影响面与找入口再用 code-review-graph："
-    "semantic_search_nodes → query_graph(callers_of/tests_for) → get_impact_radius。"
-    "图谱里的路径是基线仓，按行审阅/修改一律以当前工作区为准。"
+    "代码/内容检索优先用 code-review-graph 的 MCP 工具（mcp__code-review-graph__*），不要一上来就用 Grep/Read 关键词搜索："
+    "按现象/语义找入口与实现用 mcp__code-review-graph__semantic_search_nodes_tool（向量+关键词混合，必要时传 include_source）；"
+    "查调用链、callers/callees、相关测试用 mcp__code-review-graph__query_graph_tool；"
+    "评估一处改动的跨文件影响面用 mcp__code-review-graph__get_impact_radius_tool；"
+    "不知从哪查起用 mcp__code-review-graph__get_minimal_context_tool。"
+    "多仓时查关联仓必须在调用里传 repo_root=<该仓基线绝对路径>（主仓可省略），每个关联仓都要查，不能只看主仓。"
+    "只有 CRG 工具报错或明确不可用时才降级 Grep/Read，并在回答里说明降级原因与未覆盖范围，禁止静默退回关键字搜索。"
+    "符号级定位补查可用 LSP（定义/引用/类型）；图谱里的路径是基线仓，按行审阅/修改一律以当前工作区为准。"
 )
 
 # 方案轮查历史/跨分支只能靠 git。只放到只读子命令：
@@ -97,8 +102,9 @@ _CRG_READ_TOOLS = ",".join(
 _PLAN_MODE_PROMPT = (
     "本轮是计划模式：先只读调研，再给出可执行方案，全程不修改任何文件。\n"
     "- 寒暄、致谢、简单事实问答：直接回答，不要检索仓库。\n"
-    "- 涉及本仓库代码/设计/缺陷：先用 LSP、code-review-graph（semantic_search_nodes → "
-    "query_graph → get_impact_radius）或 Grep 定位相关实现，先取最小上下文，不做无目的全仓扫描；"
+    "- 涉及本仓库代码/设计/缺陷：先用 mcp__code-review-graph__semantic_search_nodes_tool / "
+    "query_graph_tool / get_impact_radius_tool 或 LSP 定位相关实现，先取最小上下文，不做无目的全仓扫描；"
+    "CRG 不可用才降级 Grep/Read 并说明原因；"
     "然后给出方案：改动点（文件:行）、实施步骤、风险与验证方式，最后用「## 计划」小节收尾。\n"
     "- 遇到需求文档等 Office/PDF 原始文件，先按 document skills（docx/xlsx/pptx/pdf）"
     "加载对应技能，再用只读入口 `python -m vega.office_read <docx|xlsx|pptx|pdf> <路径>` 解析"
@@ -108,9 +114,11 @@ _PLAN_MODE_PROMPT = (
 
 # 无头会话里 Bash 只自动放行少量简单命令；循环/cd/拼接/非白名单 git 会被权限审批拦下，
 # 模型若习惯拿 Bash 探索仓库，会反复被拒并空耗轮次。把工具边界写进系统提示（默认模式也带），
-# 文件与仓库查看一律走 Read/Grep/Glob/LS/LSP/code-graph（支持绝对路径）。
+# 文件与仓库查看优先走 CRG 图谱/向量工具，CRG 不可用时才补 Read/Grep/Glob/LS/LSP（支持绝对路径）。
 _DIALOG_TOOLS_PROMPT = (
-    "工具使用约定（必须遵守）：查看代码与仓库用 Read/Grep/Glob/LS/LSP/code-graph（都支持绝对路径）。"
+    _CRG_PROMPT
+    + "\n工具使用约定（必须遵守）：查看代码与仓库用 CRG 图谱/向量工具；"
+    "只有 CRG 不可用时才用 Read/Grep/Glob/LS/LSP 补充查源文件（都支持绝对路径）。"
     "需求文档等 Office/PDF 原始文件先用 Skill 加载对应 document skill（docx/xlsx/pptx/pdf），"
     "再用平台只读入口解析：python -m vega.office_read docx <路径>（xlsx/pptx/pdf 同理）；"
     "它固定只输出到 stdout，不接受 -o、重定向、管道或临时文件，也不要直接调用 pandoc/markitdown。"

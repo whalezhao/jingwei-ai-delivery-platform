@@ -168,11 +168,17 @@ def _crg_env() -> dict[str, str]:
             "CRG_OPENAI_BASE_URL": s.crg_embedding_base_url,
             "CRG_OPENAI_API_KEY": s.crg_embedding_api_key or "local",
             "CRG_OPENAI_MODEL": s.crg_embedding_model,
+            # 嵌入服务慢：缩小 CRG provider 每批 HTTP 条数，避免单次请求超过 120s 超时
+            "CRG_OPENAI_BATCH_SIZE": str(s.crg_embedding_batch_size),
             # 非 localhost 地址，CRG 默认会打「云外发」警告
             "CRG_ACCEPT_CLOUD_EMBEDDINGS": "1",
         }
     )
     return env
+
+
+# 全量嵌入 app 仓约 1378 个节点 ×4s ≈ 1.5h，原来的 3600s 会在完成前被杀；留足余量让后台跑完
+_CRG_EMBED_TIMEOUT = 6 * 3600
 
 
 # 带 token 的远端地址会作为 argv 传给 git；报错时会进日志/任务结果/通知，先把凭据抹掉
@@ -225,6 +231,7 @@ class Runner:
         # 项目常驻仓库根目录：生产 ~/vega-workspace；测试随 workdir 隔离
         self.workspace = workspace or (workdir / "vega-workspace" if workdir else None)
         self._crg_graph_tasks: dict[str, asyncio.Task] = {}
+        self._crg_embed_tasks: dict[str, asyncio.Task] = {}
         # 在跑的任务协程：不设并发上限，但要持引用防止被 GC 掉
         self._running: set[asyncio.Task] = set()
         # 共享资源的互斥：同一仓库共用 clone/fetch/worktree，同一需求共用 claude session
@@ -504,6 +511,8 @@ class Runner:
             f"{prompt}\n\n[本需求涉及 {len(prepared)} 个仓库，各仓基线如下"
             "（未能检出的仓本轮无法查看，涉及它的结论必须标注「未核实」）：]\n"
             + "\n".join(lines)
+            + "\n调用 code-review-graph 工具时：主仓可省略 repo_root，查关联仓必须把该仓基线绝对路径传给 repo_root；"
+            "每个关联仓都要实际检索，不能只看主仓就下结论。"
         )
 
     # ---------- EGM 产物目录 ----------
@@ -620,6 +629,11 @@ class Runner:
             crg_url, crg_warm = None, "off"
         else:
             crg_url, crg_warm = await self._plan_crg_url(payload.get("cwd"), primary)
+            if primary and not crg_url:
+                log.warning(
+                    "crg MCP 回退 stdio：task=%s repo=%s state=%s",
+                    task_id, payload.get("cwd"), crg_warm,
+                )
 
         def args(replay: bool) -> list[str]:
             am_url = self._am_base(payload)
@@ -824,18 +838,42 @@ class Runner:
         """向量按 text_hash+provider 增量补，重复调用不会重复请求嵌入服务。"""
         if not shutil.which("code-review-graph"):
             return
+        started = time.monotonic()
         try:
             r = subprocess.run(
                 [
                     "code-review-graph", "embed", "--repo", str(repo),
                     "--provider", "openai", "--model", get_settings().crg_embedding_model,
+                    "--wait",
                 ],
-                capture_output=True, text=True, env=_crg_env(), timeout=3600,
+                capture_output=True, text=True, env=_crg_env(), timeout=_CRG_EMBED_TIMEOUT,
             )
+            elapsed = time.monotonic() - started
             if r.returncode != 0:
-                log.warning("crg embed %s 失败: %s", repo, r.stderr[-300:])
-        except (OSError, subprocess.TimeoutExpired):
+                log.warning("crg embed %s 失败（%.0fs）: %s", repo, elapsed, r.stderr[-300:])
+            else:
+                log.info("crg embed %s 完成（%.0fs）: %s", repo, elapsed, (r.stdout or "").strip()[-200:])
+        except subprocess.TimeoutExpired:
+            log.warning("crg embed %s 超时（%.0fs）", repo, _CRG_EMBED_TIMEOUT)
+        except OSError:
             log.warning("crg embed %s 失败", repo, exc_info=True)
+
+    def _crg_embed_bg(self, repo: Path) -> asyncio.Task:
+        """后台跑向量补齐；同一仓库同时只留一个任务，连发几轮不重复起 embed 抢写锁。"""
+        key = str(repo)
+        t = self._crg_embed_tasks.get(key)
+        if t and not t.done():
+            return t
+
+        async def run() -> None:
+            try:
+                await asyncio.to_thread(self._crg_embed, repo)
+            finally:
+                self._crg_embed_tasks.pop(key, None)
+
+        t = asyncio.create_task(run())
+        self._crg_embed_tasks[key] = t
+        return t
 
     def _crg_sync_bg(self, repo: Path) -> asyncio.Task | None:
         """后台补齐图与向量，同一仓库不重复启动；返回图任务的引用（调用方可 await）。"""
@@ -850,7 +888,7 @@ class Runner:
             finally:
                 self._crg_graph_tasks.pop(key, None)
             # 向量慢且不影响工具可用性：图建完再补，别拖住等图的调用方
-            asyncio.create_task(asyncio.to_thread(self._crg_embed, repo))
+            self._crg_embed_bg(repo)
 
         t = asyncio.create_task(run())
         self._crg_graph_tasks[key] = t
@@ -859,7 +897,7 @@ class Runner:
     async def _plan_crg_url(self, cwd: str | None, primary: dict | None) -> tuple[str | None, str]:
         """对话轮 CRG 的常驻 HTTP URL + 预热状态；起不来就本轮回退 stdio。
 
-        冷启那 4.5s（超时上限 15s）不再压在本轮 prep 上：本轮只要不是 ready 就先走 stdio，
+        冷启（CRG HTTP 就绪上限 45s）不再压在本轮 prep 上：本轮只要不是 ready 就先走 stdio，
         后台把 server 起到就绪，下一轮命中。返回 (url, crg_warm)，后者写进 plan_timing。
 
         必须在 _crg_ready 之后调用：server 每次工具调用重新打开 graph.db。
@@ -869,13 +907,19 @@ class Runner:
         return await asyncio.to_thread(self._crg_http.url_if_ready, cwd)
 
     async def _crg_ready(self, repo: Path, timeout: float = 120) -> None:
-        """开跑前等图追上 HEAD。没有图时不阻塞：冷建可能几分钟，本轮先降级。
+        """开跑前等图追上 HEAD。有后台建图任务时等它（即使 graph.db 还没落盘）。
 
         图落后 HEAD 时 CRG 会拒绝回答（stale_graph），所以有图就必须等更新。
+        图确实起不来时明确记日志，模型会按提示说明降级，避免静默退回 Grep。
         """
-        if not (repo / ".git").exists() or not (repo / ".code-review-graph" / "graph.db").exists():
+        if not (repo / ".git").exists():
+            log.warning("crg 图不可用（仓库无 .git），本轮检索降级 Grep/Read：%s", repo)
             return
+        graph = repo / ".code-review-graph" / "graph.db"
         t = self._crg_graph_tasks.get(str(repo))
+        if not graph.exists() and not (t and not t.done()):
+            log.warning("crg 图尚未建立，本轮检索降级 Grep/Read：%s", repo)
+            return
         try:
             if t and not t.done():
                 await asyncio.wait_for(t, timeout=timeout)
@@ -885,6 +929,8 @@ class Runner:
             log.warning("crg 就绪等待超时 %s", repo)
         except Exception:  # noqa: BLE001 — 建图失败只降级，不拖垮方案讨论
             log.warning("crg 就绪同步失败 %s", repo, exc_info=True)
+        if not graph.exists():
+            log.warning("crg 图尚未建立（等待 %.0fs 后仍无 graph.db），本轮检索降级 Grep/Read：%s", timeout, repo)
 
     def _daemon_register(self, repo: Path) -> None:
         """把常驻仓库挂进 crg-daemon（watcher 盯文件变化做增量索引），已挂/无 daemon 则跳过。"""

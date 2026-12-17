@@ -90,6 +90,8 @@ class Settings(BaseSettings):
     crg_embedding_base_url: str = "http://127.0.0.1:18083/v1"
     crg_embedding_model: str = "qwen3-embedding-0.6b-q8_0.gguf"
     crg_embedding_api_key: str = "local"  # 服务不鉴权，CRG 只要求非空
+    # 嵌入服务单条约 4s、CRG HTTP 超时 120s：每批节点少一点，避免一批请求超时后整段重试
+    crg_embedding_batch_size: int = 4
     api_url: str = "http://127.0.0.1:8181"
     runner_token: str = ""  # 由管理员在界面创建节点后发放
 

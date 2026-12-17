@@ -254,10 +254,12 @@ def test_repo_dir_and_crg_sync(tmp_path, monkeypatch):
     repo = tmp_path / "ws" / "proj"
     repo.mkdir(parents=True)
     calls: list[str] = []
+    seen: list[tuple[list[str], dict]] = []
     status = {"built_at_commit": "a", "current_sha": "a", "build_incomplete": False}
 
     def fake_run(cmd, **kw):
         calls.append(cmd[1])
+        seen.append((cmd, kw.get("env") or {}))
         return SimpleNamespace(returncode=0, stdout=json.dumps(status) if cmd[1] == "status" else "", stderr="")
 
     monkeypatch.setattr(runner_mod.shutil, "which", lambda _: "/usr/bin/code-review-graph")
@@ -266,6 +268,9 @@ def test_repo_dir_and_crg_sync(tmp_path, monkeypatch):
     assert calls == ["build"]
     r._crg_embed(repo)
     assert calls == ["build", "embed"]
+    embed_cmd, embed_env = seen[-1]
+    assert "--wait" in embed_cmd  # 另一写者持锁时等待，不静默跳过
+    assert embed_env["CRG_OPENAI_BATCH_SIZE"] == "4"  # 慢嵌入服务：小批避免 120s 超时
 
     calls.clear()
     (repo / ".code-review-graph").mkdir()
@@ -277,6 +282,50 @@ def test_repo_dir_and_crg_sync(tmp_path, monkeypatch):
     status["current_sha"] = "b"
     r._crg_sync(repo)  # commit 漂移 → update
     assert calls == ["status", "update"]
+
+
+async def test_crg_sync_bg_dedupes_embed_and_ready_logs_fallback(tmp_path, monkeypatch, caplog):
+    """同仓库连发多轮只留一个 embed 任务；图缺失时 _crg_ready 明确记降级日志。"""
+    import asyncio
+    import logging
+    import threading
+
+    from vega.runner import Runner
+
+    r = Runner(workdir=tmp_path / "home")
+    repo = tmp_path / "ws" / "proj"
+    repo.mkdir(parents=True)
+    started, release = asyncio.Event(), threading.Event()
+    calls = {"sync": 0, "embed": 0}
+
+    def fake_sync(_repo):
+        calls["sync"] += 1
+
+    def fake_embed(_repo):
+        calls["embed"] += 1
+        started.set()
+        release.wait(5)
+
+    monkeypatch.setattr(r, "_crg_sync", fake_sync)
+    monkeypatch.setattr(r, "_crg_embed", fake_embed)
+
+    t1 = r._crg_sync_bg(repo)
+    assert t1 is not None and r._crg_sync_bg(repo) is t1  # 图任务单飞
+    await t1
+    embed_task = r._crg_embed_tasks[str(repo)]
+    await asyncio.wait_for(started.wait(), 2)
+    assert r._crg_embed_bg(repo) is embed_task  # embed 单飞
+    t2 = r._crg_sync_bg(repo)  # 图已完成后再来一轮：embed 仍在跑就不新起
+    assert t2 is not None
+    await t2
+    release.set()
+    await embed_task
+    assert calls == {"sync": 2, "embed": 1}
+
+    caplog.set_level(logging.WARNING, logger="vega.runner")
+    (repo / ".git").mkdir()
+    await r._crg_ready(repo)
+    assert "降级 Grep/Read" in caplog.text and "crg 图尚未建立" in caplog.text
 
 
 async def test_ensure_project_repo_resets_dirty_baseline(tmp_path, monkeypatch):

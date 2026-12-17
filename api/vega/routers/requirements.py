@@ -889,16 +889,24 @@ async def claim(
 # ---------- plan 会话 ----------
 
 
+_CRG_RULE = """[代码检索] 仓库检索优先用 code-review-graph 的 MCP 工具（mcp__code-review-graph__* 已在工具列表里，直接调用，无需探测；不要一上来就用 Grep/Read 关键词搜索）：
+- 按现象/语义找入口与实现 → mcp__code-review-graph__semantic_search_nodes_tool（向量+关键词混合，必要时 include_source）；
+- 查调用链、callers/callees、相关测试 → mcp__code-review-graph__query_graph_tool；
+- 评估一处改动的跨文件影响面 → mcp__code-review-graph__get_impact_radius_tool；
+- 不知从哪查起 → mcp__code-review-graph__get_minimal_context_tool。
+多仓时查关联仓必须在调用里传 repo_root=<该仓在本机的基线绝对路径>（主仓可省略），每个关联仓都要实际检索，不能只看主仓就下结论。
+只有 CRG 工具报错或明确不可用时才降级用 Read/Grep/Glob/LS/LSP 查源文件（都支持绝对路径），并在回答里说明降级原因与未覆盖范围，禁止静默退回关键字搜索。符号级定位补查可用 LSP。不要用 Bash 做 ls/cat/find/grep/sed/wc/git 等检索，也不要 cd 或 &&/; 拼接命令——无头会话里这些都会触发权限审批被拒并白耗轮次。Bash 只用于有知识工具/技能工具时的 curl。"""
+
+
 _PLAN_RULE = """[先判断意图] 只有纯问候、致谢、确认（如「你好」「谢谢」「收到」）才按普通对话简短回答、不调用工具。
 只要在问技术问题或让做事，回答前必须先查团队知识：
-- 系统提示里有 <knowledge_tools> 时，严格按块里给的资源 url 和 x-tdai-service-id 头用 curl 调 tools/list、tools/call；不要去找 MCP 工具或资源列表，也不要猜地址、换 host 试探。
-- 没有 <knowledge_tools> 说明本会话未绑定团队知识库：直接回退仓库检索（Read/Grep/Glob/LS/LSP/code-graph），不要尝试 MCP、不要 curl 探测、不要停下来等授权；这不影响本轮方案质量，也不算不合格。
-- 查看文件与仓库只用 Read/Grep/Glob/LS/LSP/code-graph 工具（都支持绝对路径）；不要用 Bash 做 ls/cat/find/grep/sed/wc/git 等检索，也不要 cd 或 &&/; 拼接命令——无头会话里这些都会触发权限审批被拒并白耗轮次。Bash 只用于有知识工具/技能工具时的 curl。
-- 设计意图 / 背景 / 用法 / 规范（「怎么用」「为什么这么设计」）→ 先查 wiki 资源；
-- 结构 / 符号 / 调用链 / 影响面 → 先查 code-graph 资源。
-有知识工具时查过再答；只读 README、pom 或凭印象就下结论算不合格。资源没有命中或调不通时才回退仓库检索。
+- 系统提示里有 <knowledge_tools> 时，严格按块里给的资源 url 和 x-tdai-service-id 头用 curl 调 tools/list、tools/call 查 wiki/设计知识；不要猜地址、换 host 试探。没有 <knowledge_tools> 只影响 wiki 查询，不影响使用已配置的 code-review-graph MCP。
+- 设计意图 / 背景 / 用法 / 规范（「怎么用」「为什么这么设计」）→ 先查 wiki 资源（有 <knowledge_tools> 时）；
+- 结构 / 符号 / 调用链 / 影响面 → 先查 CRG 图谱/向量工具。
+""" + _CRG_RULE + """
+有知识工具或 CRG 命中时查过再答；只读 README、pom 或凭印象就下结论算不合格。资源没有命中或调不通时才回退仓库检索。
 [多仓要求] 需求可能关联多个仓库（见下方仓库清单），改动可能落在任一仓：
-- 逐仓用 Glob/Grep/Read（传绝对路径）检索；查 code-graph 时 repo_root 传该仓在本机的基线路径，不要只查主仓就下结论。
+- 逐仓实际检索：CRG 查关联仓传 repo_root=<该仓在本机的基线绝对路径>（主仓可省略）；需要看源码行时再 Glob/Grep/Read（传绝对路径）。不要只查主仓就下结论。
 - 方案必须包含「## 改动点（按仓库）」一节：每个仓库一个 ### 小节（标题写仓库 path），列出该仓要改的文件/符号与原因；确定无改动的仓也要写一节并注明「无改动」。
 - 方案必须包含「## 接口契约」一节：跨仓接口/消息/数据结构的字段、方向、兼容策略；没有跨仓契约写「无」。
 - 只依据一个仓的代码下结论时，必须显式标注「未核实（仅看了 <仓 path>）」，不要当成已确认结论。
@@ -927,13 +935,13 @@ _EGM_RULE = """[EGM 设计模式]
 
 _DOC_RULE = """[先判断意图] 只有纯问候、致谢、确认（如「你好」「谢谢」「收到」）才按普通对话简短回答、不调用工具。
 只要在问技术问题或让做事，回答前必须先查团队知识：
-- 系统提示里有 <knowledge_tools> 时，严格按块里给的资源 url 和 x-tdai-service-id 头用 curl 调 tools/list、tools/call；不要去找 MCP 工具或资源列表，也不要猜地址、换 host 试探。
-- 没有 <knowledge_tools> 说明本会话未绑定团队知识库：直接回退仓库检索（Read/Grep/Glob/LS/LSP/code-graph），不要尝试 MCP、不要 curl 探测、不要停下来等授权；这不影响本轮方案质量，也不算不合格。
-- 查看文件与仓库只用 Read/Grep/Glob/LS/LSP/code-graph 工具（都支持绝对路径）；不要用 Bash 做 ls/cat/find/grep/sed/wc/git 等检索，也不要 cd 或 &&/; 拼接命令——无头会话里这些都会触发权限审批被拒并白耗轮次。Bash 只用于有知识工具/技能工具时的 curl。
-- 设计意图 / 背景 / 用法 / 规范（「怎么用」「为什么这么设计」）→ 先查 wiki 资源；
-- 结构 / 符号 / 调用链 / 影响面 → 先查 code-graph 资源。
-有知识工具时查过再答；只读 README、pom 或凭印象就下结论算不合格。资源没有命中或调不通时才回退仓库检索。
+- 系统提示里有 <knowledge_tools> 时，严格按块里给的资源 url 和 x-tdai-service-id 头用 curl 调 tools/list、tools/call 查 wiki/设计知识；不要猜地址、换 host 试探。没有 <knowledge_tools> 只影响 wiki 查询，不影响使用已配置的 code-review-graph MCP。
+- 设计意图 / 背景 / 用法 / 规范（「怎么用」「为什么这么设计」）→ 先查 wiki 资源（有 <knowledge_tools> 时）；
+- 结构 / 符号 / 调用链 / 影响面 → 先查 CRG 图谱/向量工具。
+""" + _CRG_RULE + """
+有知识工具或 CRG 命中时查过再答；只读 README、pom 或凭印象就下结论算不合格。资源没有命中或调不通时才回退仓库检索。
 [多仓要求] 需求可能关联多个仓库：写需求文档时按仓给出证据（仓库 path → 现状/影响点），
+每个仓库都用 CRG/源码实际检索（查关联仓时 repo_root 传该仓基线绝对路径），
 不要用一个仓的结论代表全部仓；没读过的仓标注「未核实」。
 [输出约定]
 1) 这轮讨论需求本身。需要给出/修订需求文档时，把完整的需求文档正文（可独立阅读的 Markdown）放在下面两行标记之间，标记各占一行：

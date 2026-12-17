@@ -22,8 +22,8 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
-# 冷启：import fastmcp 约 4.5s，给足余量；后台起，不占本轮 prep
-READY_TIMEOUT = 15.0
+# 冷启：import fastmcp 约 4.5s，20MB graph.db 加载 + 容器负载下实测可超过 15s；后台起，不占本轮 prep
+READY_TIMEOUT = 45.0
 # 每轮起 CLI 前的健康检查上限（预热后 initialize 约 70ms）
 PROBE_TIMEOUT = 1.5
 # 后台起失败后的退避：连续追问间隔很短，别每轮都去撞一次冷启
