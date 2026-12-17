@@ -413,12 +413,12 @@ class Runner:
             return prompt
         listing = "\n".join(f"- {p}" for p in paths)
         return (
-            f"{prompt}\n\n[需求文档已下载到本机（原始文件，未预解析）。请按 document skills 用只读命令解析：]"
-            "\n- docx：pandoc -t markdown <路径>\n"
-            "- xlsx：markitdown <路径>\n"
-            "- pptx：按 pptx 技能用 scripts/slide_text.py <路径>\n"
-            "- pdf：pdftotext -layout <路径> -\n"
-            "只输出到 stdout，不要写临时文件或改动文档。\n"
+            f"{prompt}\n\n[需求文档已下载到本机（原始文件，未预解析）。先用 Skill 加载 document skills，"
+            "再用只读入口解析（固定输出到 stdout，不要写临时文件或改动文档）：]"
+            "\n- python -m vega.office_read docx <路径>（含 Word 批注）\n"
+            "- python -m vega.office_read xlsx <路径>\n"
+            "- python -m vega.office_read pptx <路径>\n"
+            "- python -m vega.office_read pdf <路径>\n"
             f"{listing}"
         )
 

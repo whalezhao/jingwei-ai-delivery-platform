@@ -36,19 +36,13 @@ class ClaudeError(RuntimeError):
 _SETTING_SOURCES = ["--setting-sources", "user"]
 
 # 需求文档由 document-skills 只读解析（runner 启动时把技能同步到
-# CLAUDE_CONFIG_DIR/skills）。只放行读出到 stdout 的用法；pandoc 限制 -t 避免 -o 写文件，
-# pptx 只给 slide_text.py，pdf 输出必须是 -，不放行 soffice/python -c 等可能落盘的入口。
+# CLAUDE_CONFIG_DIR/skills）。不直接放行 pandoc/markitdown：Bash 权限只支持前缀通配，
+# `pandoc -t markdown *` 仍能匹配后面追加 `-o 写文件` 的命令。统一走 vega.office_read
+# 固定子命令（类型 + 单路径，输出只到 stdout，拒绝额外参数和 -o）。
 _OFFICE_READ = ",".join(
     [
-        "Bash(pandoc -t markdown *)",
-        "Bash(pandoc -t plain *)",
-        "Bash(pandoc --track-changes=accept -t markdown *)",
-        "Bash(markitdown *)",
-        "Bash(python *slide_text.py *)",
-        "Bash(python3 *slide_text.py *)",
-        "Bash(pdftotext -layout * -)",
-        "Bash(qpdf --show-npages *)",
-        "Bash(qpdf --decrypt * -)",
+        "Bash(python -m vega.office_read *)",
+        "Bash(python3 -m vega.office_read *)",
     ]
 )
 
@@ -106,8 +100,9 @@ _PLAN_MODE_PROMPT = (
     "- 涉及本仓库代码/设计/缺陷：先用 LSP、code-review-graph（semantic_search_nodes → "
     "query_graph → get_impact_radius）或 Grep 定位相关实现，先取最小上下文，不做无目的全仓扫描；"
     "然后给出方案：改动点（文件:行）、实施步骤、风险与验证方式，最后用「## 计划」小节收尾。\n"
-    "- 遇到需求文档等 Office/PDF 原始文件，按 document skills（docx/xlsx/pptx/pdf）"
-    "用只读命令解析（pandoc/markitdown/slide_text.py/pdftotext），不要绕开技能自己猜格式。\n"
+    "- 遇到需求文档等 Office/PDF 原始文件，先按 document skills（docx/xlsx/pptx/pdf）"
+    "加载对应技能，再用只读入口 `python -m vega.office_read <docx|xlsx|pptx|pdf> <路径>` 解析"
+    "（内部走 pandoc/markitdown/slide_text.py/pdftotext，docx 会附带 Word 批注），不要绕开技能自己猜格式。\n"
     "- 你只有只读工具：读文件、检索、只读 git 子命令；需要写操作时把命令写进方案交给开发任务执行。"
 )
 
@@ -117,9 +112,8 @@ _PLAN_MODE_PROMPT = (
 _DIALOG_TOOLS_PROMPT = (
     "工具使用约定（必须遵守）：查看代码与仓库用 Read/Grep/Glob/LS/LSP/code-graph（都支持绝对路径）。"
     "需求文档等 Office/PDF 原始文件先用 Skill 加载对应 document skill（docx/xlsx/pptx/pdf），"
-    "再用其单条只读命令解析，例如 pandoc -t markdown <路径>、markitdown <路径>、"
-    "pdftotext -layout <路径> -、python <技能目录>/scripts/slide_text.py <路径>；"
-    "这些命令只输出到 stdout，不要加 -o、重定向、管道或临时文件。"
+    "再用平台只读入口解析：python -m vega.office_read docx <路径>（xlsx/pptx/pdf 同理）；"
+    "它固定只输出到 stdout，不接受 -o、重定向、管道或临时文件，也不要直接调用 pandoc/markitdown。"
     "不要用 Bash 做目录遍历、检索或读文件（ls/find/grep/cat/sed/wc/head/tail 等），"
     "不要写 for/while 循环，不要 cd，也不要用 && 或 ; 把多条命令拼在一起——"
     "无头会话里这些会被权限审批拒绝并白耗轮次。Bash 仅用于上面的文档解析命令、"

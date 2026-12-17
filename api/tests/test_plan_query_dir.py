@@ -89,15 +89,18 @@ def test_plan_args_have_no_bare_bash():
     assert any("memory-bridge" in t for t in tools)
     assert any("skill-bridge" in t for t in tools)
     assert f"Bash(curl *{get_settings().am_knowledge_base_url}/v3/tools/*)" in tools
-    # 需求文档走 document skills 只读解析；不放行写文件的入口
+    # 需求文档走 document skills 只读解析：统一经 office_read 固定子命令（参数收窄、只到 stdout），
+    # 不再放行能追加 -o 的裸 pandoc/markitdown/pdftotext 前缀
     for t in (
-        "Bash(pandoc -t markdown *)",
-        "Bash(markitdown *)",
-        "Bash(python *slide_text.py *)",
-        "Bash(pdftotext -layout * -)",
+        "Bash(python -m vega.office_read *)",
+        "Bash(python3 -m vega.office_read *)",
     ):
         assert t in tools
-    assert not any("soffice" in t or "python -c" in t or "pandoc -o" in t for t in tools)
+    assert not any(
+        k in t
+        for t in tools
+        for k in ("pandoc", "markitdown", "pdftotext", "qpdf", "slide_text", "soffice", "python -c")
+    )
 
 
 def test_plan_args_extra_dirs_are_read_only():
@@ -147,8 +150,8 @@ def test_plan_args_plan_mode_is_platform_prompt():
     assert "寒暄" in _PLAN_MODE_PROMPT and "## 计划" in _PLAN_MODE_PROMPT
     tools = args[args.index("--allowedTools") + 1].split(",")
     assert "Bash" not in tools and "Write" not in tools and "Edit" not in tools
-    assert "Skill" in tools and "Bash(pandoc -t markdown *)" in tools
-    assert "pandoc" in _DIALOG_TOOLS_PROMPT and "document skill" in _DIALOG_TOOLS_PROMPT
+    assert "Skill" in tools and "Bash(python -m vega.office_read *)" in tools
+    assert "office_read" in _DIALOG_TOOLS_PROMPT and "document skill" in _DIALOG_TOOLS_PROMPT
     # 默认/其他模式也带工具边界提示：模型不能拿 Bash 探索仓库，否则会被权限审批拦下
     for perm in (None, "default", "acceptEdits"):
         got = plan_args("sid", False, permission_mode=perm)
@@ -361,6 +364,7 @@ async def test_plan_turn_adds_docs_and_attachments_read_dirs(tmp_path, monkeypat
     att_dir = tmp_path / "home" / "attachments" / "req-9300"
     assert str(docs_dir) in add_dirs and str(att_dir) in add_dirs
     assert str(docs_dir / "需求.docx") in seen["prompt"]
+    assert "python -m vega.office_read docx" in seen["prompt"]
     assert (docs_dir / "需求.docx").read_bytes() == docx_raw
     assert not (docs_dir / "需求.docx.txt").exists()
     assert (att_dir / "9-截图.png").exists()
