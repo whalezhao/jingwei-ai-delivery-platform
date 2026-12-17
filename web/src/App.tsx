@@ -111,19 +111,12 @@ type MenuItem = {
   path: string;
   key: MsgKey;
   icon: LucideIcon;
-  group:
-    | "navGroup.delivery"
-    | "navGroup.qa"
-    | "navGroup.qaAssets"
-    | "navGroup.qaRun"
-    | "navGroup.qaInsight"
-    | "navGroup.org"
-    | "navGroup.ops";
+  group: "navGroup.delivery" | "navGroup.qa" | "navGroup.org";
   match: string[];
   exact?: boolean;
 };
 
-/** 菜单序：交付流（工作台→需求→任务→测试）→ 组织 → 运行。 */
+/** 菜单分三组：交付 → 测试 → 组织；组内序按本数组顺序过滤。 */
 const MENU: MenuItem[] = [
   {
     path: "/workbench",
@@ -200,61 +193,54 @@ const MENU: MenuItem[] = [
     path: "/qa/features",
     key: "qa.nav.features",
     icon: ListChecks,
-    group: "navGroup.qaAssets",
+    group: "navGroup.qa",
     match: ["/qa/features", "/qa/cases"],
   },
   {
     path: "/qa/tasks",
     key: "qa.nav.tasks",
     icon: CirclePlay,
-    group: "navGroup.qaRun",
+    group: "navGroup.qa",
     match: ["/qa/tasks"],
   },
   {
     path: "/qa/executions",
     key: "qa.nav.executions",
     icon: History,
-    group: "navGroup.qaRun",
+    group: "navGroup.qa",
     match: ["/qa/executions", "/qa/batches", "/qa/runs"],
   },
   {
     path: "/qa/flows",
     key: "qa.nav.flows",
     icon: Workflow,
-    group: "navGroup.qaRun",
+    group: "navGroup.qa",
     match: ["/qa/flows"],
   },
   {
     path: "/qa/debuggers",
     key: "qa.nav.debuggers",
     icon: Bug,
-    group: "navGroup.qaRun",
+    group: "navGroup.qa",
     match: ["/qa/debuggers", "/qa/playground"],
   },
   {
     path: "/qa/workers",
     key: "qa.nav.workers",
     icon: FlaskConical,
-    group: "navGroup.qaRun",
+    group: "navGroup.qa",
     match: ["/qa/workers"],
   },
   {
     path: "/qa/stats",
     key: "qa.nav.stats",
     icon: BarChart3,
-    group: "navGroup.qaInsight",
+    group: "navGroup.qa",
     match: ["/qa/stats"],
   },
 ];
 
-const GROUPS = [
-  "navGroup.delivery",
-  "navGroup.qa",
-  "navGroup.qaAssets",
-  "navGroup.qaRun",
-  "navGroup.qaInsight",
-  "navGroup.org",
-] as const;
+const GROUPS = ["navGroup.delivery", "navGroup.qa", "navGroup.org"] as const;
 
 function SidebarBrand() {
   const { state } = useAnimatedSidebar();

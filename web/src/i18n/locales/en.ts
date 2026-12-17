@@ -41,10 +41,7 @@ export const en = {
   },
   navGroup: {
     delivery: "Delivery",
-    qa: "QA Overview",
-    qaAssets: "Test Assets",
-    qaRun: "Test Execution",
-    qaInsight: "Insights",
+    qa: "Testing",
     org: "Organization",
     ops: "Operations",
   },

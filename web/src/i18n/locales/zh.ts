@@ -37,10 +37,7 @@ export const zh = {
   },
   navGroup: {
     delivery: "交付",
-    qa: "测试总览",
-    qaAssets: "测试资产",
-    qaRun: "测试执行",
-    qaInsight: "数据洞察",
+    qa: "测试",
     org: "组织",
     ops: "运行",
   },
