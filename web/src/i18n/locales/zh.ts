@@ -205,6 +205,8 @@ export const zh = {
     delivered: "已送达",
     colContent: "内容",
     colTime: "时间",
+    viewReport: "查看报告",
+    reportTitle: "评审报告",
     mrPlaceholder: "MR 标题 / 项目路径",
     colTitle: "标题",
     colVerdict: "初审",

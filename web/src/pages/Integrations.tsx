@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { api, isAdmin } from "../api";
 import { flashBall } from "../ball";
 import { refreshAiBallEnabled, useAiBallEnabled } from "../aiball";
@@ -18,6 +20,7 @@ import {
 import { Input } from "../components/motion/input";
 import { Switch } from "../components/motion/switch";
 import { refreshAmEnabled } from "../am";
+import { Drawer } from "../components/motion/drawer";
 import {
   Tabs,
   TabsContent,
@@ -548,9 +551,21 @@ function NotifyLogs() {
   );
 }
 
+/** 列表里只展示一句话摘要：新版 summary 是完整 Markdown 报告，取结论行。 */
+function briefSummary(s: string) {
+  if (!s) return "";
+  const line = s.split("\n").find((l) => l.includes("**评审结论**"));
+  if (line)
+    return line
+      .replace(/^>\s*\*\*评审结论\*\*：/, "")
+      .replace(/\*\*/g, "");
+  return s.replace(/[#>*`_]/g, " ").replace(/\s+/g, " ").trim();
+}
+
 function MrReviews() {
   const { t } = useTranslation();
   const [q, setQ] = useState("");
+  const [current, setCurrent] = useState<any>(null);
   const { data, page, setPage, loading } = usePaged<any>(
     "/api/integrations/mr-reviews",
     q,
@@ -613,9 +628,7 @@ function MrReviews() {
       title: t("integrations.colSummary"),
       dataIndex: "summary",
       render: (v) => (
-        <span className="truncate">
-          {v}
-        </span>
+        <span className="truncate">{briefSummary(v)}</span>
       ),
     },
     {
@@ -623,6 +636,23 @@ function MrReviews() {
       width: 100,
       render: (_, r) => (
         <span className="font-mono text-[11px]">{r.head_sha?.slice(0, 8)}</span>
+      ),
+    },
+    {
+      title: "",
+      width: 90,
+      render: (_, r) => (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="rounded-lg"
+          onClick={(e) => {
+            e.stopPropagation();
+            setCurrent(r);
+          }}
+        >
+          {t("integrations.viewReport")}
+        </Button>
       ),
     },
   ];
@@ -635,6 +665,7 @@ function MrReviews() {
         dataSource={data.items}
         columns={columns}
         loading={loading}
+        onRowClick={(r) => setCurrent(r)}
         serverPagination={{
           page,
           total: data.total,
@@ -643,6 +674,42 @@ function MrReviews() {
         }}
         emptyText={t("common.noData")}
       />
+      <Drawer
+        open={!!current}
+        onOpenChange={(open) => {
+          if (!open) setCurrent(null);
+        }}
+        ariaLabel={`${t("integrations.reportTitle")} · ${current?.project_path || ""} !${current?.mr_iid ?? ""}`}
+        className="w-[min(1000px,96vw)] max-w-[96vw] p-0"
+      >
+        {current && (
+          <div className="flex h-full min-h-0 flex-col">
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-3">
+              <div className="min-w-0">
+                <h3 className="m-0 truncate text-base font-semibold text-foreground">
+                  {t("integrations.reportTitle")} · {current.project_path} !{current.mr_iid}
+                </h3>
+                <p className="m-0 mt-0.5 truncate text-xs text-muted-foreground">
+                  {current.title} · {current.head_sha?.slice(0, 8)}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label={t("common.close")}
+                onClick={() => setCurrent(null)}
+                className="grid size-7 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-muted"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              <div className="md-body">
+                <Markdown remarkPlugins={[remarkGfm]}>{current.summary || ""}</Markdown>
+              </div>
+            </div>
+          </div>
+        )}
+      </Drawer>
     </>
   );
 }

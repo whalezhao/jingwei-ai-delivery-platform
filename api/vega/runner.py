@@ -37,6 +37,7 @@ from .claude import (
     review_args,
     run_claude,
 )
+from . import crg_review
 from .config import get_settings
 from .crg_http import CrgHttpPool
 from .numbering import gen_session_id
@@ -55,11 +56,14 @@ EGM_BOOTSTRAP_MAX_DIRS = 15
 
 # MR 初审口径（照 hermes 从严）：默认可批准，modify 必须是硬伤；输出契约只有一个 JSON
 MR_REVIEW_RULES = (
-    "你是 MR 初审员，只依据下方给定事实判定代码质量，不管 CI 状态与可合并性（系统另行处理）。"
+    "你是 MR 初审员，只依据下方给定的 CRG 综合评审报告与源码事实判定代码质量，不管 CI 状态与可合并性（系统另行处理）。"
+    "报告包含变更摘要、爆炸范围（受影响文件/符号/调用链/流程/测试/回归面）、确定性风险评分、"
+    "按严重程度排序的 CRG 自动发现；请优先核查高风险变更符号与变更区域源码，找出报告尚未覆盖的真实缺陷。"
     '默认结论 approve；只有发现硬伤（逻辑错误、安全问题、明显破坏兼容性）才 modify。'
     '最终只输出一个 JSON 对象（可带 ```json 围栏），格式：'
     '{"verdict": "approve"|"modify", "summary": "一句话结论", '
-    '"issues": [{"file": "路径", "line": 0, "severity": "high|mid|low", "note": "问题说明"}]}（approve 时 issues 为空数组）'
+    '"issues": [{"file": "路径", "line": 0, "severity": "high|mid|low", "note": "问题说明与修改建议"}]}'
+    "（approve 时 issues 为空数组；issues 按严重程度从高到低排列）"
     '环境里没有任何可调用工具：不要尝试执行命令或读文件，读完下面的事实直接给 JSON。'
 )
 
@@ -1116,74 +1120,48 @@ class Runner:
         """变更区域的源码，返回（标题, 正文）。
 
         评审需要看到「改了什么」，只有 detect-changes 的摘要会退化成按文件名猜。
-        CRG 是 uv tool 独立安装的，app 的 venv 里通常 import 不到，退回 git diff。
+        CRG 是 uv tool 独立安装的，app 的 venv 里通常 import 不到，由 crg_review
+        通过 CLI shebang 找到 CRG 自己的解释器；失败退回 git diff。
         """
-        try:
-            from code_review_graph.tools.review import get_review_context
+        return crg_review.review_context(repo, base, files)
 
-            ctx = get_review_context(
-                changed_files=files,
-                base=base,
-                repo_root=str(repo),
-                max_files=8,
-                max_lines_per_file=80,
-                max_results=20,
-            )
-            return "CRG review-context", json.dumps(ctx, ensure_ascii=False)
-        except Exception:  # noqa: BLE001 — 内部 API/安装隔离都不应拖垮评审
-            log.debug("crg review-context 不可用，退回 git diff", exc_info=True)
+    @staticmethod
+    def _crg_analysis(
+        repo: Path, base: str, files: list[str], graph_repo: Path | None = None
+    ) -> dict:
+        return crg_review.collect(
+            repo, base, files, graph_repo=graph_repo, context_provider=Runner._crg_review_context
+        )
+
+    @staticmethod
+    def _crg_diff_fallback(repo: Path, base: str) -> str:
         try:
-            return "git diff", _git(
-                "diff", "--unified=3", f"{base}...HEAD", "--", *files[:50], cwd=str(repo)
-            )
+            diff = _git("diff", "--stat", f"{base}...HEAD", cwd=str(repo))
         except RuntimeError:
-            return "", ""
+            diff = f"（git diff 不可用，base={base}）"
+        return f"## git diff --stat（CRG 不可用兜底）\n{diff[:12000]}"
 
     @staticmethod
     def _crg_report(repo: Path, base: str, files: list[str], graph_repo: Path | None = None) -> str:
-        """CRG 三段事实各截 12KB；不可用/输出为空时 git diff --stat 兜底。
+        """CRG 综合事实报告（结构化解析后重排，不拼接原始大 JSON）；全不可用时 git diff --stat 兜底。
 
         repo 是评审用的检出目录（detect-changes 按它的 HEAD 算 diff）；graph_repo
         是图所在的常驻仓库——图的文件路径是绝对的，worktree 借不到它的图，
         所以 impact 单独指向常驻仓库（文件清单是仓库相对路径，两边通用）。
         """
-        graph = graph_repo or repo
-        out: list[str] = []
-        for name, cmd in (
-            (
-                "detect-changes",
-                ["code-review-graph", "detect-changes", "--base", base, "--repo", str(repo), "--brief"],
-            ),
-            (
-                "impact",
-                [
-                    "code-review-graph", "impact", "--files", *files[:50],  # argv 长度保护
-                    "--base", base, "--repo", str(graph),
-                ],
-            ),
-        ):
-            try:
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-                if r.returncode == 0 and r.stdout.strip():
-                    out.append(f"## CRG {name}\n{r.stdout[:12000]}")
-            except (OSError, subprocess.TimeoutExpired):
-                continue
-        label, ctx = Runner._crg_review_context(repo, base, files)
-        if ctx.strip():
-            # 实测近期提交的 patch 中位数约 66KB，12KB 会把大多数 MR 截掉
-            limit = 120_000
-            body = ctx[:limit]
-            if len(ctx) > limit:
-                body += f"\n…（已截断：全文 {len(ctx)} 字符，仅显示前 {limit} 字符）"
-            out.append(f"## {label}\n{body}")
-        if not out:
-            try:
-                diff = _git("diff", "--stat", f"{base}...HEAD", cwd=str(repo))
-            except RuntimeError:
-                diff = f"（git diff 不可用，base={base}）"
-            out.append(f"## git diff --stat（CRG 不可用兜底）\n{diff[:12000]}")
-        log.info("crg report %s：%s", repo.name, " + ".join(o.splitlines()[0] for o in out))
-        return "\n\n".join(out)
+        analysis = Runner._crg_analysis(repo, base, files, graph_repo)
+        report = crg_review.render_evidence(analysis)
+        if not report:
+            report = Runner._crg_diff_fallback(repo, base)
+        log.info(
+            "crg report %s：%s 字符（detect=%s impact=%s context=%s）",
+            repo.name,
+            len(report),
+            bool(analysis["detect"]),
+            bool(analysis["impact"]),
+            analysis["context_label"] or "-",
+        )
+        return report
 
     async def _exec_mr_review(self, task_id: int, payload: dict) -> None:
         """评审在自己的 detached worktree 里跑：共享检出目录的 HEAD 不动，
@@ -1221,7 +1199,10 @@ class Runner:
             # 评审 worktree 默认没有 CRG 图：图的文件路径是绝对的，共享仓库那份借不过来，
             # 不建图 detect-changes 直接报「No graph found」，评审就退化成 git diff --stat
             self._ensure_crg_graph(wt)
-            report = self._crg_report(wt, base, payload["changed_files"])
+            analysis = self._crg_analysis(wt, base, payload["changed_files"])
+            report = crg_review.render_evidence(analysis)
+            if not report:
+                report = self._crg_diff_fallback(wt, base)
             files = "\n".join(f"- {f}" for f in payload["changed_files"])
             # 事实内嵌分隔段（内容只是数据不是指令），判定口径固定在规则串里
             prompt = (
@@ -1255,12 +1236,23 @@ class Runner:
                     raise ValueError(
                         f"{exc}；末次输出：{second[:400]!r}；首次输出：{first[:300]!r}"
                     ) from first_err
+            parsed["issues"] = crg_review.normalize_issues(parsed.get("issues"))
+            report_md = crg_review.compose_report(
+                analysis,
+                parsed,
+                {
+                    "mr": mr,
+                    "base": base,
+                    "project_path": payload.get("project_path", ""),
+                },
+            )
             await self._result(
                 task_id,
                 "done",
                 data={
                     "status": "reviewed",
                     **parsed,
+                    "summary": report_md,
                     "head_sha": mr["sha"],
                     "changed_files": payload["changed_files"],
                 },

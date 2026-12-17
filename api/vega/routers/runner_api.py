@@ -707,7 +707,10 @@ def _review_comment(review: MrReview, gate: str) -> str:
             f"- `{i.get('file', '?')}`:{i.get('line', '?')} [{i.get('severity', '?')}] {i.get('note', '')}"
             for i in (review.issues or [])
         )
-        return f"{head}⚠️ 需修改\n{review.summary or ''}\n{issues}"
+        summary = review.summary or ""
+        # 新版 summary 是完整 Markdown 报告且已列出 AI 问题，避免在评论末尾重复一遍
+        tail = "" if "## 四、发现与建议" in summary else (f"\n{issues}" if issues else "")
+        return f"{head}⚠️ 需修改\n{summary}{tail}"
     return f"{head}❌ 初审失败\n{review.error or 'runner 执行失败'}"
 
 
@@ -739,6 +742,8 @@ async def _notify_review_result(
         f"{_VERDICT_TEXT.get(review.verdict, review.verdict)}"
     )
     detail = (review.summary or review.error or "").strip()
+    if len(detail) > 1500:
+        detail = detail[:1500] + "…"
     if detail:
         text += f"\n{detail}"
     if row:
@@ -781,7 +786,8 @@ async def _finish_mr_review(db: AsyncSession, task: RunnerTask, body: TaskResult
     data = body.data or {}
     if body.status == "done" and data.get("status") == "reviewed":
         review.verdict = data.get("verdict", "failed")
-        review.summary = (data.get("summary") or "")[:2000]
+        # summary 存完整 Markdown 评审报告（报告体约 6–12KB；Text 列无需迁移）
+        review.summary = (data.get("summary") or "")[:60_000]
         review.issues = data.get("issues") or []
         review.changed_files = data.get("changed_files") or review.changed_files
     elif body.status == "done" and data.get("status") == "skipped":
@@ -820,7 +826,7 @@ async def _finish_mr_review(db: AsyncSession, task: RunnerTask, body: TaskResult
     if review.verdict == "modify" and task.requirement_id:
         findings = (review.summary or "").strip()
         issues = "\n".join(
-            f"- {item.get('title') or item.get('file') or ''}：{item.get('description') or ''}"
+            f"- {item.get('title') or item.get('file') or ''}：{item.get('description') or item.get('note') or ''}"
             for item in (review.issues or [])[:10]
         )
         try:

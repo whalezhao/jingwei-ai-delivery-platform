@@ -209,6 +209,8 @@ export const en = {
     delivered: "Delivered",
     colContent: "Content",
     colTime: "Time",
+    viewReport: "View report",
+    reportTitle: "Review report",
     mrPlaceholder: "MR title / project path",
     colTitle: "Title",
     colVerdict: "Pre-review",
