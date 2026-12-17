@@ -85,7 +85,7 @@ docker compose --profile runner up -d --build --no-deps runner
 
 1. 界面「节点」新建，复制发放 token；2. `.env` 写 `VEGA_RUNNER_TOKEN=…`（`VEGA_RUNNER_NAME` 可改）；3. `docker compose --profile runner up -d --build runner`（内置 PG 再加 `--profile bundled-db`）。节点页显示在线即通。
 
-镜像内置：claude CLI、LSP（Python `pyright-langserver` / TypeScript `typescript-language-server` / Java `jdtls` + JRE 25）、code-review-graph、serena、ast-grep、git。code-review-graph 与 serena 的 MCP 条目在 runner 启动时按 `.env` 写入 `CLAUDE_CONFIG_DIR/.claude.json`（即 `/root/.claude-vega/.claude.json`）。全局提示词在 `api/runner-claude.md`，构建时写到 `/root/.claude-vega/CLAUDE.md`。
+镜像内置：claude CLI、LSP（Python `pyright-langserver` / TypeScript `typescript-language-server` / Java `jdtls` + JRE 25）、code-review-graph、serena、ast-grep、git、Anthropic document-skills（`xlsx` / `docx` / `pptx` / `pdf`，vendor 在 `api/vendor/document-skills`，镜像内 `/opt/document-skills`）及其运行时依赖：apt `pandoc`、`poppler-utils`（pdftotext/pdftoppm）、`qpdf`、`libreoffice-writer/calc/impress`（`soffice`）、`tesseract-ocr`；Python（`/app/.venv`）`openpyxl`、`pandas`、`markitdown`、`python-pptx`、`Pillow`、`defusedxml`、`lxml`、`pypdf`、`pdfplumber`、`pypdfium2`、`pytesseract`、`pdf2image`；npm 全局 `docx`、`pptxgenjs`、`react`、`react-dom`、`react-icons`、`sharp`（`NODE_PATH=/usr/local/lib/node_modules`）。code-review-graph 与 serena 的 MCP 条目在 runner 启动时按 `.env` 写入 `CLAUDE_CONFIG_DIR/.claude.json`（即 `/root/.claude-vega/.claude.json`）；document-skills 在 runner 启动时从 `/opt/document-skills` 幂等同步到 `/root/.claude-vega/skills/<name>/`。全局提示词在 `api/runner-claude.md`，构建时写到 `/root/.claude-vega/CLAUDE.md`。
 
 ## 测试域（qa-api / qa-worker / 调试台）
 
@@ -163,6 +163,7 @@ SQLite 模式（`VEGA_DATABASE_URL=sqlite+aiosqlite:////data/vega.db`）直接�
 - `VEGA_SECRET_KEY` 保持不变，否则已存 token 全解不开、只能重录。
 - 手工迁移脚本不随 api 启动执行，按 `./migrations/README.md` 的日期顺序执行。
 - LSP 插件与全局提示词构建时装进镜像，`claude-config` 卷只在首次创建时从镜像播种；升级 runner 镜像后未更新则 `docker compose rm -sf runner && docker volume rm vega_claude-config`（会丢 claude 本地会话记忆）。
+- `claude-config` 卷里的 document-skills（`/root/.claude-vega/skills/<name>/`）由 runner 每次启动时从镜像 `/opt/document-skills` 幂等同步（新增记 installed、内容变化覆盖记 updated、未变跳过），**已有卷升级后不需要删卷**；镜像更新技能版本后重启 runner 即生效。
 
 ## 构建平台与代理
 

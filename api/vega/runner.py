@@ -1380,11 +1380,11 @@ class Runner:
 
 
 def bootstrap() -> dict[str, list[str]]:
-    """runner 节点环境自举：幂等安装工具链，返回 installed/skipped/failed 三列表。
+    """runner 节点环境自举：幂等安装工具链，返回 installed/updated/skipped/failed 四列表。
 
     每步失败只记入 failed 不中断后面步骤（brew 缺失除外——它是其余安装的载体）。
     """
-    report: dict[str, list[str]] = {"installed": [], "skipped": [], "failed": []}
+    report: dict[str, list[str]] = {"installed": [], "updated": [], "skipped": [], "failed": []}
 
     if not shutil.which("brew"):
         raise SystemExit("缺少 Homebrew（brew），请先手动安装 https://brew.sh 再跑 bootstrap")
@@ -1426,8 +1426,55 @@ def bootstrap() -> dict[str, list[str]]:
         report["skipped"].append("crg-daemon")
 
     _bootstrap_plugins(report)
+    _sync_document_skills(report)
     _merge_mcp_servers(_claude_config_dir())
     return report
+
+
+DOCUMENT_SKILLS = ("xlsx", "docx", "pptx", "pdf")
+DOCUMENT_SKILLS_SRC = "/opt/document-skills"
+
+
+def _tree_digest(root: Path) -> dict[str, str]:
+    """相对路径 → 内容 sha256；用来判断技能目录是否与镜像内置版本一致。"""
+    return {
+        p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+def _sync_document_skills(report: dict[str, list[str]], src: str | Path | None = None) -> None:
+    """把镜像内置的 document skills 幂等同步到 CLAUDE_CONFIG_DIR/skills/<name>/。
+
+    claude-config 是持久卷，已有卷不会随镜像更新，所以每次 runner 启动都同步一次：
+    源目录不存在（宿主机节点）直接跳过；源同步到新目录记 installed，覆盖旧内容记 updated。
+    """
+    source = Path(src or os.environ.get("VEGA_DOCUMENT_SKILLS_DIR") or DOCUMENT_SKILLS_SRC)
+    if not source.is_dir():
+        return
+    skills_dir = Path(_claude_config_dir()) / "skills"
+    for name in DOCUMENT_SKILLS:
+        s = source / name
+        if not s.is_dir():
+            continue
+        d = skills_dir / name
+        try:
+            if d.is_dir() and _tree_digest(d) == _tree_digest(s):
+                report["skipped"].append(f"skill-{name}")
+                continue
+            existed = d.exists()
+            tmp = skills_dir / f".{name}.tmp-{uuid.uuid4().hex[:8]}"
+            shutil.copytree(s, tmp)
+            if d.is_dir():
+                shutil.rmtree(d)
+            elif existed:
+                d.unlink()
+            tmp.rename(d)
+            report["updated" if existed else "installed"].append(f"skill-{name}")
+        except OSError as exc:
+            log.warning("同步 document skill %s 失败: %s", name, exc)
+            report["failed"].append(f"skill-{name}")
 
 
 def _bootstrap_plugins(report: dict[str, list[str]]) -> None:
@@ -1508,6 +1555,14 @@ async def _worker_main() -> None:
         raise SystemExit("需要 VEGA_RUNNER_TOKEN（管理员在界面创建节点后发放）")
     name = s.runner_name or socket.gethostname()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    # 持久卷里的 skills 不会随镜像更新：每次启动把内置 document skills 同步进去
+    try:
+        report: dict[str, list[str]] = {"installed": [], "updated": [], "skipped": [], "failed": []}
+        _sync_document_skills(report)
+        if report["installed"] or report["updated"] or report["failed"]:
+            log.info("document skills 同步: %s", report)
+    except OSError:
+        log.warning("document skills 同步失败，claude 将缺少内置 office/pdf 技能", exc_info=True)
     # 每次启动按当前 .env 重写 MCP 条目（镜像里只装 LSP 插件与工具链，嵌入地址等随配置变）
     try:
         _merge_mcp_servers(_claude_config_dir())
@@ -1528,7 +1583,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.cmd == "bootstrap":
         report = bootstrap()
-        for key in ("installed", "skipped", "failed"):
+        for key in ("installed", "updated", "skipped", "failed"):
             print(f"{key}: {', '.join(report[key]) or '（无）'}")
         return
     asyncio.run(_worker_main())

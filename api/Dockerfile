@@ -34,7 +34,9 @@ ARG JDTLS_URL=https://download.eclipse.org/jdtls/snapshots/jdt-language-server-l
 ARG APT_MIRROR=deb.debian.org
 RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
  && apt-get update \
- && apt-get install -y --no-install-recommends git jq ca-certificates curl \
+ && apt-get install -y --no-install-recommends -o Acquire::Retries=5 git jq ca-certificates curl \
+      pandoc poppler-utils qpdf tesseract-ocr tesseract-ocr-eng \
+      libreoffice-writer libreoffice-calc libreoffice-impress fonts-dejavu-core fonts-liberation \
  && rm -rf /var/lib/apt/lists/*
 # python 镜像里没有 node：直接搬 node:22 的二进制与 npm，避免再叠一层发行版差异
 COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
@@ -46,6 +48,7 @@ RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -sf /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
  && npm config set registry ${NPM_REGISTRY} \
  && npm install -g @anthropic-ai/claude-code@2.1.346 @ast-grep/cli typescript typescript-language-server pyright \
+      docx pptxgenjs react-icons react react-dom sharp \
  && uv tool install code-review-graph \
  && uv tool install serena-agent \
  && uv tool install pre-commit \
@@ -56,9 +59,15 @@ RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && chmod +x /opt/jdtls/bin/jdtls \
  && ln -sf /opt/jdtls/bin/jdtls /usr/local/bin/jdtls \
  && npm cache clean --force
+# document-skills（xlsx/docx/pptx/pdf）的 SKILL.md 写明依赖预装：Python 包装进 /app/.venv
+# （PATH 默认 python）；npm 包已在上一行全局安装，NODE_PATH 让脚本 require 得到。
+RUN --mount=type=cache,target=/root/.cache/uv uv pip install --python /app/.venv/bin/python \
+      openpyxl pandas "markitdown[docx]" mammoth python-pptx Pillow defusedxml lxml \
+      pypdf pdfplumber pypdfium2 pytesseract pdf2image
 # IS_SANDBOX：claude 以 root 跑 --dangerously-skip-permissions 时的放行开关（容器内即沙箱）
 ENV JAVA_HOME=/opt/java/openjdk \
     PATH="/root/.local/bin:/opt/java/openjdk/bin:${PATH}" \
+    NODE_PATH=/usr/local/lib/node_modules \
     CLAUDE_CONFIG_DIR=/root/.claude-vega \
     IS_SANDBOX=1
 # claude 的 LSP 能力只从插件加载（settings.json 的 lspServers 运行时并不生效）。
@@ -73,6 +82,10 @@ RUN mkdir -p "$CLAUDE_CONFIG_DIR" \
 # EGM（elephant-goldfish-model，Apache-2.0）原样 vendor，只随 EGM 任务用 --plugin-dir 加载，
 # 不装进 marketplace：普通开发/初审会话看不到这七个技能。升级换目录，见 vendor/egm/SOURCE.txt。
 COPY vendor/egm /opt/egm
+# Anthropic document-skills（Apache-2.0，见 vendor/document-skills/SOURCE.txt）原样 vendor。
+# 不直接写进 $CLAUDE_CONFIG_DIR：那是持久卷，已有卷不会随镜像更新；runner 启动时由
+# vega.runner._sync_document_skills 幂等同步到 $CLAUDE_CONFIG_DIR/skills/<name>/。
+COPY vendor/document-skills /opt/document-skills
 # 全局记忆：告诉 claude 这四个能力分别管什么（MCP 由 runner 启动时按 .env 合并进 .claude.json）。
 # 内容在 api/runner-claude.md，改提示词改那个文件（claude-config 卷只在首次创建时从镜像播种）。
 COPY runner-claude.md $CLAUDE_CONFIG_DIR/CLAUDE.md

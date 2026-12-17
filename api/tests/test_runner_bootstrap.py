@@ -144,3 +144,127 @@ def test_bootstrap_requires_brew(monkeypatch):
     monkeypatch.setattr(runner_mod.shutil, "which", lambda name, path=None: None)
     with pytest.raises(SystemExit):
         bootstrap()
+
+
+def _skill_tree(root, name: str, body: str = "v1") -> None:
+    d = root / name
+    (d / "scripts").mkdir(parents=True)
+    (d / "SKILL.md").write_text(f"---\nname: {name}\n---\n{body}\n", encoding="utf-8")
+    (d / "scripts" / "run.py").write_text(f"print({name!r})\n", encoding="utf-8")
+
+
+def test_sync_document_skills_install_skip_update_idempotent(monkeypatch, tmp_path):
+    src = tmp_path / "opt-skills"
+    for name in runner_mod.DOCUMENT_SKILLS:
+        _skill_tree(src, name)
+    monkeypatch.setenv("VEGA_CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.delenv("VEGA_DOCUMENT_SKILLS_DIR", raising=False)
+
+    def new_report():
+        return {"installed": [], "updated": [], "skipped": [], "failed": []}
+
+    # 空卷首次同步：4 个全装
+    report = new_report()
+    runner_mod._sync_document_skills(report, src=src)
+    skills = tmp_path / "cfg" / "skills"
+    assert report == {
+        "installed": [f"skill-{n}" for n in runner_mod.DOCUMENT_SKILLS],
+        "updated": [], "skipped": [], "failed": [],
+    }
+    assert (skills / "docx" / "scripts" / "run.py").read_text(encoding="utf-8") == "print('docx')\n"
+
+    # 第二次：内容一致，全跳过
+    report = new_report()
+    runner_mod._sync_document_skills(report, src=src)
+    assert report["skipped"] == [f"skill-{n}" for n in runner_mod.DOCUMENT_SKILLS]
+    assert report["installed"] == report["updated"] == report["failed"] == []
+
+    # 源更新 + 目标多出旧文件：覆盖为新内容，旧文件清掉
+    (skills / "pptx" / "stale.txt").write_text("old", encoding="utf-8")
+    (src / "pptx" / "SKILL.md").write_text("---\nname: pptx\n---\nv2\n", encoding="utf-8")
+    report = new_report()
+    runner_mod._sync_document_skills(report, src=src)
+    assert report["updated"] == ["skill-pptx"]
+    assert set(report["skipped"]) == {f"skill-{n}" for n in ("xlsx", "docx", "pdf")}
+    assert "v2" in (skills / "pptx" / "SKILL.md").read_text(encoding="utf-8")
+    assert not (skills / "pptx" / "stale.txt").exists()
+
+    # 用户删掉一个目录：重新装回
+    import shutil
+
+    shutil.rmtree(skills / "pdf")
+    report = new_report()
+    runner_mod._sync_document_skills(report, src=src)
+    assert report["installed"] == ["skill-pdf"]
+
+
+def test_sync_document_skills_absent_source_is_noop(monkeypatch, tmp_path):
+    monkeypatch.setenv("VEGA_CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("VEGA_DOCUMENT_SKILLS_DIR", str(tmp_path / "missing"))
+    report = {"installed": [], "updated": [], "skipped": [], "failed": []}
+    runner_mod._sync_document_skills(report)
+    assert report == {"installed": [], "updated": [], "skipped": [], "failed": []}
+
+
+def test_sync_document_skills_preserves_unrelated_config(monkeypatch, tmp_path):
+    src = tmp_path / "opt-skills"
+    _skill_tree(src, "docx")
+    cfg = tmp_path / "cfg"
+    (cfg / "skills" / "my-skill").mkdir(parents=True)
+    (cfg / "skills" / "my-skill" / "SKILL.md").write_text("keep", encoding="utf-8")
+    (cfg / "plugins").mkdir()
+    (cfg / "plugins" / "state.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("VEGA_CLAUDE_CONFIG_DIR", str(cfg))
+
+    report = {"installed": [], "updated": [], "skipped": [], "failed": []}
+    runner_mod._sync_document_skills(report, src=src)
+    assert report["installed"] == ["skill-docx"]
+    assert (cfg / "skills" / "my-skill" / "SKILL.md").read_text(encoding="utf-8") == "keep"
+    assert (cfg / "plugins" / "state.json").read_text(encoding="utf-8") == "{}"
+
+
+def test_sync_document_skills_records_failure_without_aborting(monkeypatch, tmp_path):
+    src = tmp_path / "opt-skills"
+    for name in ("xlsx", "docx"):
+        _skill_tree(src, name)
+    cfg = tmp_path / "cfg"
+    monkeypatch.setenv("VEGA_CLAUDE_CONFIG_DIR", str(cfg))
+    real_copytree = runner_mod.shutil.copytree
+
+    def flaky_copytree(s, d, *a, **kw):
+        if "xlsx" in str(s):
+            raise OSError("disk full")
+        return real_copytree(s, d, *a, **kw)
+
+    monkeypatch.setattr(runner_mod.shutil, "copytree", flaky_copytree)
+    report = {"installed": [], "updated": [], "skipped": [], "failed": []}
+    runner_mod._sync_document_skills(report, src=src)
+    assert report["failed"] == ["skill-xlsx"]
+    assert report["installed"] == ["skill-docx"]
+    assert (cfg / "skills" / "docx" / "SKILL.md").exists()
+
+
+def test_bootstrap_calls_document_skill_sync(monkeypatch, tmp_path):
+    src = tmp_path / "opt-skills"
+    _skill_tree(src, "docx")
+    cfg = tmp_path / "cfg"
+    monkeypatch.setenv("VEGA_CLAUDE_CONFIG_DIR", str(cfg))
+    monkeypatch.setenv("VEGA_DOCUMENT_SKILLS_DIR", str(src))
+    monkeypatch.setattr(runner_mod.shutil, "which", lambda name, path=None: f"/fake/bin/{name}")
+
+    def fake_run(cmd, **kw):
+        joined = " ".join(cmd)
+        if joined == "crg-daemon status":
+            return _R(out="Daemon: running (PID 1)")
+        if joined == "claude plugin list":
+            return _R(
+                out="typescript-lsp@vega-plugins\n"
+                "pyright-lsp@vega-plugins\njdtls-lsp@vega-plugins"
+            )
+        return _R()
+
+    monkeypatch.setattr(runner_mod.subprocess, "run", fake_run)
+    report = bootstrap()
+    assert report["installed"] == ["skill-docx"]
+    assert report["updated"] == []
+    assert (cfg / "skills" / "docx" / "SKILL.md").exists()

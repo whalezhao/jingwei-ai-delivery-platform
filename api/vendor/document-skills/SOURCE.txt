@@ -1,0 +1,6 @@
+Vendored from https://github.com/anthropics/skills
+Path in upstream: skills/{xlsx,docx,pptx,pdf}
+Commit: c82f95bc9d46711013adb11f692bcd915f559ce0
+License: Apache-2.0 (see each skill's LICENSE.txt)
+
+Unmodified copy. Upgrade by re-vendoring from a reviewed upstream commit; do not edit files here.
