@@ -12,7 +12,8 @@
 | `runner` | 可选（`--profile runner`），执行 claude 的节点；工具链全在镜像里 |
 | `qa-api` | 测试域 API，容器内 8000，宿主机 `8100`；与 vega 共库，只建 `qa_*` 表 |
 | `qa-worker` | 测试域执行器（Python + Node + Chromium），长任务，独立进程 |
-| `playground*` | 可选（`--profile qa-playground`），三台调试台容器，host 网络，各 8G/4 核上限 |
+| `playground` | 可选（`--profile qa-playground`），单个调试台容器（5831/19030+），bridge 网络发布端口，8G/4 核上限 |
+| `playground-2` / `playground-3` | 可选扩容池成员（`--profile qa-playground-pool`，与 `qa-playground` 同开），端口 5841/19040+、5851/19050+ |
 
 ## 前置
 
@@ -96,7 +97,9 @@ bash deploy/remote.sh --yes                      # 先按常规流程部署 vega
 docker compose build qa-api qa-worker            # 首次/升级测试域时构建；worker 镜像约 1.5GB
 docker compose up -d qa-api qa-worker            # qa-api 起来时自动 alembic upgrade head
 docker compose logs -f qa-api | head -50         # 看迁移与启动日志
-docker compose --profile qa-playground up -d     # 需要调试台时再起三个容器
+docker compose --profile qa-playground up -d     # 需要调试台时只起 playground 一个（5831）
+# 需要三台调试台（5831/5841/5851）时两个 profile 一起带：
+docker compose --profile qa-playground --profile qa-playground-pool up -d
 ```
 
 构建期如果机器上开了代理（`~/.docker/config.json` 里有 `proxies.default`），docker 会把它注入构建容器；代理监听 `127.0.0.1` 时构建容器里连不通，表现为 `pip install uv` / `apt-get update` 全部 `Connection refused`。绕法：临时用一份去掉了 `proxies` 的 docker 配置构建，例如 `cp -R ~/.docker /tmp/dockercfg`、删掉 `/tmp/dockercfg/config.json` 的 `proxies` 键，再 `DOCKER_CONFIG=/tmp/dockercfg docker compose build qa-api qa-worker`。
@@ -109,12 +112,13 @@ docker compose --profile qa-playground up -d     # 需要调试台时再起三�
 | `qa-midscene` | `/app/runner/midscene_run` | AI 缓存，跨 run 共享，playground 也挂 |
 | `qa-test-assets` | `/app/assets` | 测试文件库：上传的附件执行时按名字取 |
 
-端口：`8100`（qa-api）、`5831/5841/5851`（调试台控制端口）、`19030+/19040+/19050+`（每个容器 10 个槽位的 UI 端口）。调试台用 host 网络，三个容器合计最多约 24G 内存与 12 核，机器扛不住时用 `PLAYGROUND_MEM_LIMIT` / `PLAYGROUND_CPUS` 调小，或先 `docker compose --profile qa-playground down` 关掉。
+端口：`8100`（qa-api）、`5831`（`playground` 控制端口）与 `19030+`（每个容器 10 个槽位的 UI 端口）；扩容池成员 `playground-2/3` 另占 `5841/5851` 与 `19040+/19050+`。调试台用 bridge 网络并发布端口（qa-api 经 `host.docker.internal` 访问控制端口），每台 8G 内存 / 4 核上限，三台全开最多约 24G 内存与 12 核；机器扛不住时用 `PLAYGROUND_MEM_LIMIT` / `PLAYGROUND_CPUS` 调小，或 `docker compose --profile qa-playground --profile qa-playground-pool down` 两套 profile 一起关。
 
 配置要点：
 
 - `QA_ENVIRONMENT_SECRET_KEY` 是测试环境变量的加密密钥，**上线后不可更换**（换了已存的环境密钥全解不开）；vega 侧另有 `VEGA_SECRET_KEY`，两边要一致。
 - `QA_PUBLIC_BASE_URL` 填浏览器能访问到的 qa-api 地址（报告/附件链接用它拼绝对地址）。
+- `PLAYGROUND_POOL` 默认 `5831:19030,5841:19040,5851:19050`；qa-api 逐个探测列出的成员，连不上的自动跳过（不报错，池页面标为离线），qa-worker 不读该变量。本地只起 `playground` 一个容器时其余两个端口未监听会立即跳过；想避免池页面出现离线槽位可在 `.env` 设 `PLAYGROUND_POOL=5831:19030`。三台全开时保持默认值即可。
 - `PLAYGROUND_TOKEN` 控制端口共享令牌；留空则不校验，仅适合内网自用。
 - `MAX_UPLOAD_BYTES` / `MAX_PROJECT_ASSETS_BYTES` / `MAX_DOWNLOAD_BYTES` 按需要调，默认 20MB / 100MB / 50MB。
 - 调试台容器不接数据库：登录/检查用例的配置由 qa-api 随请求传进来。

@@ -33,7 +33,9 @@ x-qa-env: &qa-env
   MAX_DOWNLOAD_BYTES: ${MAX_DOWNLOAD_BYTES:-52428800}
   CASE_TIMEOUT_MS: ${CASE_TIMEOUT_MS:-600000}
   # 调试台容器池：控制端口:UI 端口基数；每个容器再分 PLAYGROUND_SLOTS 个槽位。
-  # 三个池成员由 --profile qa-playground 启动；不启动时调试台页面不可用，其余功能不受影响。
+  # --profile qa-playground 只起 playground；playground-2/3 属 qa-playground-pool，
+  # 三池全开时两个 profile 一起带。未启动的池成员连不上会被 qa-api 跳过，不报错也不阻塞。
+  # 不启动任何调试台时页面不可用，其余功能不受影响。
   PLAYGROUND_HOST: ${PLAYGROUND_HOST:-host.docker.internal}
   PLAYGROUND_POOL: ${PLAYGROUND_POOL:-5831:19030,5841:19040,5851:19050}
   PLAYGROUND_SLOTS: ${PLAYGROUND_SLOTS:-10}
@@ -55,7 +57,6 @@ x-qa-playground: &qa-playground
       PLAYWRIGHT_DOWNLOAD_HOST: ${PLAYWRIGHT_DOWNLOAD_HOST:-https://cdn.npmmirror.com/binaries/playwright}
       UV_INDEX_URL: ${PIP_INDEX_URL:-}
       NPM_REGISTRY: ${NPM_REGISTRY:-}
-  profiles: ["qa-playground"]
   restart: unless-stopped
   extra_hosts:
     - "host.docker.internal:host-gateway"
@@ -215,12 +216,17 @@ services:
     stop_grace_period: 900s
     <<: *logging
 
-  # Midscene Playground 调试容器池（可选：docker compose --profile qa-playground up -d）。
+  # Midscene Playground 调试台（可选：docker compose --profile qa-playground up -d）。
+  # 默认只起 playground 一个容器（控制端口 5831、UI 19030-19039），本地资源占用最小。
+  # playground-2/3 是扩容池成员，需要 --profile qa-playground-pool；三台全开：
+  #   docker compose --profile qa-playground --profile qa-playground-pool up -d
   # 每个容器单会话、按槽位分配；qa-api 通过 host.docker.internal 调控制端口。
-  # 端口发布到宿主：控制端口 5831/5841/5851，UI 端口 19030+/19040+/19050+（与 PLAYGROUND_POOL 对应）。
-  # 三个容器各 8G 内存 / 4 核上限，机器扛不住时用 PLAYGROUND_MEM_LIMIT / PLAYGROUND_CPUS 调。
+  # PLAYGROUND_POOL 默认列出三组 控制端口:UI 基数（5831:19030,5841:19040,5851:19050），
+  # 未启动的成员由 qa-api 自动跳过。每个容器各 8G 内存 / 4 核上限，机器扛不住时用
+  # PLAYGROUND_MEM_LIMIT / PLAYGROUND_CPUS 调。
   playground:
     <<: *qa-playground
+    profiles: ["qa-playground"]
     ports:
       - "5831:5831"
       - "19030-19039:19030-19039"
@@ -238,6 +244,7 @@ services:
 
   playground-2:
     <<: *qa-playground
+    profiles: ["qa-playground-pool"]
     ports:
       - "5841:5841"
       - "19040-19049:19040-19049"
@@ -254,6 +261,7 @@ services:
 
   playground-3:
     <<: *qa-playground
+    profiles: ["qa-playground-pool"]
     ports:
       - "5851:5851"
       - "19050-19059:19050-19059"
