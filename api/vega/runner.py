@@ -745,8 +745,11 @@ class Runner:
             "npm_config_store_dir": str(cache / "pnpm-store"),
         }
         npmrc = Path("/root/.npmrc")
-        if npmrc.exists():
-            env["npm_config_userconfig"] = str(npmrc)
+        try:
+            if npmrc.exists():
+                env["npm_config_userconfig"] = str(npmrc)
+        except OSError:
+            pass  # 非 root 测试/开发环境没有 /root 读权限，跳过共享 npmrc
         return env
 
     @staticmethod
