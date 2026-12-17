@@ -59,6 +59,8 @@ x-qa-playground: &qa-playground
   restart: unless-stopped
   extra_hosts:
     - "host.docker.internal:host-gateway"
+    # 与 qa-worker 对齐：kiri 本地 DNS 在容器里把 *.kiri.local 解析到 127.0.0.1，需指向宿主网关
+    - "web.vega.kiri.local:host-gateway"
   init: true
   # 与 qa-worker 共用 AI 缓存目录，调试重放能命中已执行的步骤
   volumes:
