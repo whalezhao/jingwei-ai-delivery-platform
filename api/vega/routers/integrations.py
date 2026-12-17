@@ -168,6 +168,23 @@ async def octo_groups(_me: Person = Depends(require_admin)) -> dict:
     return {"items": items, "error": err}
 
 
+class OctoGroupsIn(BaseModel):
+    token: str | None = None  # 表单里刚填、尚未保存的 bot token；空 = 回退全局 token
+
+
+@router.post("/octo-groups")
+async def octo_groups_with_token(
+    data: OctoGroupsIn, _me: Person = Depends(require_admin)
+) -> dict:
+    """用请求里临时传入的 token 拉群列表，不落库——新建/编辑研发组时即时选群。
+
+    token 放请求体而不是 query，避免出现在访问日志里；这里也不记录请求内容。
+    """
+    token = (data.token or "").strip() or None
+    items, err = await octo.alist_groups(token=token)
+    return {"items": items, "error": err}
+
+
 async def _paged(db: AsyncSession, stmt, order_col, page: int, size: int) -> tuple[list, int]:
     total = (await db.scalar(select(func.count()).select_from(stmt.subquery()))) or 0
     rows = (await db.scalars(stmt.order_by(order_col.desc()).offset((page - 1) * size).limit(size))).all()

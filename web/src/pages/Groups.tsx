@@ -278,14 +278,18 @@ export default function Groups() {
 
   const loadOctoGroups = async () => {
     try {
-      // 新建组还没有 id：直接用全局 bot 的群列表，不必先保存
+      // 表单里刚填的 bot token 优先（不落库）；为空才回退已保存的组 token 或全局 token
+      const tok = form.values.octo_bot_token.trim();
       const d = await api<{
         items: { group_no: string; name: string }[];
         error: string | null;
       }>(
-        editing?.id
-          ? `/api/groups/${editing.id}/octo-groups`
-          : "/api/integrations/octo-groups",
+        tok
+          ? "/api/integrations/octo-groups"
+          : editing?.id
+            ? `/api/groups/${editing.id}/octo-groups`
+            : "/api/integrations/octo-groups",
+        tok ? { method: "POST", body: JSON.stringify({ token: tok }) } : undefined,
       );
       setOctoGroups(d.items || []);
       setOctoGroupsErr(d.error || null);

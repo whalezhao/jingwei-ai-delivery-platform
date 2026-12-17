@@ -276,6 +276,81 @@ async def test_octo_global_bot_token_roundtrip(admin_client):
     assert r.json()["items"] == [] and "VEGA_OCTO_API_URL" in (r.json()["error"] or "")
 
 
+async def test_octo_groups_with_temp_token(admin_client, client, db, seeded, monkeypatch):
+    """POST /api/integrations/octo-groups 用临时 token 拉群：不落库、空白回退全局、错误原样透出。"""
+    from vega import octo
+    from vega.models import AppSetting
+
+    seen: dict = {}
+
+    def fake_list_groups(token=None):
+        seen["token"] = token
+        if token == "bad-token":
+            return [], "群列表拉取失败：HTTP Error 401: Unauthorized"
+        return [{"group_no": "g1", "name": "一群"}], None
+
+    monkeypatch.setattr(octo, "list_groups", fake_list_groups)
+
+    r = await admin_client.post("/api/integrations/octo-groups", json={"token": " tmp-tok "})
+    assert r.status_code == 200, r.text
+    assert seen["token"] == "tmp-tok"
+    assert r.json() == {"items": [{"group_no": "g1", "name": "一群"}], "error": None}
+
+    # 临时 token 引发的错误照常透出，但响应里不回显 token 明文
+    r = await admin_client.post("/api/integrations/octo-groups", json={"token": "bad-token"})
+    assert r.status_code == 200
+    assert r.json() == {"items": [], "error": "群列表拉取失败：HTTP Error 401: Unauthorized"}
+    assert "bad-token" not in r.text
+
+    # 不传 / null / 纯空白：走全局 token（传 None）
+    for body in ({}, {"token": None}, {"token": "   "}):
+        r = await admin_client.post("/api/integrations/octo-groups", json=body)
+        assert r.status_code == 200, r.text
+        assert seen["token"] is None, body
+
+    # 临时 token 不落库
+    assert await db.get(AppSetting, "octo_bot_token") is None
+
+    # 权限：未登录 401；普通用户 403
+    r = await client.post("/api/integrations/octo-groups", json={"token": "tmp-tok"})
+    assert r.status_code == 401
+    token, _ = await login_as(client, db, seeded["person"].gitlab_username)
+    client.headers["Authorization"] = f"Bearer {token}"
+    r = await client.post("/api/integrations/octo-groups", json={"token": "tmp-tok"})
+    assert r.status_code == 403
+    assert "tmp-tok" not in r.text
+
+
+async def test_octo_groups_temp_token_global_fallback(admin_client, monkeypatch):
+    """不传临时 token 时，真实 list_groups 用全局 token 作为 Bearer 发请求。"""
+    from vega import octo
+
+    auth_headers: list[str] = []
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return '[{"group_no": "g2", "name": "二群"}]'.encode()
+
+    def fake_urlopen(req, timeout=None):
+        auth_headers.append(req.get_header("Authorization"))
+        return _Resp()
+
+    monkeypatch.setattr(octo, "_api_url", lambda: "http://octo.test")
+    monkeypatch.setattr(octo, "_global_token", "global-tok")
+    monkeypatch.setattr(octo.urllib.request, "urlopen", fake_urlopen)
+
+    r = await admin_client.post("/api/integrations/octo-groups", json={})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"items": [{"group_no": "g2", "name": "二群"}], "error": None}
+    assert auth_headers == ["Bearer global-tok"]
+
+
 async def test_self_service_edit_scope(admin_client, client, db, seeded):
     """普通用户能改自己的资料/LLM/头像，但登录名、octo 绑定、管理员标记、直接改密码都要拒。"""
     r = await admin_client.post(
