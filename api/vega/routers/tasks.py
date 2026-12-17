@@ -460,7 +460,7 @@ async def enqueue_dev_task(
         "default_branch": project.default_branch,
         "branch": branch,
         "prompt": prompt,
-        # 文档只传清单：runner 下载原始文件到节点，claude 自行读取解析
+        # 文档只传清单：runner 下载原始文件到节点，模型按路径用 document skills 读取
         "docs": [{"id": d.id, "filename": d.filename} for d in docs],
     }
     task.branch = branch

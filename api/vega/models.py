@@ -311,7 +311,7 @@ class RequirementDoc(Base):
     filename: Mapped[str] = mapped_column(String(256))
     version: Mapped[int] = mapped_column(Integer, default=1)  # 同需求内自增
     is_final: Mapped[bool] = mapped_column(Boolean, default=False)  # 定稿版本（同需求唯一）
-    # 原始文件字节：平台只做传递与下载，解析交给 runner 上的 claude 自行完成
+    # 原始文件字节：平台只做传递；runner 下载到节点后由模型用 document skills 解析
     content: Mapped[bytes] = mapped_column(LargeBinary)
     created_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)
 
@@ -439,7 +439,7 @@ class PlanMessage(Base):
 class PlanAttachment(Base):
     """需求对话的附件：上传后暂挂，随消息发出时绑定 message_id。
 
-    平台只存原始字节并转给 runner，解析（含图片）交给节点上的 claude。
+    平台只存原始字节并转给 runner；附件目录会加入模型可读范围，图片可直接 Read。
     """
 
     __tablename__ = "plan_attachment"

@@ -62,6 +62,7 @@ async def _run_turn(monkeypatch, runner: Runner, payload: dict) -> dict:
     seen: dict = {}
 
     async def fake_run_claude(args, env, *, cwd=None, prompt=None, partial=False):
+        seen["args"] = args
         seen["cwd"] = cwd
         seen["prompt"] = prompt
         yield {"kind": "result", "text": "答"}
@@ -99,12 +100,24 @@ def test_plan_args_have_no_bare_bash():
     assert not any("soffice" in t or "python -c" in t or "pandoc -o" in t for t in tools)
 
 
+def test_plan_args_extra_dirs_are_read_only():
+    """文档/附件目录在 cwd 之外：--add-dir 放行读取，但不给 Write/Edit/Bash。"""
+    dirs = ["/w/vega-runner/docs/req-1", "/w/vega-runner/attachments/req-1"]
+    args = plan_args("sid", False, extra_dirs=dirs)
+    assert [args[i + 1] for i, a in enumerate(args) if a == "--add-dir"] == dirs
+    tools = args[args.index("--allowedTools") + 1].split(",")
+    assert "Bash" not in tools and "Write" not in tools and "Edit" not in tools
+    assert "--add-dir" not in plan_args("sid", False)
+
+
 def test_plan_args_allow_crg_read_tools_and_cap_turns():
     """方案讨论要能查现有实现：放行 CRG 只读工具，同时不给建图/写工具。"""
     args = plan_args("sid", False)
     tools = args[args.index("--allowedTools") + 1].split(",")
     assert "LSP" in tools
     assert "Bash(git log *)" in tools
+    # 多仓时关联仓只能 git -C；只放行只读子命令
+    assert "Bash(git -C * log *)" in tools
     assert not any(t.startswith("Bash(git grep") for t in tools)
     assert "mcp__code-review-graph__get_minimal_context_tool" in tools
     assert "mcp__code-review-graph__semantic_search_nodes_tool" in tools
@@ -125,17 +138,21 @@ def test_plan_args_permission_mode_opt_in():
 
 def test_plan_args_plan_mode_is_platform_prompt():
     """plan 的语义由平台侧追加系统提示实现：先调研再出方案，白名单仍是只读。"""
-    from vega.claude import _PLAN_MODE_PROMPT
+    from vega.claude import _DIALOG_TOOLS_PROMPT, _PLAN_MODE_PROMPT
 
     args = plan_args("sid", False, permission_mode="plan")
-    assert args[args.index("--append-system-prompt") + 1] == _PLAN_MODE_PROMPT
+    prompt = args[args.index("--append-system-prompt") + 1]
+    assert _PLAN_MODE_PROMPT in prompt and _DIALOG_TOOLS_PROMPT in prompt
     # 提示里明确寒暄直接答，避免「你好」也被当成仓库调研任务
     assert "寒暄" in _PLAN_MODE_PROMPT and "## 计划" in _PLAN_MODE_PROMPT
     tools = args[args.index("--allowedTools") + 1].split(",")
     assert "Bash" not in tools and "Write" not in tools and "Edit" not in tools
-    # 其他模式不带这段提示
-    assert "--append-system-prompt" not in plan_args("sid", False)
-    assert "--append-system-prompt" not in plan_args("sid", False, permission_mode="acceptEdits")
+    assert "Skill" in tools and "Bash(pandoc -t markdown *)" in tools
+    assert "pandoc" in _DIALOG_TOOLS_PROMPT and "document skill" in _DIALOG_TOOLS_PROMPT
+    # 默认/其他模式也带工具边界提示：模型不能拿 Bash 探索仓库，否则会被权限审批拦下
+    for perm in (None, "default", "acceptEdits"):
+        got = plan_args("sid", False, permission_mode=perm)
+        assert got[got.index("--append-system-prompt") + 1] == _DIALOG_TOOLS_PROMPT
 
 
 def test_plan_args_strict_mcp_only_crg(tmp_path, monkeypatch):
@@ -313,6 +330,42 @@ async def test_plan_turn_falls_back_when_repo_unreachable(tmp_path, monkeypatch)
     assert Path(seen["cwd"]).is_dir()
 
 
+async def test_plan_turn_adds_docs_and_attachments_read_dirs(tmp_path, monkeypatch):
+    """文档/附件目录在 cwd 之外：--add-dir 才读得到，原始路径写进提示（不改写内容）。"""
+    docx_raw = b"PK\x03\x04fake-docx"
+
+    class FakeResp:
+        def __init__(self, content: bytes):
+            self.content = content
+
+        def raise_for_status(self):
+            pass
+
+    class FakeClient:
+        async def get(self, path):
+            if path.endswith("/attachments/9/raw"):
+                return FakeResp(b"\x89PNG\r\n")
+            return FakeResp(docx_raw)
+
+    runner = Runner(workdir=tmp_path / "home")
+    runner.client = FakeClient()
+    payload = _payload(9300)
+    payload["docs"] = [{"id": 1, "filename": "需求.docx"}]
+    payload["attachments"] = [{"id": 9, "filename": "截图.png"}]
+    seen = await _run_turn(monkeypatch, runner, payload)
+
+    assert seen["result"][0] == "done"
+    args = seen["args"]
+    add_dirs = [args[i + 1] for i, a in enumerate(args) if a == "--add-dir"]
+    docs_dir = tmp_path / "home" / "docs" / "req-9300"
+    att_dir = tmp_path / "home" / "attachments" / "req-9300"
+    assert str(docs_dir) in add_dirs and str(att_dir) in add_dirs
+    assert str(docs_dir / "需求.docx") in seen["prompt"]
+    assert (docs_dir / "需求.docx").read_bytes() == docx_raw
+    assert not (docs_dir / "需求.docx.txt").exists()
+    assert (att_dir / "9-截图.png").exists()
+
+
 async def test_plan_turn_prepares_every_repo_and_survives_one_failure(tmp_path, monkeypatch):
     """多仓方案轮：每个仓各自检出，cwd 用主仓基线；单仓拉不到只标注、不拖垮整轮。"""
     bare, master = _seed_bare(tmp_path / "a")
@@ -351,6 +404,44 @@ async def test_plan_turn_prepares_every_repo_and_survives_one_failure(tmp_path, 
     assert "team/svc2（关联仓）：基线 未能检出" in prompt
     # 拉不到的仓不能挡住主仓的基线可见性
     assert str(runner._repo_dir(primary_url)) in prompt
+
+
+async def test_plan_turn_adds_related_repo_and_workspace_read_dirs(tmp_path, monkeypatch):
+    """多仓方案的关联仓基线不在 cwd 里：逐仓与工作区根都进 --add-dir（只读白名单不变）。"""
+    bare_a, _ = _seed_bare(tmp_path / "a")
+    bare_b, _ = _seed_bare(tmp_path / "b")
+    monkeypatch.setattr(Runner, "_crg_sync_bg", lambda self, repo: None)
+    monkeypatch.setattr(Runner, "_daemon_register", lambda self, repo: None)
+
+    runner = Runner(workdir=tmp_path / "home")
+    payload = _payload(9301, f"file://{bare_a}")
+    payload["repos"] = [
+        {
+            "system_id": 1,
+            "name": "app",
+            "path": "team/app",
+            "role": "primary",
+            "git_http_url": f"file://{bare_a}",
+            "default_branch": "master",
+        },
+        {
+            "system_id": 2,
+            "name": "web",
+            "path": "team/web",
+            "role": "related",
+            "git_http_url": f"file://{bare_b}",
+            "default_branch": "master",
+        },
+    ]
+    seen = await _run_turn(monkeypatch, runner, payload)
+
+    assert seen["result"][0] == "done"
+    args = seen["args"]
+    add_dirs = [args[i + 1] for i, a in enumerate(args) if a == "--add-dir"]
+    assert str(runner._repo_dir(f"file://{bare_b}")) in add_dirs
+    assert str(runner.workspace) in add_dirs
+    tools = args[args.index("--allowedTools") + 1].split(",")
+    assert "Write" not in tools and "Edit" not in tools and "Bash" not in tools
 
 
 async def test_plan_payload_carries_repo(client, db, seeded):

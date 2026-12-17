@@ -779,7 +779,7 @@ async def get_doc(
     doc = await db.get(RequirementDoc, doc_id)
     if not doc or doc.requirement_id != req_id:
         raise HTTPException(404, "文档不存在")
-    # 文本格式给预览；docx 是原始字节，预览无意义（claude 在节点上自行解析）
+    # 文本格式给预览；docx 是原始字节，预览走下载接口（对话时 runner 下载原文件交给模型解析）
     if doc.filename.endswith((".md", ".txt", ".markdown")):
         content = doc.content.decode("utf-8", errors="replace")
     else:
@@ -892,12 +892,13 @@ async def claim(
 _PLAN_RULE = """[先判断意图] 只有纯问候、致谢、确认（如「你好」「谢谢」「收到」）才按普通对话简短回答、不调用工具。
 只要在问技术问题或让做事，回答前必须先查团队知识：
 - 系统提示里有 <knowledge_tools> 时，严格按块里给的资源 url 和 x-tdai-service-id 头用 curl 调 tools/list、tools/call；不要去找 MCP 工具或资源列表，也不要猜地址、换 host 试探。
-- 没有 <knowledge_tools> 说明本会话未绑定团队知识库：直接回退仓库检索（Read/Grep/Glob/LSP/code-graph），不要尝试 MCP、不要 curl 探测、不要停下来等授权；这不影响本轮方案质量，也不算不合格。
+- 没有 <knowledge_tools> 说明本会话未绑定团队知识库：直接回退仓库检索（Read/Grep/Glob/LS/LSP/code-graph），不要尝试 MCP、不要 curl 探测、不要停下来等授权；这不影响本轮方案质量，也不算不合格。
+- 查看文件与仓库只用 Read/Grep/Glob/LS/LSP/code-graph 工具（都支持绝对路径）；不要用 Bash 做 ls/cat/find/grep/sed/wc/git 等检索，也不要 cd 或 &&/; 拼接命令——无头会话里这些都会触发权限审批被拒并白耗轮次。Bash 只用于有知识工具/技能工具时的 curl。
 - 设计意图 / 背景 / 用法 / 规范（「怎么用」「为什么这么设计」）→ 先查 wiki 资源；
 - 结构 / 符号 / 调用链 / 影响面 → 先查 code-graph 资源。
 有知识工具时查过再答；只读 README、pom 或凭印象就下结论算不合格。资源没有命中或调不通时才回退仓库检索。
 [多仓要求] 需求可能关联多个仓库（见下方仓库清单），改动可能落在任一仓：
-- 逐仓列出目录、逐仓检索；查 code-graph 时 repo_root 传该仓在本机的基线路径，不要只查主仓就下结论。
+- 逐仓用 Glob/Grep/Read（传绝对路径）检索；查 code-graph 时 repo_root 传该仓在本机的基线路径，不要只查主仓就下结论。
 - 方案必须包含「## 改动点（按仓库）」一节：每个仓库一个 ### 小节（标题写仓库 path），列出该仓要改的文件/符号与原因；确定无改动的仓也要写一节并注明「无改动」。
 - 方案必须包含「## 接口契约」一节：跨仓接口/消息/数据结构的字段、方向、兼容策略；没有跨仓契约写「无」。
 - 只依据一个仓的代码下结论时，必须显式标注「未核实（仅看了 <仓 path>）」，不要当成已确认结论。
@@ -927,7 +928,8 @@ _EGM_RULE = """[EGM 设计模式]
 _DOC_RULE = """[先判断意图] 只有纯问候、致谢、确认（如「你好」「谢谢」「收到」）才按普通对话简短回答、不调用工具。
 只要在问技术问题或让做事，回答前必须先查团队知识：
 - 系统提示里有 <knowledge_tools> 时，严格按块里给的资源 url 和 x-tdai-service-id 头用 curl 调 tools/list、tools/call；不要去找 MCP 工具或资源列表，也不要猜地址、换 host 试探。
-- 没有 <knowledge_tools> 说明本会话未绑定团队知识库：直接回退仓库检索（Read/Grep/Glob/LSP/code-graph），不要尝试 MCP、不要 curl 探测、不要停下来等授权；这不影响本轮方案质量，也不算不合格。
+- 没有 <knowledge_tools> 说明本会话未绑定团队知识库：直接回退仓库检索（Read/Grep/Glob/LS/LSP/code-graph），不要尝试 MCP、不要 curl 探测、不要停下来等授权；这不影响本轮方案质量，也不算不合格。
+- 查看文件与仓库只用 Read/Grep/Glob/LS/LSP/code-graph 工具（都支持绝对路径）；不要用 Bash 做 ls/cat/find/grep/sed/wc/git 等检索，也不要 cd 或 &&/; 拼接命令——无头会话里这些都会触发权限审批被拒并白耗轮次。Bash 只用于有知识工具/技能工具时的 curl。
 - 设计意图 / 背景 / 用法 / 规范（「怎么用」「为什么这么设计」）→ 先查 wiki 资源；
 - 结构 / 符号 / 调用链 / 影响面 → 先查 code-graph 资源。
 有知识工具时查过再答；只读 README、pom 或凭印象就下结论算不合格。资源没有命中或调不通时才回退仓库检索。
@@ -962,8 +964,8 @@ def _reject_bug_doc(req: Requirement) -> None:
 
 
 async def _plan_context(db: AsyncSession, req: Requirement) -> str:
-    """首轮注入的需求上下文（仓库清单）。文档不注入文本——runner 会下载原始文件到节点，
-    由 claude 自行读取解析（设计约定：平台只做传递，不替模型解析）。"""
+    """首轮注入的需求上下文（仓库清单）。文档不注入文本——runner 下载到节点
+    （原始文件下载到节点，并把文档/附件目录加进模型可读范围），由模型按路径用 document skills 解析。"""
     systems = await _linked_systems(db, req)
     parts = [f"{'Bug' if req.req_type == 'bug' else '需求'}：{req.code}《{req.title}》"]
     if len(systems) > 1:

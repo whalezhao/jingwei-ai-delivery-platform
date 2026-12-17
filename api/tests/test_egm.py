@@ -46,6 +46,11 @@ def test_egm_args_are_shaped_for_the_skills():
     assert any("/art/**)" in t for t in job)
     assert any(t.startswith("Write(") and "/wt/**)" in t for t in job)
 
+    # 文档/附件目录只加 --add-dir，不获得写权限
+    extra = egm_plan_args("sid", False, "/tmp/art", extra_dirs=["/tmp/docs/req-1"])
+    assert "/tmp/docs/req-1" in [extra[i + 1] for i, a in enumerate(extra) if a == "--add-dir"]
+    assert not any("/tmp/docs/req-1" in t and t.startswith(("Write(", "Edit(")) for t in _tools(extra))
+
 
 def test_review_args_allow_lsp_and_crg_read_tools():
     """方案评审要能查现有实现：两种评审档都放行 LSP + CRG 只读工具，只加载用户设置。"""

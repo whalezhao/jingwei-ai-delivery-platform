@@ -159,7 +159,7 @@ async def get_doc_raw(
     node: RunnerNode = Depends(_auth_node),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    """runner 下载需求文档原始字节（平台只传递，解析在节点上由 claude 完成）。"""
+    """runner 下载需求文档原始字节（由模型用 document skills 解析读取）。"""
     doc = await db.get(RequirementDoc, doc_id)
     if not doc or doc.requirement_id != req_id:
         raise HTTPException(404, "文档不存在")
@@ -179,7 +179,7 @@ async def get_attachment_raw(
     node: RunnerNode = Depends(_auth_node),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    """runner 下载对话附件原始字节（图片由节点上的 claude 直接 Read）。"""
+    """runner 下载对话附件原始字节（落盘目录已加入模型可读范围，图片可直接 Read）。"""
     att = await db.get(PlanAttachment, att_id)
     if not att or att.requirement_id != req_id:
         raise HTTPException(404, "附件不存在")
