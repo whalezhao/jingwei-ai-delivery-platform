@@ -740,7 +740,7 @@ async def notify_review_mismatch(
     merged_sha: str | None,
 ) -> None:
     """评审过的提交和真正合入的不是同一个：必须有人知道。"""
-    owners = await project_owners(db, req.system_id)
+    owners = await project_owners(db, task.system_id or req.system_id)
     await notify(
         db,
         group,
@@ -766,7 +766,7 @@ async def mr_review_backfill(db: AsyncSession) -> dict:
         await db.execute(
             select(DevTask, System, DevGroup)
             .join(Requirement, DevTask.requirement_id == Requirement.id)
-            .join(System, Requirement.system_id == System.id)
+            .join(System, func.coalesce(DevTask.system_id, Requirement.system_id) == System.id)
             .join(DevGroup, System.group_id == DevGroup.id)
             .where(
                 DevTask.status == "mr_created",

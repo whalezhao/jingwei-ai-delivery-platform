@@ -28,6 +28,7 @@ from ..models import (
     SystemOwner,
     Requirement,
     RequirementDoc,
+    RequirementSystem,
 )
 from .requirements import _can_open
 from .tasks import _runner_names
@@ -92,11 +93,14 @@ async def workbench(
 
     # 跟踪初态是「需求定稿」；Bug 没有需求文档，建单即进入跟踪
     final_req_ids = select(RequirementDoc.requirement_id).where(RequirementDoc.is_final.is_(True))
+    linked_req_ids = select(RequirementSystem.requirement_id).where(
+        RequirementSystem.system_id.in_(pids)
+    )
     reqs = (
         await db.scalars(
             select(Requirement)
             .where(
-                Requirement.system_id.in_(pids),
+                or_(Requirement.system_id.in_(pids), Requirement.id.in_(linked_req_ids)),
                 or_(Requirement.id.in_(final_req_ids), Requirement.req_type == "bug"),
             )
             .order_by(Requirement.id.desc())
@@ -178,6 +182,17 @@ async def workbench(
             .order_by(DevTask.id)
         )
     ).all()
+    # 多仓任务可能落在关联仓：补齐任务归属系统，MR 才能按 (任务仓, iid) 对上评审记录
+    extra_system_ids = {t.system_id for t in tasks if t.system_id} - set(projects)
+    if extra_system_ids:
+        projects.update(
+            {
+                p.id: p
+                for p in (
+                    await db.scalars(select(System).where(System.id.in_(extra_system_ids)))
+                ).all()
+            }
+        )
     by_req: dict[int, list[DevTask]] = {}
     for t in tasks:
         by_req.setdefault(t.requirement_id, []).append(t)
@@ -250,7 +265,7 @@ async def workbench(
 
     # MR 初审/放行：取每个 (project, iid) 最新一条（同 MR 多 sha 重推时旧结论作废）
     mr_keys = {
-        (projects[r.system_id].id, t.mr_iid)
+        (t.system_id or r.system_id, t.mr_iid)
         for r in reqs
         for t in by_req.get(r.id, [])
         if t.mr_iid
@@ -289,7 +304,9 @@ async def workbench(
         task_items = []
         outcomes = []
         for t in by_req.get(r.id, []):
-            m = mrs.get((p.id, t.mr_iid)) if t.mr_iid else None
+            tp_id = t.system_id or r.system_id
+            tp = projects.get(tp_id) or p
+            m = mrs.get((tp_id, t.mr_iid)) if t.mr_iid else None
             outcome = task_outcome(t, m)
             outcomes.append(outcome)
             task_items.append(
@@ -316,7 +333,7 @@ async def workbench(
                         "gate": m.gate,
                         "pipeline_url": m.pipeline_url,
                         "flow_state": m.flow_state,
-                        "target_branch": m.target_branch or p.mr_target_branch,
+                        "target_branch": m.target_branch or tp.mr_target_branch,
                         "summary": m.summary,
                         "issues": len(m.issues or []),
                         "error": m.error,

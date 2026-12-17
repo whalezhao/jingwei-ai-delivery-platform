@@ -634,7 +634,8 @@ async def _finish_dev_task(db: AsyncSession, task: RunnerTask, body: TaskResultI
     if not dev or not req:
         return
     creator = await db.get(Person, dev.creator_id)
-    project = await db.get(System, req.system_id)
+    # 多仓需求：任务归属仓（dev.system_id）可能不是需求主仓
+    project = await db.get(System, dev.system_id or req.system_id)
     group = await db.get(DevGroup, project.group_id)
     # 任务创建人之外，项目负责人也要收到失败/MR 通知
     owners = await project_owners(db, project.id)
@@ -727,7 +728,10 @@ async def _notify_review_result(
             select(DevTask, Requirement, Person)
             .join(Requirement, DevTask.requirement_id == Requirement.id)
             .join(Person, DevTask.creator_id == Person.id)
-            .where(Requirement.system_id == project.id, DevTask.mr_iid == review.mr_iid)
+            .where(
+                func.coalesce(DevTask.system_id, Requirement.system_id) == project.id,
+                DevTask.mr_iid == review.mr_iid,
+            )
         )
     ).first()
     text = (

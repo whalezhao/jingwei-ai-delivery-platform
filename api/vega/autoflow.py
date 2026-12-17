@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .gitlab import GitlabClient, client_ctx
@@ -101,7 +101,10 @@ async def try_autoflow(
         await db.execute(
             select(DevTask, Requirement)
             .join(Requirement, DevTask.requirement_id == Requirement.id)
-            .where(Requirement.system_id == project.id, DevTask.mr_iid == review.mr_iid)
+            .where(
+                func.coalesce(DevTask.system_id, Requirement.system_id) == project.id,
+                DevTask.mr_iid == review.mr_iid,
+            )
         )
     ).first()
     if row:
