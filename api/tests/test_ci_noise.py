@@ -37,8 +37,10 @@ def _payload(seeded, *, ref="feature/x", sha="deadbeef99", pipeline_id=31):
     }
 
 
-def _patch_gitlab(monkeypatch, jobs, traces):
+def _patch_gitlab(monkeypatch, jobs, traces, *, bridges=None):
     async def fake_jobs(self, client, project_id, pipeline_id):
+        if isinstance(jobs, dict):
+            return jobs.get(pipeline_id, [])
         return jobs
 
     async def fake_trace(self, client, project_id, job_id):
@@ -47,8 +49,16 @@ def _patch_gitlab(monkeypatch, jobs, traces):
             raise value
         return value
 
+    async def fake_bridges(self, client, project_id, pipeline_id):
+        if isinstance(bridges, Exception):
+            raise bridges
+        if isinstance(bridges, dict):
+            return bridges.get(pipeline_id, [])
+        return bridges or []
+
     monkeypatch.setattr(GitlabClient, "pipeline_jobs", fake_jobs)
     monkeypatch.setattr(GitlabClient, "job_trace", fake_trace)
+    monkeypatch.setattr(GitlabClient, "pipeline_bridges", fake_bridges)
 
 
 def _patch_notify(monkeypatch, calls):
@@ -354,3 +364,194 @@ def test_real_build_error_trace_still_build_test():
         [job], {2: "error TS1005: ';' expected\nnpm ERR! code ELIFECYCLE"}
     )
     assert kind == "build-test"
+
+
+async def test_lint_plus_notify_is_lint_and_silent(db, seeded, monkeypatch, caplog):
+    """Git-Lint + 通知脚本同时失败：通知 job 不参与 all-lint 判定，仍按 lint 静默。"""
+    calls = []
+    _patch_notify(monkeypatch, calls)
+    _forbid_llm(monkeypatch)
+    failed = [
+        {"id": 1, "name": "Git-Lint", "stage": "Lint", "status": "failed"},
+        {"id": 2, "name": "notify_on_failure", "stage": "Notify", "status": "failed"},
+    ]
+    assert jobs_mod._ci_failure_kind(failed, {1: "style", 2: "notify"}) == ("lint", "lint job")
+    _patch_gitlab(monkeypatch, failed, {1: "style", 2: "notify"})
+    with caplog.at_level(logging.INFO, logger="vega.jobs"):
+        await jobs_mod.ci_failure_analysis(
+            db, seeded["group"], seeded["project"], _payload(seeded, ref="feature/lint-notify")
+        )
+    assert calls == []
+    assert "kind=lint" in caplog.text and "ci lint skipped" in caplog.text
+
+
+def test_lint_plus_build_and_notify_is_build_test():
+    failed = [
+        {"id": 1, "name": "Git-Lint", "stage": "Lint", "status": "failed"},
+        {"id": 2, "name": "build", "stage": "build", "status": "failed"},
+        {"id": 3, "name": "notify_on_failure", "stage": "Notify", "status": "failed"},
+    ]
+    assert jobs_mod._ci_failure_kind(failed, {}) == ("build-test", None)
+
+
+PARENT_PIPELINE = 351434
+DOWNSTREAM_PIPELINE = 351436
+FAILED_BRIDGE = {
+    "name": "Trigger-Package-Deploy-Job",
+    "status": "failed",
+    "downstream_pipeline": {"id": DOWNSTREAM_PIPELINE},
+}
+
+
+async def test_failed_bridge_downstream_poseidon_silent(db, seeded, monkeypatch):
+    """父流水线无 failed job、只有 failed bridge：下钻取下游 job，poseidon 失败仍按 env 静默。"""
+    calls = []
+    _patch_notify(monkeypatch, calls)
+    _forbid_llm(monkeypatch)
+    _patch_gitlab(
+        monkeypatch,
+        {
+            PARENT_PIPELINE: [],
+            DOWNSTREAM_PIPELINE: [
+                {
+                    "id": 350319,
+                    "name": "Package-Wukuan_Platform_Base",
+                    "stage": "Package",
+                    "status": "failed",
+                }
+            ],
+        },
+        {350319: POSEIDON_TRACE},
+        bridges={PARENT_PIPELINE: [FAILED_BRIDGE]},
+    )
+    await jobs_mod.ci_failure_analysis(
+        db,
+        seeded["group"],
+        seeded["project"],
+        _payload(seeded, ref="feature/bridge-poseidon", pipeline_id=PARENT_PIPELINE),
+    )
+    assert calls == []
+
+
+async def test_failed_bridge_downstream_build_alerts_with_job(db, seeded, monkeypatch):
+    """下游真实 build 失败：合并下游 job 后照常分析告警，通知含下游 job 名。"""
+    calls = []
+    _patch_notify(monkeypatch, calls)
+
+    async def fake_llm(prompt, **kw):
+        assert "Build-Child-Job" in prompt
+        return "根因：下游构建失败"
+
+    monkeypatch.setattr(jobs_mod, "ask_llm", fake_llm)
+    _patch_gitlab(
+        monkeypatch,
+        {
+            PARENT_PIPELINE: [],
+            DOWNSTREAM_PIPELINE: [
+                {"id": 2, "name": "Build-Child-Job", "stage": "build", "status": "failed"}
+            ],
+        },
+        {2: "error TS1005"},
+        bridges={PARENT_PIPELINE: [FAILED_BRIDGE]},
+    )
+    await jobs_mod.ci_failure_analysis(
+        db,
+        seeded["group"],
+        seeded["project"],
+        _payload(seeded, ref="feature/bridge-build", pipeline_id=PARENT_PIPELINE),
+    )
+    assert len(calls) == 1
+    assert "Build-Child-Job" in calls[0]["content"]
+    assert "根因：下游构建失败" in calls[0]["content"]
+
+
+async def test_failed_bridge_no_downstream_failed_silent(db, seeded, monkeypatch, caplog):
+    """failed=[] 且下钻后仍无 failed job：只记结构化日志，不发空通知。"""
+    calls = []
+    _patch_notify(monkeypatch, calls)
+    _forbid_llm(monkeypatch)
+    _patch_gitlab(
+        monkeypatch,
+        {
+            PARENT_PIPELINE: [],
+            DOWNSTREAM_PIPELINE: [
+                {"id": 9, "name": "build", "stage": "build", "status": "success"}
+            ],
+        },
+        {},
+        bridges={PARENT_PIPELINE: [FAILED_BRIDGE]},
+    )
+    with caplog.at_level(logging.INFO, logger="vega.jobs"):
+        await jobs_mod.ci_failure_analysis(
+            db,
+            seeded["group"],
+            seeded["project"],
+            _payload(seeded, ref="feature/bridge-empty", pipeline_id=PARENT_PIPELINE),
+        )
+    assert calls == []
+    assert "ci bridge skipped" in caplog.text
+    assert "Trigger-Package-Deploy-Job" in caplog.text
+
+
+async def test_bridge_fetch_failure_falls_back_to_alert(db, seeded, monkeypatch):
+    """下钻拉 bridges 异常：按 fetched=False 旧行为告警，不吞掉真告警。"""
+    calls = []
+    _patch_notify(monkeypatch, calls)
+    _patch_gitlab(
+        monkeypatch,
+        {PARENT_PIPELINE: []},
+        {},
+        bridges=RuntimeError("gitlab 502"),
+    )
+    await jobs_mod.ci_failure_analysis(
+        db,
+        seeded["group"],
+        seeded["project"],
+        _payload(seeded, ref="feature/bridge-error", pipeline_id=PARENT_PIPELINE),
+    )
+    assert len(calls) == 1
+    assert "❌ CI 失败" in calls[0]["content"]
+
+
+async def test_bridge_downstream_capped_at_five_and_skips_self(db, seeded, monkeypatch):
+    calls = []
+    _patch_notify(monkeypatch, calls)
+    _forbid_llm(monkeypatch)
+    requested: list[int] = []
+
+    async def fake_jobs(self, client, project_id, pipeline_id):
+        requested.append(pipeline_id)
+        return []
+
+    async def fake_trace(self, client, project_id, job_id):
+        raise AssertionError("无 failed job 不应拉 trace")
+
+    async def fake_bridges(self, client, project_id, pipeline_id):
+        bridges = [
+            {
+                "name": f"Trigger-{i}",
+                "status": "failed",
+                "downstream_pipeline": {"id": 100 + i},
+            }
+            for i in range(8)
+        ]
+        bridges.append(
+            {
+                "name": "Trigger-Loop",
+                "status": "failed",
+                "downstream_pipeline": {"id": PARENT_PIPELINE},
+            }
+        )
+        return bridges
+
+    monkeypatch.setattr(GitlabClient, "pipeline_jobs", fake_jobs)
+    monkeypatch.setattr(GitlabClient, "job_trace", fake_trace)
+    monkeypatch.setattr(GitlabClient, "pipeline_bridges", fake_bridges)
+    await jobs_mod.ci_failure_analysis(
+        db,
+        seeded["group"],
+        seeded["project"],
+        _payload(seeded, ref="feature/bridge-cap", pipeline_id=PARENT_PIPELINE),
+    )
+    assert calls == []
+    assert requested == [PARENT_PIPELINE, 100, 101, 102, 103, 104]

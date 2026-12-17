@@ -249,6 +249,15 @@ class GitlabClient:
         r.raise_for_status()
         return r.json()
 
+    async def pipeline_bridges(self, client: httpx.AsyncClient, project_id: int, pipeline_id: int) -> list[dict]:
+        """pipeline 的 bridge（trigger）jobs：父流水线失败常发生在下游触发环节。"""
+        r = await client.get(
+            f"{self.api}/projects/{project_id}/pipelines/{pipeline_id}/bridges",
+            headers=self._headers(),
+        )
+        r.raise_for_status()
+        return r.json()
+
     async def job_trace(self, client: httpx.AsyncClient, project_id: int, job_id: int) -> str:
         r = await client.get(
             f"{self.api}/projects/{project_id}/jobs/{job_id}/trace", headers=self._headers()

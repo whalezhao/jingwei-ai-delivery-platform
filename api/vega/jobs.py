@@ -92,6 +92,7 @@ CI_NOISE_TRACE_PATTERNS = (
     "gitlab_poseidon_cicd",
 )
 CI_ALERT_DEDUP = timedelta(minutes=30)  # 同项目同分支的 ci_failed 告警窗口
+CI_BRIDGE_MAX_DOWNSTREAM = 5  # 父流水线失败时最多下钻几个 failed bridge 的下游
 # shortcut: 去重状态只在进程内，重启或多实例会失效；单实例部署够用，多实例需落库
 _ci_alert_at: dict[tuple[int, str], datetime] = {}
 
@@ -1079,7 +1080,8 @@ def _ci_failure_kind(failed: list[dict], traces: dict[int, str]) -> tuple[str, s
     noise = _ci_noise_reason(failed, traces)
     if noise:
         return "env", noise
-    if all(_is_lint_job(j) for j in failed):
+    non_notify = [j for j in failed if not _is_notify_job(j)]
+    if non_notify and all(_is_lint_job(j) for j in non_notify):
         return "lint", "lint job"
     if any(_is_build_test_job(j) for j in failed):
         return "build-test", None
@@ -1106,9 +1108,26 @@ async def ci_failure_analysis(db: AsyncSession, group: DevGroup, project: System
     jobs: list[dict] = []
     traces: dict[int, str] = {}
     fetched = False
+    failed_bridges: list[str] = []
     try:
         async with client_ctx() as client:
-            jobs = await gl.pipeline_jobs(client, project.gitlab_project_id, attrs.get("id"))
+            pipeline_id = attrs.get("id")
+            jobs = await gl.pipeline_jobs(client, project.gitlab_project_id, pipeline_id)
+            if not any(j.get("status") == "failed" for j in jobs):
+                bridges = await gl.pipeline_bridges(client, project.gitlab_project_id, pipeline_id)
+                failed_items = [b for b in bridges if b.get("status") == "failed"]
+                failed_bridges = [b.get("name") or "?" for b in failed_items]
+                seen: set[int] = set()
+                for bridge in failed_items:
+                    if len(seen) >= CI_BRIDGE_MAX_DOWNSTREAM:
+                        break
+                    ds_id = (bridge.get("downstream_pipeline") or {}).get("id")
+                    if not ds_id or ds_id == pipeline_id or ds_id in seen:
+                        continue
+                    seen.add(ds_id)
+                    jobs.extend(
+                        await gl.pipeline_jobs(client, project.gitlab_project_id, ds_id)
+                    )
             for job in jobs:
                 if job.get("status") == "failed":
                     traces[job["id"]] = await gl.job_trace(
@@ -1119,6 +1138,15 @@ async def ci_failure_analysis(db: AsyncSession, group: DevGroup, project: System
         log.warning("ci trace fetch failed", exc_info=True)
 
     failed = [j for j in jobs if j.get("status") == "failed"]
+    if fetched and not failed:
+        log.info(
+            "ci bridge skipped project=%s ref=%s sha=%s bridges=[%s]",
+            project.path,
+            ref,
+            sha[:8],
+            ", ".join(failed_bridges),
+        )
+        return
     kind, detail = _ci_failure_kind(failed, traces) if fetched else ("unknown", None)
     job_list = ", ".join(f"{j.get('name')}({j.get('stage')})" for j in failed) or "-"
     log.info(
@@ -1194,6 +1222,7 @@ async def ci_failure_analysis(db: AsyncSession, group: DevGroup, project: System
     text = (
         f"❌ CI 失败：{project.path} 分支 {attrs.get('ref')}\n"
         f"{attrs.get('sha', '')[:8]}（{user.get('name') or user.get('username', '')}）\n"
+        f"失败 job：{job_list}\n"
         + (f"\n{analysis}" if analysis else "")
     )
     await notify(db, group, text, reason="ci_failed", mention=[person] if person else [])
