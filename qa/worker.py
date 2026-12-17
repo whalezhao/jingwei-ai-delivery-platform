@@ -25,6 +25,7 @@ from pathlib import Path
 
 from sqlalchemy import and_, delete, func, or_, select, update
 
+from app.batch_finalize import finalize_batch, report_json_is_v2
 from app.config import get_settings
 from app.db import SessionLocal, engine
 from app.environments import (
@@ -36,12 +37,12 @@ from app.models import (
     AppSetting,
     CaseResult,
     Feature,
-    System,
     ProjectEnvironment,
     ProjectFile,
-    SystemModelConfig,
     Run,
     RunBatch,
+    System,
+    SystemModelConfig,
     TaskCase,
     TestCase,
     TestTask,
@@ -50,7 +51,7 @@ from app.models import (
 from app.project_files import referenced_file_keys, resolve_storage_path
 from app.runner import execute as exec_mod
 from app.runner import parsers, persist, staging
-from app.taskstatus import ACTIVE_RUN_STATUSES, refresh_task_status
+from app.taskstatus import refresh_task_status
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("worker")
@@ -267,138 +268,6 @@ async def collect_cases(db, run: Run) -> list[tuple[uuid.UUID, str]]:
 
 
 
-async def notify_batch_finished(db, run: Run) -> None:
-    """本次 run 收尾后，如果它所属批次的所有 run 都进终态了，就入队一次 AI 评估。
-
-    批次状态是**现算的、不落库**，所以「批次完成」这个时刻没有别的地方能判定。
-    幂等靠 `completed_notified_at` 的条件更新认领：最后两个 run 可能同时看到
-    「全部终态」，只有一个能把 NULL 写成时间戳，另一个 rowcount=0 直接退出。
-    """
-    if run.batch_id is None:
-        return
-    statuses = list(
-        (await db.execute(select(Run.status).where(Run.batch_id == run.batch_id))).scalars()
-    )
-    if any(s in ACTIVE_RUN_STATUSES for s in statuses):
-        return
-
-    claimed = await db.execute(
-        update(RunBatch)
-        .where(
-            RunBatch.id == run.batch_id,
-            RunBatch.completed_notified_at.is_(None),
-        )
-        .values(completed_notified_at=datetime.now(UTC))
-    )
-    if claimed.rowcount == 0:
-        return
-
-    # AI 评估入队（不在这里调模型 —— worker 要赶紧去跑下一个任务）
-    from app.ai_review import enqueue_batch_check
-
-    await enqueue_batch_check(db, run.batch_id)
-    # 先把 AI 排队的写入落库，再做聚合报告 —— 报告合并要读各 run 的产物，
-    # 失败了也只影响展示层，不能回滚前面已经完成的入队
-    await db.commit()
-    # 结果通知：发失败只留日志，不能让批次收尾（聚合报告）跟着失败
-    from app.notify import notify_batch_finished
-
-    try:
-        await notify_batch_finished(db, await db.get(RunBatch, run.batch_id))
-    except Exception:
-        await db.rollback()
-        log.exception("测试结果通知失败（不影响本次执行）")
-    try:
-        await _merge_batch_report(run.batch_id)
-    except Exception:
-        # 聚合报告是展示层增强，任何异常都不能让批次收尾逻辑整体失败
-        log.exception("批次聚合报告生成失败（不影响执行结果）")
-
-
-def _report_json_is_v2(path: Path) -> bool:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return False
-    return isinstance(data, dict) and data.get("version") == 2
-
-
-async def _merge_batch_report(batch_id: uuid.UUID) -> None:
-    """批次收尾后，把这次执行下所有 run 的报告合并成一份任务级聚合报告。
-
-    产物写在第一个 run 的工作目录下（`<work_dir>/batch-report/`），这样已有的
-    保留策略和任务删除都会连带清掉它，不需要再维护一套生命周期。
-    """
-    runner_root = get_settings().runner_path
-    script = runner_root / "scripts" / "merge-reports.mjs"
-    if not script.exists():
-        return
-
-    async with SessionLocal() as db:
-        rows = (
-            await db.execute(
-                select(Run, System.name)
-                .outerjoin(System, System.id == Run.system_id)
-                .where(Run.batch_id == batch_id)
-                .order_by(Run.created_at)
-            )
-        ).all()
-
-    manifest: list[dict] = []
-    host_dir: Path | None = None
-    for run, system_name in rows:
-        if not run.report_html_path:
-            continue
-        report = Path(run.report_html_path)
-        if not report.exists():
-            continue
-        manifest.append(
-            {
-                "runId": str(run.id),
-                "projectName": system_name or "",
-                "status": run.status,
-                "startedAt": run.started_at.isoformat() if run.started_at else None,
-                "durationMs": run.duration_ms,
-                "shardIndex": run.shard_index,
-                "shardCount": run.shard_count,
-                "htmlPath": str(report),
-            }
-        )
-        if host_dir is None and run.work_dir:
-            host_dir = Path(run.work_dir)
-
-    if not manifest or host_dir is None:
-        return
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "node",
-            str(script),
-            json.dumps(manifest, ensure_ascii=False),
-            str(host_dir),
-            cwd=str(runner_root),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=300)
-    except TimeoutError:
-        proc.kill()
-        await proc.wait()
-        log.warning("批次聚合报告生成超时：%s", batch_id)
-        return
-    except OSError as exc:
-        log.warning("批次聚合报告生成失败（无法启动 node）：%s", exc)
-        return
-
-    if proc.returncode != 0:
-        log.warning(
-            "批次聚合报告生成失败（exit=%s）：%s",
-            proc.returncode,
-            (stderr or b"").decode(errors="replace")[-500:],
-        )
-        return
-    log.info("批次 %s 聚合报告已生成：%s", batch_id, (stdout or b"").decode(errors="replace").strip()[-300:])
-
-
 async def _render_report_markdown(runner_root: Path, report_path: Path) -> None:
     """把 HTML 报告转成 Markdown + 截图 + v2 结构化数据。
 
@@ -410,7 +279,7 @@ async def _render_report_markdown(runner_root: Path, report_path: Path) -> None:
     markdown_dir = report_path.parent / "markdown"
     target = markdown_dir / "report.md"
     target_json = markdown_dir / "report.json"
-    if target.exists() and _report_json_is_v2(target_json):
+    if target.exists() and report_json_is_v2(target_json):
         return
     script = runner_root / "scripts" / "report-to-markdown.mjs"
     if not script.exists():
@@ -460,6 +329,13 @@ async def process(run_id: uuid.UUID) -> None:
                     run.error_message = f"执行异常中断：{type(exc).__name__}"
                     await refresh_task_status(db, run.task_id)
                     await db.commit()
+                    # 异常兜底也要收尾批次：否则批次 completed_notified_at 永远为空，
+                    # 调度器会认为这个任务一直有批次在跑，定时回归永久停摆
+                    try:
+                        await finalize_batch(db, run.batch_id)
+                    except Exception:
+                        await db.rollback()
+                        log.exception("run %s 失败后的批次收尾出错", run_id)
         except Exception:
             log.exception("run %s 的失败状态也没能落库", run_id)
 
@@ -670,7 +546,7 @@ async def _process(run_id: uuid.UUID) -> None:
         await persist.apply_summary(db, run, summary)
         calls = parsers.parse_stats_log(staged.stats_log)
         await persist.apply_stats(db, run, calls)
-        await persist.refresh_stability(db, _case_ids(summary))
+        # 稳定性统一在落完 run 终态后用 CaseResult 全量重算（见下方 case_ids），这里不再算一遍
 
         # 把 midscene 落在全局目录的最终报告搬进 run 私有目录
         report = staging.relocate_report(runner_root, staged, summary.midscene_run_id)
@@ -714,8 +590,7 @@ async def _process(run_id: uuid.UUID) -> None:
             await _render_report_markdown(runner_root, Path(run.report_html_path))
 
         try:
-            await notify_batch_finished(db, run)
-            await db.commit()
+            await finalize_batch(db, run.batch_id)
         except Exception:
             await db.rollback()
             log.exception("AI 评估入队失败（不影响本次执行结果）")
@@ -733,19 +608,6 @@ async def _process(run_id: uuid.UUID) -> None:
 
 async def _case_rows(db, run_id: uuid.UUID):
     return (await db.execute(select(CaseResult).where(CaseResult.run_id == run_id))).scalars()
-
-
-def _case_ids(summary: parsers.SummaryData) -> list[uuid.UUID]:
-    """从 summary 里反查出我们自己的用例 id。
-
-    midscene 的 caseId/documentId 是内容哈希，两份内容相同的用例会撞成同一个值，
-    所以只能靠 sourcePath（= 暂存文件名 = 用例 UUID）反查。
-    """
-    ids: list[uuid.UUID] = []
-    for outcome in summary.cases:
-        if outcome.source_path and (case_id := staging.case_id_from_source_path(outcome.source_path)):
-            ids.append(case_id)
-    return ids
 
 
 def _report_html(staged: staging.StagedRun) -> Path | None:
@@ -774,8 +636,7 @@ async def _fail(db, run: Run, message: str, staged=None) -> None:
     # 同样先落终态，再发通知；通知失败不能把失败也吞成「卡住」
     await db.commit()
     try:
-        await notify_batch_finished(db, run)
-        await db.commit()
+        await finalize_batch(db, run.batch_id)
     except Exception:
         await db.rollback()
         log.exception("AI 评估入队失败（不影响本次执行结果）")
@@ -899,16 +760,17 @@ async def recover_interrupted(db) -> int:
         await db.commit()
         return 0
 
-    affected = list(
-        (
-            await db.execute(select(Run.task_id).where(Run.id.in_(stuck)).distinct())
-        ).scalars()
-    )
+    affected_rows = (
+        await db.execute(select(Run.task_id, Run.batch_id).where(Run.id.in_(stuck)).distinct())
+    ).all()
+    affected = {row[0] for row in affected_rows if row[0] is not None}
+    affected_batches = {row[1] for row in affected_rows if row[1] is not None}
     await db.execute(
         update(Run)
         .where(Run.id.in_(stuck))
         .values(
             status="failed",
+            failure_kind="worker_lost",
             ended_at=datetime.now(UTC),
             error_message="worker 失联，本次执行被中断",
         )
@@ -916,6 +778,14 @@ async def recover_interrupted(db) -> int:
     for task_id in affected:
         await refresh_task_status(db, task_id)
     await db.commit()
+    # 失联回收同样要把批次收尾：不然批次 completed_notified_at 永远为空，
+    # 调度器会认为这个任务一直有批次在跑，定时回归永久停摆
+    for batch_id in affected_batches:
+        try:
+            await finalize_batch(db, batch_id)
+        except Exception:
+            await db.rollback()
+            log.exception("批次 %s 的失联收尾出错", batch_id)
     return len(stuck)
 
 

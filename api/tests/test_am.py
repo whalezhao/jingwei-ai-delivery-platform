@@ -1,5 +1,8 @@
 """agent-memory 下拉数据源：转发 hub meta RPC 的薄代理。"""
 
+from types import SimpleNamespace
+
+import httpx
 import pytest
 
 from vega.models import AppSetting
@@ -63,3 +66,64 @@ async def test_am_rpc_error_maps_502(admin_client, monkeypatch, am_on):
     monkeypatch.setattr(am_router, "_rpc", bad_rpc)
     r = await admin_client.get("/api/am/teams")
     assert r.status_code == 502
+
+
+class _FakeResp:
+    def __init__(self, status: int, headers: dict, body: bytes = b""):
+        self.status_code = status
+        self.headers = httpx.Headers(headers)
+        self._body = body
+        self.closed = False
+
+    async def aiter_bytes(self):
+        yield self._body
+
+    async def aclose(self):
+        self.closed = True
+
+
+def _fake_hub(monkeypatch, resp):
+    """不走真实网络：替换 am 模块看到的 httpx.AsyncClient，返回固定上游响应。"""
+
+    class _Client:
+        def __init__(self, **_kw):
+            self.closed = False
+
+        def build_request(self, method, url, headers=None, content=None):
+            return httpx.Request(method, url)
+
+        async def send(self, req, stream=True):
+            return resp
+
+        async def aclose(self):
+            self.closed = True
+
+    monkeypatch.setattr(
+        am_router, "httpx", SimpleNamespace(AsyncClient=_Client, HTTPError=httpx.HTTPError)
+    )
+
+
+async def test_panel_asset_spa_html_becomes_404(client, monkeypatch, am_on):
+    # hub 对未知路径回退 SPA HTML：缺失的 /assets/ 资源不能透传 200 HTML
+    resp = _FakeResp(200, {"content-type": "text/html; charset=utf-8"}, b"<html>spa</html>")
+    _fake_hub(monkeypatch, resp)
+    r = await client.get("/assets/index-oldhash.js")
+    assert r.status_code == 404
+    assert resp.closed
+
+
+async def test_panel_asset_upstream_404_stays_404(client, monkeypatch, am_on):
+    resp = _FakeResp(404, {"content-type": "text/plain"}, b"not found")
+    _fake_hub(monkeypatch, resp)
+    r = await client.get("/assets/index-oldhash.js")
+    assert r.status_code == 404
+    assert resp.closed
+
+
+async def test_panel_asset_proxies_js(client, monkeypatch, am_on):
+    resp = _FakeResp(200, {"content-type": "application/javascript"}, b"export default 1;")
+    _fake_hub(monkeypatch, resp)
+    r = await client.get("/assets/index-abc12345.js")
+    assert r.status_code == 200
+    assert r.text == "export default 1;"
+    assert r.headers["content-type"].startswith("application/javascript")

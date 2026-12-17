@@ -8,6 +8,7 @@ import re
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from ..auth import current_person
 from ..config import get_settings
@@ -108,7 +109,25 @@ async def list_tasks(
     db: AsyncSession = Depends(get_db),
     me: Person = Depends(current_person),
 ) -> list[DevTaskOut]:
-    stmt = select(DevTask).order_by(DevTask.id.desc())
+    # 列表输出（DevTaskOut）不含 snapshot（每次执行的模型/prompt 快照，可能很大），不取它
+    stmt = select(DevTask).options(
+        load_only(
+            DevTask.id,
+            DevTask.requirement_id,
+            DevTask.system_id,
+            DevTask.code,
+            DevTask.title,
+            DevTask.scope,
+            DevTask.status,
+            DevTask.creator_id,
+            DevTask.branch,
+            DevTask.mr_iid,
+            DevTask.mr_url,
+            DevTask.error,
+            DevTask.dispatch_error,
+            DevTask.created_at,
+        )
+    ).order_by(DevTask.id.desc())
     if requirement_id:
         stmt = stmt.where(DevTask.requirement_id == requirement_id)
     if system_id:

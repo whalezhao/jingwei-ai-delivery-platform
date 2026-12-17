@@ -16,14 +16,15 @@ import {
   BatchStatus,
   Card,
   Empty,
+  ErrorHint,
   Kpi,
   Progress,
   QaNav,
   RefreshButton,
   ReqLink,
   TriggerBadge,
+  envLabel,
   fmtWhen,
-  usePolling,
   useQaData,
 } from "./kit";
 
@@ -34,7 +35,6 @@ export default function QaHome() {
   const { projectId, groupId, projects } = useGroup();
 
   const [activeHint, setActiveHint] = useState(false);
-  const tick = usePolling(activeHint, 5000);
   const batches = useQaData<BatchList>(
     () => {
       const p = new URLSearchParams({ limit: "50" });
@@ -42,8 +42,8 @@ export default function QaHome() {
       if (groupId) p.set("group_id", String(groupId));
       return qa<BatchList>(`/api/batches?${p}`);
     },
-    [projectId, groupId, tick],
-    { initial: { items: [], total: 0 } },
+    [projectId, groupId],
+    { initial: { items: [], total: 0 }, pollMs: activeHint ? 5000 : undefined },
   );
   const workers = useQaData<QaWorkerStatus | null>(
     () => qa<QaWorkerStatus>("/api/workers/status"),
@@ -95,7 +95,14 @@ export default function QaHome() {
       desc={t("qa.home.desc")}
       actions={
         <RefreshButton
-          loading={batches.loading || workers.loading || tasks.loading}
+          loading={
+            batches.loading ||
+            batches.refreshing ||
+            workers.loading ||
+            workers.refreshing ||
+            tasks.loading ||
+            tasks.refreshing
+          }
           onClick={() => {
             batches.reload();
             workers.reload();
@@ -107,8 +114,8 @@ export default function QaHome() {
       <QaNav />
 
       {batches.error && (
-        <div className="mb-4 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[12px] text-danger">
-          {t("qa.unreachable")}：{batches.error}
+        <div className="mb-4">
+          <ErrorHint error={batches.error} onRetry={() => batches.reload()} />
         </div>
       )}
 
@@ -142,7 +149,7 @@ export default function QaHome() {
         />
       </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-[1.5fr_1fr]">
+      <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[1.5fr_1fr]">
         <Card
           title={t("qa.home.recentRuns")}
           extra={
@@ -173,7 +180,7 @@ export default function QaHome() {
                             {b.requirement_code}
                           </span>
                         )}
-                        {b.environment_name && <span>{b.environment_name}</span>}
+                        {b.environment_name && <span>{envLabel(t, b.environment_name)}</span>}
                         <span>{fmtWhen(b.created_at)}</span>
                       </div>
                     </div>
@@ -194,17 +201,19 @@ export default function QaHome() {
               <ul className="divide-y divide-border">
                 {reqBatches.slice(0, 6).map((b) => (
                   <li key={b.id} className="px-4 py-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <ReqLink
-                        id={b.requirement_id}
-                        code={b.requirement_code}
-                        title={b.requirement_title}
-                      />
+                    <div className="flex min-w-0 items-center justify-between gap-2">
+                      <span className="min-w-0 flex-1">
+                        <ReqLink
+                          id={b.requirement_id}
+                          code={b.requirement_code}
+                          title={b.requirement_title}
+                        />
+                      </span>
                       <BatchStatus status={b.status} />
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
                       <TriggerBadge trigger={b.trigger} />
-                      {b.environment_name && <span>{b.environment_name}</span>}
+                      {b.environment_name && <span>{envLabel(t, b.environment_name)}</span>}
                       <span>
                         {b.passed}/{b.total}
                       </span>

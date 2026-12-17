@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { QaNav } from "./qa/kit";
+import { QaNav, useHiddenPolling } from "./qa/kit";
 import {
   ExternalLink,
   MonitorPlay,
@@ -103,26 +103,34 @@ export default function QaPlayground() {
   useEffect(() => {
     if (!session) return;
     let alive = true;
-    const tick = () => {
-      getQaPlaygroundSession(session.id)
-        .then((next) => alive && setStatus(next))
-        .catch(() => {});
-    };
-    tick();
-    const timer = window.setInterval(tick, 5000);
+    getQaPlaygroundSession(session.id)
+      .then((next) => alive && setStatus(next))
+      .catch(() => {});
     return () => {
       alive = false;
-      window.clearInterval(timer);
     };
   }, [session]);
 
-  useEffect(() => {
-    if (!session) return;
-    const timer = window.setInterval(() => {
-      keepaliveQaPlaygroundSession(session.id).catch(() => {});
-    }, 60_000);
-    return () => window.clearInterval(timer);
-  }, [session]);
+  // 会话状态轮询：页面不可见时暂停，上一次未返回不重入
+  useHiddenPolling(
+    () => {
+      if (!session) return;
+      return getQaPlaygroundSession(session.id)
+        .then((next) => setStatus(next))
+        .catch(() => {});
+    },
+    5000,
+    !!session,
+  );
+
+  useHiddenPolling(
+    () => {
+      if (!session) return;
+      return keepaliveQaPlaygroundSession(session.id).catch(() => {});
+    },
+    60_000,
+    !!session,
+  );
 
   const loadPool = async () => {
     setPoolLoading(true);

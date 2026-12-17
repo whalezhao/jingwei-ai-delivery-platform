@@ -16,6 +16,7 @@ import {
   Hint,
   Progress,
   QaNav,
+  ErrorHint,
   RefreshButton,
   ReqLink,
   Toolbar,
@@ -127,7 +128,7 @@ export default function QaExecutions() {
     {
       title: t("qa.batch.colName"),
       dataIndex: "name",
-      width: 210,
+      width: 140,
       render: (_v, b) => (
         <div className="min-w-0">
           <Link
@@ -147,19 +148,19 @@ export default function QaExecutions() {
     },
     {
       title: t("qa.batch.trigger"),
-      width: 96,
+      width: 76,
       render: (_v, b) => <TriggerBadge trigger={b.trigger} />,
     },
     {
       title: t("qa.exec.colRequirement"),
-      width: 190,
+      width: 88,
       render: (_v, b) => (
         <ReqLink id={b.requirement_id} code={b.requirement_code} title={b.requirement_title} />
       ),
     },
     {
       title: t("qa.batch.task"),
-      width: 170,
+      width: 88,
       render: (_v, b) =>
         b.task_id ? (
           <Link
@@ -176,24 +177,24 @@ export default function QaExecutions() {
     },
     {
       title: t("qa.batch.environment"),
-      width: 100,
+      width: 72,
       render: (_v, b) => (
         <span className="text-[12px]">{b.environment_name || "—"}</span>
       ),
     },
     {
       title: t("qa.common.status"),
-      width: 110,
+      width: 104,
       render: (_v, b) => <BatchStatus status={b.status} />,
     },
     {
       title: t("qa.exec.colResult"),
-      width: 170,
+      width: 140,
       render: (_v, b) => <Progress passed={b.passed} failed={b.failed} total={b.total} />,
     },
     {
       title: t("qa.exec.colAi"),
-      width: 96,
+      width: 100,
       render: (_v, b) => {
         const v = b.ai_verdict ? VERDICT[b.ai_verdict] : null;
         if (v) return <Badge tone={v[0]}>{t(v[1] as any)}</Badge>;
@@ -206,7 +207,7 @@ export default function QaExecutions() {
     },
     {
       title: t("qa.exec.colFeatures"),
-      width: 170,
+      width: 96,
       render: (_v, b) =>
         b.features?.length ? (
           <div className="flex flex-wrap gap-1">
@@ -234,7 +235,7 @@ export default function QaExecutions() {
     },
     {
       title: t("qa.tasks.colSystem"),
-      width: 120,
+      width: 76,
       render: (_v, b) => (
         <Link
           to={`/systems/${b.system_id}/qa`}
@@ -247,12 +248,12 @@ export default function QaExecutions() {
     },
     {
       title: t("qa.batch.duration"),
-      width: 80,
+      width: 62,
       render: (_v, b) => <span className="tabular-nums text-[12px]">{dur(b.duration_ms)}</span>,
     },
     {
       title: t("qa.common.actions"),
-      width: 128,
+      width: 112,
       render: (_v, b) => (
         <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
           {b.failed > 0 && (
@@ -296,7 +297,7 @@ export default function QaExecutions() {
       desc={t("qa.exec.listDesc")}
       actions={
         <RefreshButton
-          loading={batches.loading}
+          loading={batches.loading || batches.refreshing}
           onClick={() => {
             batches.reload();
             systems.reload();
@@ -374,9 +375,9 @@ export default function QaExecutions() {
         )}
       </Toolbar>
       {batches.error && (
-        <Hint tone="danger">
-          {t("qa.unreachable")}：{batches.error}
-        </Hint>
+        <div className="mb-3">
+          <ErrorHint error={batches.error} onRetry={() => batches.reload()} />
+        </div>
       )}
       <DataTable
         rowKey="id"

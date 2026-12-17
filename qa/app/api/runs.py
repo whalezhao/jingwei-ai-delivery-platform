@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 import uuid
 from datetime import UTC, datetime
@@ -8,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy import func, select
 
+from ..batch_finalize import finalize_batch
 from ..config import get_settings
 from ..deps import CurrentPerson, DbSession, require_system_access
 from ..models import AiCall, CaseResult, Run, RunBatch, TestTask
@@ -17,6 +19,8 @@ from ..taskstatus import ACTIVE_RUN_STATUSES, refresh_task_status
 from .task_common import failed_case_ids
 
 router = APIRouter(tags=["runs"])
+
+log = logging.getLogger("runs")
 
 REPORT_TOKEN_TTL_SECONDS = 3600
 
@@ -341,6 +345,13 @@ async def cancel_run(run_id: uuid.UUID, user: CurrentPerson, db: DbSession) -> d
         run.ended_at = datetime.now(UTC)
         await refresh_task_status(db, run.task_id)
         await db.commit()
+        # 取消也是把 run 落进终态：批次可能就此全部结束，必须走统一收尾，
+        # 否则批次 completed_notified_at 永远为空，定时回归会停摆
+        try:
+            await finalize_batch(db, run.batch_id)
+        except Exception:
+            await db.rollback()
+            log.exception("run %s 取消后的批次收尾出错", run_id)
         return {"status": run.status}
 
     if run.status not in {"preparing", "running"}:

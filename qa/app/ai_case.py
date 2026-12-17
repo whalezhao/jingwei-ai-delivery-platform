@@ -299,6 +299,41 @@ _CONTEXT_NODES = {"aiAct", "aiAssert", "aiWaitFor"}
 _MESSAGE_NODES = {"aiAssert"}
 
 
+def _merge_step_options(options: dict, node: str, override: dict) -> dict:
+    """把界面上勾的执行选项合并进这一步已有的 options。"""
+    # 开 = 写 true；关 = 把这个键删掉（界面上就是「不要这个 key」）
+    if node in _CACHE_NODES:
+        cache = override.get("cache")
+        deep = override.get("deep_locate")
+        if cache is True:
+            options["cacheable"] = True
+        elif cache is False:
+            options.pop("cacheable", None)
+        if deep is True:
+            options["deepLocate"] = True
+        elif deep is False:
+            options.pop("deepLocate", None)
+    elif node in _TIMEOUT_NODES and "timeout_ms" in override:
+        timeout = override["timeout_ms"]
+        if timeout is None:
+            options.pop("timeoutMs", None)
+        else:
+            options["timeoutMs"] = int(timeout)
+    if node in _CACHE_NODES and "effort" in override:
+        effort = override["effort"]
+        if effort in (None, "balance"):
+            options.pop("effort", None)
+        else:
+            options["effort"] = effort
+    if node in _CONTEXT_NODES and "context" in override:
+        context = (override["context"] or "").strip()
+        if context:
+            options["context"] = context
+        else:
+            options.pop("context", None)
+    return options
+
+
 def apply_step_options(yaml_text: str, overrides: list[dict]) -> str:
     """按 (case 下标, 步骤下标) 给单步加执行选项。
 
@@ -335,40 +370,8 @@ def apply_step_options(yaml_text: str, overrides: list[dict]) -> str:
             node = next(iter(step))
             value = step[node]
             if node in (_CACHE_NODES | _TIMEOUT_NODES | _CONTEXT_NODES | _MESSAGE_NODES):
-                def merge(options: dict) -> dict:
-                    # 开 = 写 true；关 = 把这个键删掉（界面上就是「不要这个 key」）
-                    if node in _CACHE_NODES:
-                        cache = override.get("cache")
-                        deep = override.get("deep_locate")
-                        if cache is True:
-                            options["cacheable"] = True
-                        elif cache is False:
-                            options.pop("cacheable", None)
-                        if deep is True:
-                            options["deepLocate"] = True
-                        elif deep is False:
-                            options.pop("deepLocate", None)
-                    elif node in _TIMEOUT_NODES and "timeout_ms" in override:
-                        timeout = override["timeout_ms"]
-                        if timeout is None:
-                            options.pop("timeoutMs", None)
-                        else:
-                            options["timeoutMs"] = int(timeout)
-                    if node in _CACHE_NODES and "effort" in override:
-                        effort = override["effort"]
-                        if effort in (None, "balance"):
-                            options.pop("effort", None)
-                        else:
-                            options["effort"] = effort
-                    if node in _CONTEXT_NODES and "context" in override:
-                        context = (override["context"] or "").strip()
-                        if context:
-                            options["context"] = context
-                        else:
-                            options.pop("context", None)
-                    return options
-
-                merged = merge(dict(value.get("options") or {})) if isinstance(value, dict) else merge({})
+                current = dict(value.get("options") or {}) if isinstance(value, dict) else {}
+                merged = _merge_step_options(current, node, override)
                 base_value = value if isinstance(value, dict) else {"prompt": value}
                 base_value = {k: v for k, v in base_value.items() if k != "options"}
                 if merged:

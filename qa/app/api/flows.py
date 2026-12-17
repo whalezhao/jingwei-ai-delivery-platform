@@ -42,7 +42,7 @@ from ..schemas import (
     TaskDependencyIn,
     TaskFlowApplyIn,
 )
-from .task_common import require_task, spawn_runs
+from .task_common import require_task, spawn_runs, trim_task_batches
 
 router = APIRouter(tags=["case-flows"])
 
@@ -587,6 +587,7 @@ async def run_flow(
             }
         )
     await db.commit()
+    await trim_task_batches(db, task.id)
     return {"task_id": str(task.id), "batches": batches}
 
 

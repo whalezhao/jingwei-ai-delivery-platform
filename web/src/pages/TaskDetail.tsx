@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Bot, Check, ChevronRight, Lightbulb, LoaderCircle, Puzzle, X } from "lucide-react";
-import { Button } from "../components/motion/button/index";
 import Badge from "../ui/Badge";
+import ErrorState from "../ui/ErrorState";
 import { Chain, type ChainItem } from "../ui/Chain";
+import { usePolling } from "../hooks/usePolling";
 import { useTranslation } from "react-i18next";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -167,22 +168,23 @@ export default function TaskDetail() {
   const [d, setD] = useState<Detail | null>(null);
   // 详情含需求文档/方案正文：非认领人后端 403，页面只给提示（别停在「加载中」）
   const [denied, setDenied] = useState("");
+  const [loadErr, setLoadErr] = useState("");
   const [events, setEvents] = useState<(TaskEvent & { parent?: string })[]>([]);
   const seenRef = useRef<Set<number>>(new Set());
   // 会话树选中态：main = 主会话，否则为子会话 key（= 派生它的 Task tool_use id）
   const [sel, setSel] = useState("main");
   const [treeOpen, setTreeOpen] = useState(true);
-  
-  const reload = async () => {
+
+  const reload = useCallback(async () => {
     try {
       const detail = await api<Detail>(`/api/dev-tasks/${taskId}/detail`);
       setD(detail);
-      return detail;
+      setLoadErr("");
     } catch (e: any) {
-      if (e.status === 403) setDenied(e.message);
-      throw e;
+      if (e?.status === 403) setDenied(e.message);
+      else setLoadErr(e?.message || i18n.t("common.loadFailed"));
     }
-  };
+  }, [taskId]);
 
   // 任务状态 → 表情球：排队/执行/完成/失败
   const ballStatus = useRef<string | null>(null);
@@ -203,22 +205,26 @@ export default function TaskDetail() {
 
   useEffect(() => {
     if (denied) return; // 403 已经定论，别再每 5 秒锤一次
-    reload().catch(() => {});
-    const timer = setInterval(() => reload().catch(() => {}), 5000);
-    return () => clearInterval(timer);
-  }, [taskId, denied]);
+    reload();
+  }, [reload, denied]);
+  usePolling(reload, 5000, { enabled: !denied });
 
-  useEffect(() => {
-    if (denied) return;
-    const load = async () => {
-      const rows = await api<(TaskEvent & { parent?: string })[]>(`/api/dev-tasks/${taskId}/events`).catch(() => []);
+  const loadEvents = useCallback(async () => {
+    try {
+      const rows = await api<(TaskEvent & { parent?: string })[]>(`/api/dev-tasks/${taskId}/events`);
       rows.forEach((r) => seenRef.current.add(r.seq));
       setEvents(rows);
-    };
-    load();
-    const timer = setInterval(load, 3000);
-    return () => clearInterval(timer);
-  }, [taskId, denied]);
+    } catch {
+      /* 保留上一份事件列表 */
+    }
+  }, [taskId]);
+  // 事件轮询只在任务进行中跑（进入即拉一次）；终态（done/failed 等）停掉，只补拉一次终态快照
+  const taskStatus = d?.task?.status;
+  const liveNow = !!taskStatus && LIVE_STATUSES.includes(taskStatus);
+  usePolling(loadEvents, 3000, { enabled: !denied && liveNow, immediate: true });
+  useEffect(() => {
+    if (!denied && taskStatus && !LIVE_STATUSES.includes(taskStatus)) loadEvents();
+  }, [taskStatus, denied, loadEvents]);
 
   // SSE：需求级实时流里过滤本任务的过程事件（dev_raw.task_id = RunnerTask 号）
   useEffect(() => {
@@ -295,7 +301,15 @@ export default function TaskDetail() {
         </div>
       </Page>
     );
-  if (!d) return <Page title={t("taskDetail.pageTitle")} desc={t("taskDetail.loading")} />;
+  if (!d) {
+    if (loadErr)
+      return (
+        <Page title={t("taskDetail.pageTitle")} desc={t("taskDetail.loading")}>
+          <ErrorState message={loadErr} onRetry={() => { setLoadErr(""); reload(); }} />
+        </Page>
+      );
+    return <Page title={t("taskDetail.pageTitle")} desc={t("taskDetail.loading")} />;
+  }
   const { task, requirement: req, final_doc, final_plan } = d;
   const st = STATUS[task.status];
   const live = LIVE_STATUSES.includes(task.status);
@@ -331,6 +345,11 @@ export default function TaskDetail() {
     >
       <div className="td-shell">
       <div className="td-main">
+      {loadErr && (
+        <div className="mb-3">
+          <ErrorState message={loadErr} onRetry={() => { setLoadErr(""); reload(); }} />
+        </div>
+      )}
       <div className="page-card">
         <div className="td-head">
           <Badge tone={st?.[0] ?? "neutral"}>{st ? t(st[1]) : task.status}</Badge>
@@ -445,7 +464,16 @@ export default function TaskDetail() {
               <div className="sess-tree">
                 <div
                   className={`sess-row main${sel === "main" ? " on" : ""}`}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={sel === "main"}
                   onClick={() => setSel("main")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setSel("main");
+                    }
+                  }}
                 >
                   <span
                     className={`sess-caret${treeOpen ? " open" : ""}${lanes.subLanes.length ? "" : " leaf"}`}
@@ -468,7 +496,16 @@ export default function TaskDetail() {
                     <div key={s.key} className="sess-branch">
                       <div
                         className={`sess-row sub${sel === s.key ? " on" : ""}`}
+                        role="button"
+                        tabIndex={0}
+                        aria-pressed={sel === s.key}
                         onClick={() => setSel(s.key)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setSel(s.key);
+                          }
+                        }}
                       >
                         <span className="sess-ico sub"><Puzzle size={13} /></span>
                         <span className="sess-name" title={s.label}>

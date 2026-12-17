@@ -187,10 +187,13 @@ async def list_groups(
         q = q.where(DevGroup.project_id == project_id)
     rows = (await db.scalars(q)).all()
     projects = {p.id: p.name for p in (await db.scalars(select(Project))).all()}
-    return [
-        group_to_out(g, await person_ids(db, GroupTechLead, group_id=g.id), projects.get(g.project_id))
-        for g in rows
-    ]
+    # 一次取全量技术负责人再按组分组，避免每组一个查询（N+1）
+    leads: dict[int, list[int]] = {}
+    for gid, pid in (
+        await db.execute(select(GroupTechLead.group_id, GroupTechLead.person_id).order_by(GroupTechLead.id))
+    ).all():
+        leads.setdefault(gid, []).append(pid)
+    return [group_to_out(g, leads.get(g.id, []), projects.get(g.project_id)) for g in rows]
 
 
 @router.post("", response_model=GroupOut)
@@ -306,8 +309,9 @@ async def list_members(
             .order_by(GroupMember.id)
         )
     ).all()
-    # 一次取出全组成员名下的账号，避免逐成员查库
+    # 一次取出全组成员名下的账号，避免逐成员查库（含当前选中的账号，替代逐成员 db.get）
     by_person: dict[int, list[PersonGitlabAccount]] = {}
+    acc_by_id: dict[int, PersonGitlabAccount] = {}
     if rows:
         for a in (
             await db.scalars(
@@ -316,24 +320,19 @@ async def list_members(
                 .order_by(PersonGitlabAccount.id)
             )
         ).all():
+            acc_by_id[a.id] = a
             # 只列出本组 GitLab 实例下的账号；选了别的实例后端也会拒绝
             if not base or a.base_url.rstrip("/") == base:
                 by_person.setdefault(a.person_id, []).append(a)
-    return [await _member_out(db, gm, by_person.get(gm.person_id, [])) for gm in rows]
+    return [
+        _member_out(gm, by_person.get(gm.person_id, []), acc_by_id.get(gm.gitlab_account_id))
+        for gm in rows
+    ]
 
 
-async def _member_out(
-    db: AsyncSession, gm: GroupMember, accounts: list[PersonGitlabAccount] | None = None
+def _member_out(
+    gm: GroupMember, accounts: list[PersonGitlabAccount], acc: PersonGitlabAccount | None = None
 ) -> dict:
-    acc = await db.get(PersonGitlabAccount, gm.gitlab_account_id) if gm.gitlab_account_id else None
-    if accounts is None:
-        accounts = list(
-            (
-                await db.scalars(
-                    select(PersonGitlabAccount).where(PersonGitlabAccount.person_id == gm.person_id)
-                )
-            ).all()
-        )
     return MemberOut(
         id=gm.id,
         person_id=gm.person_id,
@@ -399,7 +398,14 @@ async def set_member_account(
     gm.gitlab_account_id = acc.id if acc else None
     await db.commit()
     await db.refresh(gm)
-    return await _member_out(db, gm)
+    accounts = list(
+        (
+            await db.scalars(
+                select(PersonGitlabAccount).where(PersonGitlabAccount.person_id == gm.person_id)
+            )
+        ).all()
+    )
+    return _member_out(gm, accounts, acc)
 
 
 @router.post("/{group_id}/members", response_model=MemberOut)
@@ -425,7 +431,14 @@ async def add_member(
     db.add(gm)
     await db.commit()
     await db.refresh(gm)
-    return await _member_out(db, gm)
+    accounts = list(
+        (
+            await db.scalars(
+                select(PersonGitlabAccount).where(PersonGitlabAccount.person_id == gm.person_id)
+            )
+        ).all()
+    )
+    return _member_out(gm, accounts)
 
 
 @router.delete("/{group_id}/members/{person_id}")
@@ -450,7 +463,7 @@ async def octo_members(
 ) -> dict:
     """实时群成员（对配页 B 侧名单）。error 非空时前端亮出原因，不再静默显示 0 人。"""
     group = await _get_group(db, group_id)
-    members, err = octo.group_members_ex(group.octo_group_no or "", token=_group_bot_token(group))
+    members, err = await octo.agroup_members_ex(group.octo_group_no or "", token=_group_bot_token(group))
     return {"items": [{"uid": u, "nickname": n} for u, n in members.items()], "error": err}
 
 
@@ -460,7 +473,7 @@ async def octo_groups(
 ) -> dict:
     """该组 bot 所在的群列表（编辑表单的群号下拉数据源）。"""
     group = await _get_group(db, group_id)
-    items, err = octo.list_groups(token=_group_bot_token(group))
+    items, err = await octo.alist_groups(token=_group_bot_token(group))
     return {"items": items, "error": err, "dedicated": bool(group.octo_bot_token_enc)}
 
 
@@ -624,7 +637,7 @@ async def manual_match(
         raise HTTPException(404, "成员不存在")
     person = await db.get(Person, person_id)
     group = await _get_group(db, group_id)
-    members, m_err = octo.group_members_ex(group.octo_group_no or "", token=_group_bot_token(group))
+    members, m_err = await octo.agroup_members_ex(group.octo_group_no or "", token=_group_bot_token(group))
     if m_err:
         raise HTTPException(400, f"拉不到群成员：{m_err}")
     old_uid = gm.octo_uid

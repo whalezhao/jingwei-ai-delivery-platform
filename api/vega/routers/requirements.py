@@ -379,10 +379,20 @@ async def list_requirements(
             select(RequirementDoc.requirement_id).where(RequirementDoc.is_final.is_(True))
         )
     )
+    # 认领人/提出人一次批量取，避免每行 2 次 db.get
+    person_ids_needed = {x for r in rows for x in (r.claimant_id, r.proposer_id) if x}
+    people = (
+        {
+            p.id: p
+            for p in (await db.scalars(select(Person).where(Person.id.in_(person_ids_needed)))).all()
+        }
+        if person_ids_needed
+        else {}
+    )
     out = []
     for r in rows:
-        claimant = await db.get(Person, r.claimant_id) if r.claimant_id else None
-        proposer = await db.get(Person, r.proposer_id) if r.proposer_id else None
+        claimant = people.get(r.claimant_id) if r.claimant_id else None
+        proposer = people.get(r.proposer_id) if r.proposer_id else None
         systems = linked.get(r.id) or [p for p in (projects.get(r.system_id),) if p]
         # 列表照旧全量可见（只读摘要）；can_open / can_claim 告诉前端能不能点进详情、能不能认领
         out.append(
@@ -735,16 +745,25 @@ async def list_docs(
     req_id: int, db: AsyncSession = Depends(get_db), me: Person = Depends(current_person)
 ) -> list[dict]:
     await _get_req_open(db, req_id, me)
+    # 只取字节长度，不把文档全文（docx 可达数 MB）读进内存
     rows = (
-        await db.scalars(
-            select(RequirementDoc).where(RequirementDoc.requirement_id == req_id).order_by(RequirementDoc.id)
+        await db.execute(
+            select(
+                RequirementDoc.id,
+                RequirementDoc.filename,
+                RequirementDoc.version,
+                RequirementDoc.is_final,
+                func.length(RequirementDoc.content).label("size"),
+            )
+            .where(RequirementDoc.requirement_id == req_id)
+            .order_by(RequirementDoc.id)
         )
     ).all()
     return [
         {
             "id": d.id,
             "filename": d.filename,
-            "size": len(d.content),
+            "size": d.size or 0,
             "version": d.version,
             "is_final": d.is_final,
         }
@@ -1612,14 +1631,24 @@ async def _events_by_message(db: AsyncSession, req_id: int, msg_ids: list[int]) 
 async def list_plan_messages(
     req_id: int,
     mode: Literal["requirement", "plan"] | None = Query(None),
+    limit: int | None = Query(None, ge=1, le=1000),
+    before_id: int | None = Query(None),
     db: AsyncSession = Depends(get_db),
     me: Person = Depends(current_person),
 ) -> list[dict]:
+    """不传 limit/before_id 返回全量（老行为）；传 limit 取最近 limit 条（仍按 id 升序返回），
+    before_id 用于向前翻页（只取 id < before_id 的消息）。响应仍是数组，字段不变。"""
     await _get_req_open(db, req_id, me)
     stmt = select(PlanMessage).where(PlanMessage.requirement_id == req_id)
     if mode:
         stmt = stmt.where(PlanMessage.mode == mode)
-    rows = (await db.scalars(stmt.order_by(PlanMessage.id))).all()
+    if before_id is not None:
+        stmt = stmt.where(PlanMessage.id < before_id)
+    if limit is not None:
+        rows = list((await db.scalars(stmt.order_by(PlanMessage.id.desc()).limit(limit))).all())
+        rows.reverse()
+    else:
+        rows = (await db.scalars(stmt.order_by(PlanMessage.id))).all()
     events = await _events_by_message(db, req_id, [m.id for m in rows])
     atts = await _attachments_by_message(db, req_id, [m.id for m in rows])
     authors = await _authors_by_message(db, rows)
@@ -1727,7 +1756,11 @@ async def plan_stream(
         finally:
             bus.unsubscribe(req_id, q)
 
-    return StreamingResponse(gen(), media_type="text/event-stream")
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @router.post("/{req_id}/plan-versions/{version_id}/finalize", response_model=RequirementOut)

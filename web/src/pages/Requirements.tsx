@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { CheckCircle2, Circle, Plus, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api, isAdmin } from "../api";
+import ErrorState from "../ui/ErrorState";
 import { flashBall } from "../ball";
 import { useGroup } from "../group";
 import Page from "../Page";
@@ -156,26 +157,41 @@ export default function Requirements() {
   const [tagging, setTagging] = useState<Req | null>(null);
   const [tagDraft, setTagDraft] = useState<string[]>([]);
   const form = useForm(emptyForm);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
-  const load = async () => {
+  const load = useCallback(async () => {
+    setLoading(true);
     const p = new URLSearchParams();
     if (groupId) p.set("group_id", String(groupId));
     if (projectId) p.set("project_id", String(projectId));
     if (systemFilter) p.set("system_id", String(systemFilter));
-    const data = await api<Req[]>(`/api/requirements?${p}`);
-    setRows(data);
-    if (!data.length) flashBall("12", 3600); // 失落：列表空空
-    if (isAdmin()) setSetup(await api<Setup>("/api/setup"));
-    // QA 未部署/不可达时不阻塞需求列表，测试列显示 —
-    const ids = data.map((r) => r.id).join(",");
-    if (ids)
-      qa<QaSummary[]>(`/api/requirement-test-summaries?ids=${ids}`)
-        .then((list) => setTests(Object.fromEntries(list.map((s) => [s.requirement_id, s]))))
-        .catch(() => setTests({}));
-  };
+    try {
+      const data = await api<Req[]>(`/api/requirements?${p}`);
+      setRows(data);
+      setError(null);
+      if (!data.length) flashBall("12", 3600); // 失落：列表空空
+      // 初始化进度是辅助信息，失败不影响需求列表
+      if (isAdmin())
+        api<Setup>("/api/setup")
+          .then(setSetup)
+          .catch(() => setSetup(null));
+      // QA 未部署/不可达时不阻塞需求列表，测试列显示 —
+      const ids = data.map((r) => r.id).join(",");
+      if (ids)
+        qa<QaSummary[]>(`/api/requirement-test-summaries?ids=${ids}`)
+          .then((list) => setTests(Object.fromEntries(list.map((s) => [s.requirement_id, s]))))
+          .catch(() => setTests({}));
+    } catch (e: any) {
+      setError(e?.message || t("common.loadFailed"));
+    } finally {
+      setLoading(false);
+    }
+  }, [groupId, projectId, systemFilter, t]);
   useEffect(() => {
     load();
-  }, [groupId, projectId, systemFilter]);
+  }, [load]);
   // 全局条件变了，表格内的系统筛选可能已不在范围内
   useEffect(() => {
     setSystemFilter(undefined);
@@ -203,9 +219,18 @@ export default function Requirements() {
   };
 
   const save = async () => {
-    if (!form.validate({ title: { required: true, message: t("common.required") } }))
-      return;
+    if (saving) return;
+    const rules: Parameters<typeof form.validate>[0] = {
+      title: { required: true, message: t("common.required") },
+    };
+    if (!editing)
+      rules.system_id = {
+        required: true,
+        message: t("qa.features.pickSystem"),
+      };
+    if (!form.validate(rules)) return;
     const v = form.values;
+    setSaving(true);
     try {
       if (editing) {
         await api(`/api/requirements/${editing.id}`, {
@@ -237,6 +262,8 @@ export default function Requirements() {
       }
     } catch (e: any) {
       toast.error(e.message);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -338,13 +365,13 @@ export default function Requirements() {
     {
       title: t("requirements.colCode"),
       dataIndex: "code",
-      width: 235,
+      width: 160,
       render: (v) => <span className="font-mono text-[12px]">{v}</span>,
     },
     {
       title: t("requirements.colType"),
       dataIndex: "req_type",
-      width: 100,
+      width: 76,
       render: (v) => {
         const pair = TYPE[v];
         return <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : v}</Badge>;
@@ -354,7 +381,7 @@ export default function Requirements() {
       title: t("requirements.colTitle"),
       dataIndex: "title",
       // 定宽列总和已超过窄屏容器，不声明宽度会被压到 64px
-      width: 240,
+      width: 180,
       render: (v, r) =>
         r.can_open ? (
           <span className="truncate">{v}</span>
@@ -365,7 +392,7 @@ export default function Requirements() {
     {
       title: t("requirements.colProject"),
       dataIndex: "system_name",
-      width: 170,
+      width: 120,
       // 多仓：主系统 + 「+N」，悬停展开全部仓
       render: (_, r) => {
         const repos = reqRepos(r);
@@ -388,7 +415,7 @@ export default function Requirements() {
     {
       title: t("requirements.colStatus"),
       dataIndex: "status",
-      width: 110,
+      width: 92,
       render: (v) => {
         const pair = STATUS[v];
         return <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : v}</Badge>;
@@ -396,13 +423,13 @@ export default function Requirements() {
     },
     {
       title: t("qa.req.colTest"),
-      width: 150,
+      width: 112,
       render: (_, r) => <TestCell s={tests[r.id]} />,
     },
     {
       title: t("requirements.colIter"),
       dataIndex: "iteration_status",
-      width: 100,
+      width: 84,
       render: (v) => {
         const pair = ITER[v];
         return <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : v}</Badge>;
@@ -411,7 +438,7 @@ export default function Requirements() {
     {
       title: t("requirements.colTag"),
       dataIndex: "tags",
-      width: 150,
+      width: 96,
       // 定高行放不下内联标签编辑器：这里只做摘要，点开弹窗编辑
       render: (v: string[] | undefined, r) =>
         !r.can_open ? (
@@ -433,7 +460,7 @@ export default function Requirements() {
     {
       title: t("requirements.colClaimant"),
       dataIndex: "claimant_name",
-      width: 110,
+      width: 88,
       render: (v, r) =>
         v ? (
           <span className="truncate">{v}</span>
@@ -448,7 +475,7 @@ export default function Requirements() {
     },
     {
       title: t("requirements.colActions"),
-      width: 150,
+      width: 128,
       render: (_, r) => (
         <div className="flex items-center gap-2 text-[12px]">
           {r.can_claim ? (
@@ -578,24 +605,29 @@ export default function Requirements() {
         />
       </div>
 
-      <DataTable<Req>
-        rowKey="id"
-        dataSource={shown}
-        columns={columns}
-        onRowClick={(r) =>
-          r.can_open ? nav(`/reqs/${r.id}`) : toast.info(t("requirements.cannotOpen"))
-        }
-        emptyText={
-          <div className="py-10 text-center">
-            <p className="m-0 text-sm text-foreground">
-              {filtering ? t("requirements.emptyFiltered") : t("requirements.empty")}
-            </p>
-            <p className="m-0 mt-1 text-xs text-muted-foreground">
-              {t("requirements.emptyHint")}
-            </p>
-          </div>
-        }
-      />
+      {error ? (
+        <ErrorState message={error} onRetry={load} />
+      ) : (
+        <DataTable<Req>
+          rowKey="id"
+          dataSource={shown}
+          columns={columns}
+          loading={loading}
+          onRowClick={(r) =>
+            r.can_open ? nav(`/reqs/${r.id}`) : toast.info(t("requirements.cannotOpen"))
+          }
+          emptyText={
+            <div className="py-10 text-center">
+              <p className="m-0 text-sm text-foreground">
+                {filtering ? t("requirements.emptyFiltered") : t("requirements.empty")}
+              </p>
+              <p className="m-0 mt-1 text-xs text-muted-foreground">
+                {t("requirements.emptyHint")}
+              </p>
+            </div>
+          }
+        />
+      )}
 
       <CenterMorphModal
         open={open}
@@ -740,8 +772,13 @@ export default function Requirements() {
               >
                 {t("common.cancel")}
               </Button>
-              <Button size="sm" className="rounded-lg" onClick={save}>
-                {t("common.save")}
+              <Button
+                size="sm"
+                className="rounded-lg"
+                onClick={save}
+                disabled={saving}
+              >
+                {saving ? t("common.saving") : t("common.save")}
               </Button>
             </div>
           </div>

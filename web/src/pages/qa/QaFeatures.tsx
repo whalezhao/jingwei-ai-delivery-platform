@@ -16,6 +16,7 @@ import {
 import { toast } from "../../ui/toast";
 import { qa, type QaFeature, type QaSystem } from "../../qa";
 import {
+  ErrorHint,
   Hint,
   QaNav,
   RefreshButton,
@@ -242,7 +243,7 @@ export default function QaFeatures() {
           {t("qa.projects.count", { n: rows.length })}
         </span>
       </Toolbar>
-      {features.error && <Hint tone="danger">{features.error}</Hint>}
+      {features.error && <ErrorHint error={features.error} onRetry={() => features.reload()} />}
       <DataTable
         rowKey="id"
         dataSource={rows}

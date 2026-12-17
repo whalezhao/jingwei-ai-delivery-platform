@@ -777,9 +777,8 @@ export default function QaCaseDraft() {
                 <div className="space-y-3">
                   {rows.map((row, i) => {
                     const tone = row.tone != null ? STEP_TONES[row.tone % STEP_TONES.length] : null;
-                    const label = row.step
-                      ? NODE_LABELS[row.step.kind]?.[0] || row.step.kind
-                      : null;
+                    const nodeKey = row.step ? NODE_LABELS[row.step.kind] : undefined;
+                    const label = row.step ? (nodeKey ? t(nodeKey[0]) : row.step.kind) : null;
                     return (
                       <div key={i} className="overflow-hidden rounded-lg border border-border">
                         {row.step && (

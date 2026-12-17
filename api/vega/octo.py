@@ -7,6 +7,7 @@ mention 靠 payload.mention.entities（UTF-16 offset/length 侧车）触发高�
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import urllib.error
@@ -179,3 +180,26 @@ def send_text(
     except Exception:  # noqa: BLE001
         log.warning("octo send_text failed", exc_info=True)
         return False
+
+
+# ---- 异步包装：事件循环里的调用方（路由 / notify / jobs）一律走这三个 ----
+# urllib 是同步阻塞调用，最长会卡 _TIMEOUT(20s)；丢到线程池执行，别冻结整个事件循环。
+# 内部按模块名取同步函数，测试对 list_groups / group_members_ex / send_text 的
+# monkeypatch 仍然生效，错误语义与返回值也和同步版完全一致。
+
+
+async def alist_groups(token: str | None = None) -> tuple[list[dict], str | None]:
+    return await asyncio.to_thread(list_groups, token=token)
+
+
+async def agroup_members_ex(group_no: str, token: str | None = None) -> tuple[dict[str, str], str | None]:
+    return await asyncio.to_thread(group_members_ex, group_no, token=token)
+
+
+async def asend_text(
+    chat_id: str,
+    body: str,
+    mention_uids: list[str] | None = None,
+    token: str | None = None,
+) -> bool:
+    return await asyncio.to_thread(send_text, chat_id, body, mention_uids=mention_uids, token=token)

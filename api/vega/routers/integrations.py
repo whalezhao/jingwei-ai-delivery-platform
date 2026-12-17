@@ -164,7 +164,7 @@ async def set_ai_ball(
 @router.get("/octo-groups")
 async def octo_groups(_me: Person = Depends(require_admin)) -> dict:
     """全局 bot 所在群列表——研发组新建时不用先保存就能选群。"""
-    items, err = octo.list_groups()
+    items, err = await octo.alist_groups()
     return {"items": items, "error": err}
 
 

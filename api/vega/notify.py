@@ -65,7 +65,7 @@ async def notify(
     chat = group.octo_group_no
     uids = await _uids_for(mention or [])
     token = decrypt(get_settings().secret_key, group.octo_bot_token_enc)  # 组 bot 优先，None 落全局
-    ok = octo.send_text(chat, content, uids, token=token) if chat else False
+    ok = await octo.asend_text(chat, content, uids, token=token) if chat else False
     db.add(
         NotifyLog(
             group_id=group.id,
@@ -96,7 +96,7 @@ async def notify_project(
     chat = project.octo_group_no
     uids = await _uids_for(mention or [])
     # 项目群跨研发组，任何一组的专用 bot 都未必在群里；统一用全局 bot
-    ok = octo.send_text(chat, content, uids) if chat else False
+    ok = await octo.asend_text(chat, content, uids) if chat else False
     db.add(
         NotifyLog(
             group_id=source_group.id,

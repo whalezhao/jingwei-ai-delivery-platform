@@ -17,6 +17,7 @@ import { dur, pct, qa, type QaRunCase, type QaRunDetail as RunDetail } from "../
 import {
   BatchStatus,
   Card,
+  ErrorHint,
   Hint,
   Kpi,
   QaNav,
@@ -168,7 +169,7 @@ export default function QaRunDetail() {
       }
     >
       <QaNav />
-      {run.error && <Hint tone="danger">{run.error}</Hint>}
+      {run.error && <ErrorHint error={run.error} onRetry={() => { run.reload(); cases.reload(); }} />}
       {r && (
         <>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">

@@ -777,6 +777,24 @@ function layout(
   };
 }
 
+/** 图数据稳定签名：节点 id/state/位置/尺寸/内容 + 边 id/端点；相同则不重绘 */
+function graphSig(data: GraphData): string {
+  const nodes = (data.nodes || []) as any[];
+  const edges = (data.edges || []) as any[];
+  const ns = nodes.map((n) => {
+    let content = "";
+    try {
+      content = JSON.stringify(n.data ?? null) ?? "";
+    } catch {
+      content = "";
+    }
+    const size = Array.isArray(n.style?.size) ? n.style.size.join("x") : "";
+    return `${n.id}|${n.data?.state ?? ""}|${n.style?.x},${n.style?.y}|${size}|${content}`;
+  });
+  const es = edges.map((e) => `${e.id}>${e.source}>${e.target}`);
+  return `${ns.join("\n")}\n#${es.join(",")}`;
+}
+
 const EDGE_COLOR: Record<string, string> = {
   ok: "#1e8a5b",
   live: "#2b4acb",
@@ -822,7 +840,7 @@ export default function WorkbenchFlow({
   const [heights, setHeights] = useState<Record<string, number>>({});
   const [viewH, setViewH] = useState(0);
 
-  // 先量真实 DOM 高度再排版，避免按估算尺寸把卡片裁掉
+  // 先量真实 DOM 高度再排版，避免按估算尺寸把卡片裁掉（只在节点内容变化时量，别每次渲染强制同步布局）
   useLayoutEffect(() => {
     const host = measureRef.current;
     if (!host) return;
@@ -835,10 +853,13 @@ export default function WorkbenchFlow({
       if (ids.length === Object.keys(prev).length && ids.every((id) => prev[id] === next[id])) return prev;
       return next;
     });
-  });
+  }, [rows]);
 
   const built = useMemo(() => layout(rows, heights, stageW), [rows, heights, stageW]);
   builtRef.current = built;
+
+  /** 上次真正 setData/render 时的数据签名：每 5s 轮询数据没变就跳过 G6 全量重绘 */
+  const dataSigRef = useRef("");
 
   /**
    * 把最新布局应用到画布：宽度变化时按「刚好铺满视口」重算缩放与高度，
@@ -852,7 +873,9 @@ export default function WorkbenchFlow({
     const scale = Math.min(1, w / b.width); // 只缩不放：装得下就保持 1:1
     const h = Math.max(1, Math.ceil(b.height * scale));
     const v = viewRef.current;
+    let resized = false;
     if (v.w !== w || v.h !== h || v.cw !== b.width) {
+      resized = true;
       graph.resize(w, h);
       // resize 会把相机恢复到旧尺寸下的位置。g6 的 translateTo 以画布中心为基准，
       // 所以按 scale 补偿后画布原点才真正落在左上角
@@ -862,8 +885,11 @@ export default function WorkbenchFlow({
       setViewH(h);
       setZoom(graph.getZoom());
     }
+    const sig = graphSig(b.data);
+    if (!resized && sig === dataSigRef.current) return;
     graph.setData(b.data);
     graph.render();
+    dataSigRef.current = sig;
   }, []);
 
   useEffect(() => {
@@ -1093,6 +1119,7 @@ export default function WorkbenchFlow({
       graphRef.current?.destroy();
       graphRef.current = null;
       viewRef.current = { w: 0, h: 0, cw: 0 };
+      dataSigRef.current = "";
     };
   }, [apply]);
 

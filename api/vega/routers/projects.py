@@ -27,12 +27,43 @@ async def _project_to_out(db: AsyncSession, p: Project) -> dict:
     }
 
 
+def _project_out(p: Project, leader_ids: list[int], group_ids: list[int]) -> dict:
+    return {
+        "id": p.id,
+        "name": p.name,
+        "code": p.code,
+        "octo_group_no": p.octo_group_no,
+        "leader_person_ids": leader_ids,
+        "group_ids": group_ids,
+    }
+
+
 @router.get("", response_model=list[ProjectOut])
 async def list_projects(
     db: AsyncSession = Depends(get_db), me: Person = Depends(current_person)
 ) -> list[ProjectOut]:
     rows = (await db.scalars(select(Project).order_by(Project.id))).all()
-    return [await _project_to_out(db, p) for p in rows]
+    ids = [p.id for p in rows]
+    leaders: dict[int, list[int]] = {}
+    groups: dict[int, list[int]] = {}
+    if ids:
+        for pid, person_id in (
+            await db.execute(
+                select(ProjectLeader.project_id, ProjectLeader.person_id)
+                .where(ProjectLeader.project_id.in_(ids))
+                .order_by(ProjectLeader.id)
+            )
+        ).all():
+            leaders.setdefault(pid, []).append(person_id)
+        for pid, gid in (
+            await db.execute(
+                select(DevGroup.project_id, DevGroup.id)
+                .where(DevGroup.project_id.in_(ids))
+                .order_by(DevGroup.id)
+            )
+        ).all():
+            groups.setdefault(pid, []).append(gid)
+    return [_project_out(p, leaders.get(p.id, []), groups.get(p.id, [])) for p in rows]
 
 
 @router.post("", response_model=ProjectOut)

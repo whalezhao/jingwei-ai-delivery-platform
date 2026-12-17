@@ -26,7 +26,7 @@ from ..models import (
 from ..schemas import InternalRequirementRunIn, RequirementRunIn, RequirementTestSummaryOut
 from ..taskstatus import ACTIVE_RUN_STATUSES
 from .batches import _run_aggregates, derive_status
-from .task_common import attach_features, spawn_runs
+from .task_common import attach_features, spawn_runs, trim_task_batches
 
 router = APIRouter(tags=["requirement-tests"])
 
@@ -121,6 +121,7 @@ async def _start_requirement_run(
         created_by_id=creator_id,
     )
     await db.commit()
+    await trim_task_batches(db, task.id)
     return {
         "task_id": str(task.id),
         "batch_id": str(batch.id),

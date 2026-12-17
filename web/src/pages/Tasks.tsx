@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -8,7 +8,9 @@ import { useGroup } from "../group";
 import Page from "../Page";
 import DataTable, { type DataTableColumn } from "../ui/DataTable";
 import Badge, { type BadgeTone } from "../ui/Badge";
+import ErrorState from "../ui/ErrorState";
 import SearchSelect from "../ui/SearchSelect";
+import { usePolling } from "../hooks/usePolling";
 import { toast } from "../ui/toast";
 import { Input } from "../components/motion/input";
 
@@ -81,25 +83,34 @@ export default function Tasks() {
   const { t } = useTranslation();
   const { groupId, projectId, groups, systems } = useGroup();
   const [rows, setRows] = useState<Task[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadErr, setLoadErr] = useState("");
   const [systemFilter, setSystemFilter] = useState<number | undefined>();
   const [status, setStatus] = useState<string | undefined>();
   const [keyword, setKeyword] = useState("");
   const [draft, setDraft] = useState("");
 
-  const load = () => {
+  const load = useCallback(async () => {
     const p = new URLSearchParams();
     if (groupId) p.set("group_id", String(groupId));
     if (projectId) p.set("project_id", String(projectId));
     if (systemFilter) p.set("system_id", String(systemFilter));
     if (status) p.set("status", status);
     if (keyword.trim()) p.set("q", keyword.trim());
-    return api<Task[]>(`/api/dev-tasks?${p}`).then(setRows);
-  };
+    try {
+      const list = await api<Task[]>(`/api/dev-tasks?${p}`);
+      setRows(list);
+      setLoadErr("");
+    } catch (e: any) {
+      setLoadErr(e?.message || t("common.loadFailed"));
+    } finally {
+      setLoading(false);
+    }
+  }, [groupId, projectId, systemFilter, status, keyword, t]);
   useEffect(() => {
     load();
-    const timer = setInterval(load, 5000); // 状态自动刷新
-    return () => clearInterval(timer);
-  }, [groupId, projectId, systemFilter, status, keyword]);
+  }, [load]);
+  usePolling(load, 5000); // 状态自动刷新（不可见暂停、不重叠）
   // 全局条件变了，表格内的系统筛选可能已不在范围内
   useEffect(() => {
     setSystemFilter(undefined);
@@ -115,24 +126,25 @@ export default function Tasks() {
     {
       title: t("tasks.colCode"),
       dataIndex: "code",
-      width: 250,
+      width: 210,
       render: (v, r) => openOrTell(r, `/tasks/${r.id}`, v, "font-mono text-[12px] text-primary"),
     },
     {
       title: t("tasks.colTitle"),
       dataIndex: "title",
+      width: 280,
       render: (v, r) => <span className="truncate">{r.scope || v || "—"}</span>,
     },
     {
       title: t("tasks.colRequirement"),
       dataIndex: "requirement_id",
-      width: 100,
+      width: 96,
       render: (v, r) => openOrTell(r, `/reqs/${v}`, t("tasks.viewRequirement"), "text-primary"),
     },
     {
       title: t("tasks.colSystem"),
       dataIndex: "system_name",
-      width: 140,
+      width: 120,
       render: (v, r) => (
         <span className="truncate">{v || (r.system_id ? `#${r.system_id}` : "—")}</span>
       ),
@@ -140,13 +152,13 @@ export default function Tasks() {
     {
       title: t("tasks.colRunner"),
       dataIndex: "runner_name",
-      width: 110,
+      width: 100,
       render: (v) => <span className="truncate">{v || "—"}</span>,
     },
     {
       title: t("common.status"),
       dataIndex: "status",
-      width: 150,
+      width: 140,
       render: (v, r) => {
         const pair = STATUS[v];
         const blocked = v === "pending" && !!r.dispatch_error;
@@ -170,12 +182,13 @@ export default function Tasks() {
     {
       title: t("tasks.colBranch"),
       dataIndex: "branch",
+      width: 160,
       render: (v) => (v ? <span className="truncate font-mono text-[12px]">{v}</span> : "—"),
     },
     {
       title: "MR",
       dataIndex: "mr_iid",
-      width: 80,
+      width: 70,
       render: (v, r) =>
         v ? (
           r.mr_url ? (
@@ -192,13 +205,14 @@ export default function Tasks() {
     {
       title: t("tasks.colError"),
       dataIndex: "error",
+      width: 160,
       render: (v) =>
         v ? <span className="truncate text-[12px] text-destructive">{v}</span> : "—",
     },
     {
       title: t("tasks.colCreated"),
       dataIndex: "created_at",
-      width: 170,
+      width: 150,
       render: (v) =>
         v ? <span className="font-mono text-[12px]">{v.slice(0, 19)}</span> : "—",
     },
@@ -240,7 +254,11 @@ export default function Tasks() {
           className="w-[260px]"
         />
       </div>
-      <DataTable<Task> rowKey="id" dataSource={rows} columns={columns} emptyText={t("common.noData")} />
+      {loadErr ? (
+        <ErrorState message={loadErr} onRetry={() => { setLoadErr(""); setLoading(true); load(); }} />
+      ) : (
+        <DataTable<Task> rowKey="id" loading={loading} dataSource={rows} columns={columns} emptyText={t("common.noData")} />
+      )}
     </Page>
   );
 }

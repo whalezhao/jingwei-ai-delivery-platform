@@ -51,7 +51,9 @@ class Settings(BaseSettings):
     # 执行产物清理：后台协程每 24 小时跑一次
     artifact_cleanup_enabled: bool = True
     artifact_retention_days: int = 30
-    artifact_keep_per_task: int = 5
+    # 每个任务保留的批次执行记录数：与 task_common.BATCH_KEEP 同源，
+    # 否则「界面还留着的批次」产物会被清理协程提前删掉（批次报告就没了）
+    artifact_keep_per_task: int = 10
 
     # worker 心跳超时：超过这个时间没心跳就视为失联，API 的 worker 状态页也用它
     worker_stale_seconds: int = 90

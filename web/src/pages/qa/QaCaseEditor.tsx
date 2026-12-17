@@ -124,7 +124,7 @@ export default function QaCaseEditor() {
           if (!alive) return;
           setFeatureId(f.id);
           setFeatureName(f.name);
-          setYamlContent("cases:\n  - name: 用例名\n    steps:\n      - aiAssert: 页面正常\n");
+          setYamlContent(t("qa.case.defaultYaml"));
         } else {
           setNotFound(true);
         }

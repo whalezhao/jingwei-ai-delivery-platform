@@ -4,6 +4,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Checkbox } from "@/components/motion/checkbox";
 import { cn } from "@/lib/utils";
 import { EditableCell } from "./editable-cell";
@@ -102,6 +103,9 @@ export function Table<T>({
   className,
 }: TableProps<T>) {
   const reduce = useReducedMotion();
+  const { t, i18n } = useTranslation();
+  const rowAriaDefault =
+    i18n.resolvedLanguage === "en" ? "Select row {{n}}" : "选择第 {{n}} 行";
   const scrollRef = useRef<HTMLDivElement>(null);
   const thRefs: HeaderCellRefs = useRef<
     Record<string, HTMLTableCellElement | null>
@@ -387,7 +391,10 @@ export function Table<T>({
                             <Checkbox
                               checked={isSelected}
                               onCheckedChange={() => toggleRow(entry.id)}
-                              aria-label={`Select row ${vItem.index + 1}`}
+                              aria-label={t("common.selectRow", {
+                                n: vItem.index + 1,
+                                defaultValue: rowAriaDefault,
+                              })}
                             />
                           </div>
                         </td>

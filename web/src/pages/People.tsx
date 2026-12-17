@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api, isAdmin } from "../api";
+import ErrorState from "../ui/ErrorState";
 import type { MsgKey } from "../i18n";
 import { useGroup } from "../group";
 import { useAmEnabled } from "../am";
@@ -93,6 +94,9 @@ export default function People() {
   const [accBase, setAccBase] = useState("");
   const [accToken, setAccToken] = useState("");
   const [accBusy, setAccBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
   const loadAccounts = (pid: number) =>
     api<any[]>(`/api/people/${pid}/gitlab-accounts`)
@@ -132,13 +136,22 @@ export default function People() {
     }
   };
 
-  const load = () =>
-    api<Person[]>(`/api/people${groupId ? `?group_id=${groupId}` : ""}`).then(
-      setRows,
-    );
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setRows(
+        await api<Person[]>(`/api/people${groupId ? `?group_id=${groupId}` : ""}`),
+      );
+      setError(null);
+    } catch (e: any) {
+      setError(e?.message || t("common.loadFailed"));
+    } finally {
+      setLoading(false);
+    }
+  }, [groupId, t]);
   useEffect(() => {
     load();
-  }, [groupId]);
+  }, [load]);
 
   const open = (p?: Person) => {
     setEditing(p ?? ({ id: 0 } as Person));
@@ -164,6 +177,7 @@ export default function People() {
   };
 
   const save = async () => {
+    if (saving) return;
     if (
       !form.validate({
         name: { required: true, message: t("common.required") },
@@ -184,6 +198,7 @@ export default function People() {
         "roles",
       ])
         delete body[k];
+    setSaving(true);
     try {
       if (editing?.id)
         await api(`/api/people/${editing.id}`, {
@@ -203,6 +218,8 @@ export default function People() {
       load();
     } catch (e: any) {
       toast.error(e.message);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -352,12 +369,17 @@ export default function People() {
         className="mb-3 max-w-sm"
       />
 
-      <DataTable<Person>
-        rowKey="id"
-        dataSource={shown}
-        columns={columns}
-        emptyText={t("common.noData")}
-      />
+      {error ? (
+        <ErrorState message={error} onRetry={load} />
+      ) : (
+        <DataTable<Person>
+          rowKey="id"
+          dataSource={shown}
+          columns={columns}
+          loading={loading}
+          emptyText={t("common.noData")}
+        />
+      )}
 
       <CenterMorphModal
         open={!!editing}
@@ -576,8 +598,13 @@ export default function People() {
               >
                 {t("common.cancel")}
               </Button>
-              <Button size="sm" className="rounded-lg" onClick={save}>
-                {t("common.save")}
+              <Button
+                size="sm"
+                className="rounded-lg"
+                onClick={save}
+                disabled={saving}
+              >
+                {saving ? t("common.saving") : t("common.save")}
               </Button>
             </div>
           </div>

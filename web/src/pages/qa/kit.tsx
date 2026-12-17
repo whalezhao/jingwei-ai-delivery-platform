@@ -75,7 +75,11 @@ export function QaNav() {
 
 /* ------------------------------------------------------------------ 数据加载 */
 
-/** 简单的异步加载：deps 变化重新拉取，可指定轮询间隔。 */
+/**
+ * 异步加载：deps 变化重新拉取；pollMs>0 时后台静默轮询（页面不可见暂停、不重入）。
+ * - loading：首屏/切换查询条件时为 true，轮询刷新不会置位（空列表不再每几秒闪「加载中」）
+ * - refreshing：仅手动 reload() 时为 true（刷新按钮只在自己被点时转圈）
+ */
 export function useQaData<T>(
   fetcher: () => Promise<T>,
   deps: unknown[],
@@ -83,50 +87,128 @@ export function useQaData<T>(
 ) {
   const [data, setData] = useState<T>(opts.initial);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [tick, setTick] = useState(0);
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher;
+  const seqRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const aliveRef = useRef(true);
 
   useEffect(() => {
-    let alive = true;
-    setLoading(true);
-    fetcherRef
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      seqRef.current += 1;
+      inFlightRef.current = false;
+    };
+  }, []);
+
+  const run = useCallback((mode: "initial" | "manual" | "poll") => {
+    // 轮询遇到上一次请求未返回就跳过，避免并发叠加
+    if (mode === "poll" && inFlightRef.current) return Promise.resolve();
+    const seq = ++seqRef.current;
+    inFlightRef.current = true;
+    if (mode === "initial") setLoading(true);
+    else if (mode === "manual") setRefreshing(true);
+    return fetcherRef
       .current()
       .then((next) => {
-        if (!alive) return;
+        if (!aliveRef.current || seq !== seqRef.current) return;
         setData(next);
         setError(null);
       })
       .catch((e: any) => {
-        if (alive) setError(e?.message || String(e));
+        if (!aliveRef.current || seq !== seqRef.current) return;
+        setError(e?.message || String(e));
       })
       .finally(() => {
-        if (alive) setLoading(false);
+        if (!aliveRef.current || seq !== seqRef.current) return;
+        inFlightRef.current = false;
+        setLoading(false);
+        setRefreshing(false);
       });
-    return () => {
-      alive = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, tick]);
+  }, []);
 
+  const depsKey = JSON.stringify(deps);
   useEffect(() => {
-    if (!opts.pollMs) return;
-    const id = window.setInterval(() => setTick((n) => n + 1), opts.pollMs);
-    return () => window.clearInterval(id);
-  }, [opts.pollMs]);
+    void run("initial");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [depsKey]);
 
-  const reload = useCallback(() => setTick((n) => n + 1), []);
-  return { data, setData, loading, error, reload };
+  useHiddenPolling(() => run("poll"), opts.pollMs ?? 0, !!opts.pollMs);
+
+  const reload = useCallback(() => {
+    void run("manual");
+  }, [run]);
+  return { data, setData, loading, refreshing, error, reload };
 }
 
-/** 轮询开关：有进行中的执行时才开。 */
+/** 后台轮询：document.hidden 时跳过，上一次未完不重入，重新可见立即补跑。 */
+export function useHiddenPolling(fn: () => void | Promise<void>, ms: number, enabled: boolean) {
+  const fnRef = useRef(fn);
+  fnRef.current = fn;
+  const runningRef = useRef(false);
+  useEffect(() => {
+    if (!enabled || !(ms > 0)) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const tick = () => {
+      if (cancelled || document.hidden || runningRef.current) return;
+      runningRef.current = true;
+      Promise.resolve()
+        .then(() => fnRef.current())
+        .catch(() => {})
+        .finally(() => {
+          runningRef.current = false;
+        });
+    };
+    const schedule = () => {
+      timer = window.setTimeout(() => {
+        if (!document.hidden) tick();
+        schedule();
+      }, ms);
+    };
+    const onVisibility = () => {
+      if (cancelled || document.hidden) return;
+      tick();
+      if (timer !== undefined) clearTimeout(timer);
+      schedule();
+    };
+    schedule();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [enabled, ms]);
+}
+
+/** 轮询开关：有进行中的执行时才开（页面不可见时暂停）。 */
 export function usePolling(active: boolean, intervalMs = 4000): number {
   const [tick, setTick] = useState(0);
   useEffect(() => {
     if (!active) return;
-    const id = window.setInterval(() => setTick((n) => n + 1), intervalMs);
-    return () => window.clearInterval(id);
+    let timer: number | undefined;
+    const schedule = () => {
+      timer = window.setTimeout(() => {
+        if (!document.hidden) setTick((n) => n + 1);
+        schedule();
+      }, intervalMs);
+    };
+    const onVisibility = () => {
+      if (document.hidden) return;
+      setTick((n) => n + 1);
+      if (timer !== undefined) clearTimeout(timer);
+      schedule();
+    };
+    schedule();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [active, intervalMs]);
   return tick;
 }
@@ -258,19 +340,23 @@ export function Progress({
   total: number;
   className?: string;
 }) {
+  const { t } = useTranslation();
   const ok = total > 0 ? Math.min(100, (passed / total) * 100) : 0;
   const bad = total > 0 ? Math.min(100 - ok, (failed / total) * 100) : 0;
+  const label = `${passed}/${total}${failed > 0 ? t("qa.common.failedCount", { n: failed }) : ""}`;
   return (
-    <div className={cn("flex items-center gap-2", className)}>
-      <div className="h-1.5 w-[90px] overflow-hidden rounded-full bg-muted">
+    <div className={cn("flex min-w-0 items-center gap-1.5", className)} title={label}>
+      <div className="h-1.5 w-8 shrink-0 overflow-hidden rounded-full bg-muted">
         <div className="flex h-full">
           <div className="h-full bg-success" style={{ width: `${ok}%` }} />
           <div className="h-full bg-danger" style={{ width: `${bad}%` }} />
         </div>
       </div>
-      <span className="whitespace-nowrap text-[12px] tabular-nums text-muted-foreground">
+      <span className="min-w-0 truncate whitespace-nowrap text-[12px] tabular-nums text-muted-foreground">
         {passed}/{total}
-        {failed > 0 && <span className="ml-1 text-danger">· {failed}失败</span>}
+        {failed > 0 && (
+          <span className="ml-1 text-danger">{t("qa.common.failedCount", { n: failed })}</span>
+        )}
       </span>
     </div>
   );
@@ -333,6 +419,34 @@ export function Empty({ children }: { children: ReactNode }) {
   );
 }
 
+/** 内联加载失败提示 + 重试按钮（替代只弹 toast / 只显示一行错误）。 */
+export function ErrorHint({
+  error,
+  onRetry,
+  children,
+}: {
+  error?: string | null;
+  onRetry?: () => void;
+  children?: ReactNode;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Hint tone="danger">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="min-w-0 break-words">
+          {children ?? t("qa.unreachable")}
+          {error ? `：${error}` : ""}
+        </span>
+        {onRetry && (
+          <Button size="sm" variant="outline" className="rounded-lg" onClick={onRetry}>
+            {t("common.retry")}
+          </Button>
+        )}
+      </div>
+    </Hint>
+  );
+}
+
 /** 时间：MM-DD HH:mm，跨年带年份。 */
 export function fmtWhen(iso?: string | null): string {
   if (!iso) return "—";
@@ -357,13 +471,25 @@ export function fmtDur(ms?: number | null): string {
   return `${h}h ${String(m % 60).padStart(2, "0")}m`;
 }
 
-/** 失败原因（非用例问题）的短标签 */
-export const FAILURE_KIND_LABEL: Record<string, string> = {
-  model_quota: "模型额度",
-  model_config: "模型配置",
-  model_error: "模型错误",
-  network: "网络",
-  infra: "基础设施",
-  environment: "环境",
-  worker: "执行器",
+/** 失败原因（非用例问题）的短标签：i18n key 映射，由 failureKindLabel 翻译 */
+export const FAILURE_KIND_KEYS: Record<string, MsgKey> = {
+  model_quota: "qa.failureKind.model_quota",
+  model_config: "qa.failureKind.model_config",
+  model_error: "qa.failureKind.model_error",
+  network: "qa.failureKind.network",
+  infra: "qa.failureKind.infra",
+  environment: "qa.failureKind.environment",
+  worker: "qa.failureKind.worker",
 };
+
+export function failureKindLabel(t: (k: MsgKey) => string, kind: string): string {
+  const key = FAILURE_KIND_KEYS[kind];
+  return key ? t(key) : kind;
+}
+
+/** 后端默认环境名（qa.app.environments.DEFAULT_ENVIRONMENT）；展示时映射为 i18n 文案 */
+export const QA_DEFAULT_ENV = "默认";
+
+export function envLabel(t: (k: MsgKey) => string, name?: string | null): string {
+  return !name || name === QA_DEFAULT_ENV ? t("qa.env.default") : name;
+}

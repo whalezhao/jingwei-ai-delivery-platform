@@ -22,6 +22,7 @@ import {
   BatchStatus,
   Card,
   Empty,
+  ErrorHint,
   Hint,
   Progress,
   QaNav,
@@ -168,7 +169,7 @@ export default function QaTaskDetail() {
     return (
       <Page title={t("qa.taskDetail.title")}>
         <QaNav />
-        <Hint tone="danger">{task.error}</Hint>
+        <ErrorHint error={task.error} onRetry={() => task.reload()} />
         <div className="mt-3">
           <Link to="/qa/tasks" className="text-[13px] text-primary hover:underline">
             {t("qa.taskDetail.back")}

@@ -62,6 +62,23 @@ def system_to_out(
     }
 
 
+async def _person_ids_by_system(db: AsyncSession, model, ids: list[int]) -> dict[int, list[int]]:
+    """一次查询把 system_id → person_id 列表分组，替代每系统 N 次 person_ids。"""
+    out: dict[int, list[int]] = {}
+    if not ids:
+        return out
+    rows = (
+        await db.execute(
+            select(model.system_id, model.person_id)
+            .where(model.system_id.in_(ids))
+            .order_by(model.id)
+        )
+    ).all()
+    for sid, pid in rows:
+        out.setdefault(sid, []).append(pid)
+    return out
+
+
 @router.get("", response_model=list[SystemOut])
 async def list_projects(
     group_id: int | None = None,
@@ -77,17 +94,19 @@ async def list_projects(
             System.group_id.in_(select(DevGroup.id).where(DevGroup.project_id == project_id))
         )
     rows = (await db.scalars(q)).all()
-    out = []
-    for p in rows:
-        out.append(
-            system_to_out(
-                p,
-                await person_ids(db, SystemPM, system_id=p.id),
-                await person_ids(db, SystemOwner, system_id=p.id),
-                await person_ids(db, SystemQaOwner, system_id=p.id),
-            )
+    ids = [p.id for p in rows]
+    leads = await _person_ids_by_system(db, SystemPM, ids)
+    owners = await _person_ids_by_system(db, SystemOwner, ids)
+    qa_owners = await _person_ids_by_system(db, SystemQaOwner, ids)
+    return [
+        system_to_out(
+            p,
+            leads.get(p.id, []),
+            owners.get(p.id, []),
+            qa_owners.get(p.id, []),
         )
-    return out
+        for p in rows
+    ]
 
 
 @router.post("", response_model=SystemOut)

@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../api";
+import { usePolling } from "../hooks/usePolling";
 
 interface Status {
   runners: { online: number; total: number };
@@ -13,29 +14,35 @@ export default function StatusBar() {
   const { t } = useTranslation();
   const [s, setS] = useState<Status | null>(null);
   const [down, setDown] = useState(false);
+  const aliveRef = useRef(true);
 
   useEffect(() => {
-    let stop = false;
-    const load = () =>
-      api<Status>("/api/status")
-        .then((d) => {
-          if (stop) return;
-          setS(d);
-          setDown(false);
-        })
-        .catch(() => !stop && setDown(true));
-    load();
-    const id = setInterval(load, 15000);
+    aliveRef.current = true;
     return () => {
-      stop = true;
-      clearInterval(id);
+      aliveRef.current = false;
     };
   }, []);
 
+  // 页面隐藏时暂停、请求未返回不重入（见 usePolling）
+  usePolling(
+    async () => {
+      try {
+        const d = await api<Status>("/api/status");
+        if (!aliveRef.current) return;
+        setS(d);
+        setDown(false);
+      } catch {
+        if (aliveRef.current) setDown(true);
+      }
+    },
+    15000,
+    { immediate: true },
+  );
+
   return (
-    <footer className="sticky bottom-0 z-30 flex shrink-0 items-center overflow-x-auto whitespace-nowrap border-t border-border bg-background/90 px-4 py-3 text-[11px] text-muted-foreground backdrop-blur-xl">
+    <footer className="sticky bottom-0 z-30 flex shrink-0 items-center overflow-x-auto whitespace-nowrap border-t border-border bg-background/90 px-3 py-2 text-[11px] text-muted-foreground backdrop-blur-xl sm:px-4 sm:py-3">
       {/* ml-auto 而不是 justify-end：内容超宽时可以正常向左滚动，不会被裁掉开头 */}
-      <div className="ml-auto flex items-center gap-3">
+      <div className="ml-auto flex items-center gap-2 sm:gap-3">
         <span className="inline-flex shrink-0 items-center gap-1.5">
           <span
             className={`size-1.5 rounded-full ${down ? "bg-danger" : "bg-success"}`}
@@ -60,8 +67,8 @@ export default function StatusBar() {
             </span>
             {s.am && (
               <>
-                <span className="text-border">|</span>
-                <span>{t("statusBar.amOn")}</span>
+                <span className="hidden text-border sm:inline">|</span>
+                <span className="hidden sm:inline">{t("statusBar.amOn")}</span>
               </>
             )}
           </>

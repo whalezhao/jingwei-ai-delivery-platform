@@ -1,7 +1,8 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { lazy, Suspense, useEffect, useState, type CSSProperties } from "react";
 import {
   HashRouter,
   BrowserRouter,
+  Link,
   Navigate,
   Route,
   Routes,
@@ -24,6 +25,7 @@ import {
   History,
   LayoutDashboard,
   Laptop,
+  Loader2,
   ListChecks,
   LogOut,
   Network,
@@ -45,38 +47,41 @@ import { avatarSrc } from "./components/PersonAvatar";
 import { GroupProvider, useGroup } from "./group";
 import { useAmEnabled } from "./am";
 import { AUTH_EVENT, api, goLogin, pingAuth, token } from "./api";
-import Login from "./pages/Login";
-import People from "./pages/People";
-import Groups from "./pages/Groups";
-import Projects from "./pages/Projects";
-import Systems from "./pages/Systems";
-import Requirements from "./pages/Requirements";
-import RequirementChat from "./pages/RequirementChat";
-import Tasks from "./pages/Tasks";
-import TaskDetail from "./pages/TaskDetail";
-import Workbench from "./pages/Workbench";
-import Nodes from "./pages/Nodes";
-import Integrations from "./pages/Integrations";
-import QaSystem from "./pages/QaSystem";
-import QaFeature from "./pages/QaFeature";
-import QaExecution from "./pages/QaExecution";
-import QaReport from "./pages/QaReport";
-import QaTasks from "./pages/QaTasks";
-import QaWorkers from "./pages/QaWorkers";
-import QaFlows from "./pages/QaFlows";
-import QaFlowEditor from "./pages/QaFlowEditor";
-import QaPlayground from "./pages/QaPlayground";
-import QaProjectSettings from "./pages/QaProjectSettings";
-import QaHome from "./pages/qa/QaHome";
-import QaFeatures from "./pages/qa/QaFeatures";
-import QaCaseRedirect from "./pages/qa/QaCaseRedirect";
-import QaCaseEditor from "./pages/qa/QaCaseEditor";
-import QaCaseDraft from "./pages/qa/QaCaseDraft";
-import QaTaskDetail from "./pages/qa/QaTaskDetail";
-import QaExecutions from "./pages/qa/QaExecutions";
-import QaRunDetail from "./pages/qa/QaRunDetail";
-import QaStats from "./pages/qa/QaStats";
-import QaBatchReport from "./pages/qa/QaBatchReport";
+import ErrorBoundary from "./ui/ErrorBoundary";
+
+// 页面全部按路由懒加载：首屏只带壳层与当前页，构建产物按页拆 chunk。
+const Login = lazy(() => import("./pages/Login"));
+const People = lazy(() => import("./pages/People"));
+const Groups = lazy(() => import("./pages/Groups"));
+const Projects = lazy(() => import("./pages/Projects"));
+const Systems = lazy(() => import("./pages/Systems"));
+const Requirements = lazy(() => import("./pages/Requirements"));
+const RequirementChat = lazy(() => import("./pages/RequirementChat"));
+const Tasks = lazy(() => import("./pages/Tasks"));
+const TaskDetail = lazy(() => import("./pages/TaskDetail"));
+const Workbench = lazy(() => import("./pages/Workbench"));
+const Nodes = lazy(() => import("./pages/Nodes"));
+const Integrations = lazy(() => import("./pages/Integrations"));
+const QaSystem = lazy(() => import("./pages/QaSystem"));
+const QaFeature = lazy(() => import("./pages/QaFeature"));
+const QaExecution = lazy(() => import("./pages/QaExecution"));
+const QaReport = lazy(() => import("./pages/QaReport"));
+const QaTasks = lazy(() => import("./pages/QaTasks"));
+const QaWorkers = lazy(() => import("./pages/QaWorkers"));
+const QaFlows = lazy(() => import("./pages/QaFlows"));
+const QaFlowEditor = lazy(() => import("./pages/QaFlowEditor"));
+const QaPlayground = lazy(() => import("./pages/QaPlayground"));
+const QaProjectSettings = lazy(() => import("./pages/QaProjectSettings"));
+const QaHome = lazy(() => import("./pages/qa/QaHome"));
+const QaFeatures = lazy(() => import("./pages/qa/QaFeatures"));
+const QaCaseRedirect = lazy(() => import("./pages/qa/QaCaseRedirect"));
+const QaCaseEditor = lazy(() => import("./pages/qa/QaCaseEditor"));
+const QaCaseDraft = lazy(() => import("./pages/qa/QaCaseDraft"));
+const QaTaskDetail = lazy(() => import("./pages/qa/QaTaskDetail"));
+const QaExecutions = lazy(() => import("./pages/qa/QaExecutions"));
+const QaRunDetail = lazy(() => import("./pages/qa/QaRunDetail"));
+const QaStats = lazy(() => import("./pages/qa/QaStats"));
+const QaBatchReport = lazy(() => import("./pages/qa/QaBatchReport"));
 import {
   AnimatedSidebar,
   AnimatedSidebarContent,
@@ -390,9 +395,10 @@ function Shell() {
   const [meRecord, setMeRecord] = useState<Me | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
 
-  // 顶栏头像跟随「我的」人员记录；导航或人员页改到自己时刷新（无需重新登录）
+  // 顶栏头像跟随「我的」人员记录：只在挂载/登录与 vega-me-updated 时刷新，不再每次导航拉全量人员
   useEffect(() => {
-    const refreshMe = () =>
+    const refreshMe = () => {
+      if (!token.get()) return;
       api<any[]>("/api/people")
         .then((ps) => {
           const me = ps.find(
@@ -402,10 +408,15 @@ function Shell() {
           setMeRecord((me as Me) || null);
         })
         .catch(() => {});
+    };
     refreshMe();
     window.addEventListener("vega-me-updated", refreshMe);
-    return () => window.removeEventListener("vega-me-updated", refreshMe);
-  }, [loc.pathname]);
+    window.addEventListener(AUTH_EVENT, refreshMe);
+    return () => {
+      window.removeEventListener("vega-me-updated", refreshMe);
+      window.removeEventListener(AUTH_EVENT, refreshMe);
+    };
+  }, []);
 
   // 非 AI 页面回到待机；需求对话 / 任务详情各自按工作状态接管
   useEffect(() => {
@@ -434,22 +445,22 @@ function Shell() {
         ariaLabel={t("app.name")}
         panelClassName="bg-[#FBFAF6]"
       >
-        <AnimatedSidebarHeader className="px-3 pb-2 pt-4">
+        <AnimatedSidebarHeader className="px-3 pb-1 pt-3">
           <SidebarBrand />
         </AnimatedSidebarHeader>
-        <AnimatedSidebarContent>
+        <AnimatedSidebarContent className="py-1">
           {/* 织纹：一根经线串起所有菜单，每条菜单一根纬线，激活项金纬（对齐登录页） */}
           <div
             className="nav-weave"
             onMouseLeave={() => setHoveredNav(null)}
           >
           {GROUPS.map((groupKey) => (
-            <AnimatedSidebarGroup key={groupKey}>
-              <AnimatedSidebarGroupLabel>
+            <AnimatedSidebarGroup key={groupKey} className="py-1">
+              <AnimatedSidebarGroupLabel className="mb-0.5 h-5">
                 {t(groupKey)}
               </AnimatedSidebarGroupLabel>
               <AnimatedSidebarGroupContent>
-                <AnimatedSidebarMenu>
+                <AnimatedSidebarMenu className="gap-0.5">
                   {MENU.filter((item) => item.group === groupKey).map((item) => {
                     const Icon = item.icon;
                     const active = activePath(item);
@@ -477,6 +488,7 @@ function Shell() {
                           />
                         )}
                         <AnimatedSidebarMenuButton
+                          className="min-h-8"
                           icon={
                             <Icon
                               className={
@@ -502,11 +514,11 @@ function Shell() {
           </div>
         </AnimatedSidebarContent>
         {ballOn && (
-          <div className="shrink-0 px-4 pb-2">
+          <div className="shrink-0 px-4 pb-1">
             <GrokBall />
           </div>
         )}
-        <AnimatedSidebarFooter className="px-4 py-3">
+        <AnimatedSidebarFooter className="px-4 py-2">
           <SidebarTagline />
         </AnimatedSidebarFooter>
         <AnimatedSidebarRail />
@@ -515,7 +527,7 @@ function Shell() {
       <AnimatedSidebarInset>
         <header className="sticky top-0 z-40 flex flex-wrap items-center gap-2 border-b border-border bg-background/85 px-3 py-2 backdrop-blur-xl sm:px-4 lg:h-14 lg:flex-nowrap lg:py-0">
           <AnimatedSidebarTrigger
-            aria-label={t("app.name")}
+            aria-label={t("app.toggleMenu")}
             className="text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
           >
             <PanelLeft className="size-[18px]" />
@@ -550,13 +562,17 @@ function Shell() {
           </div>
 
           <div className="ml-auto flex items-center gap-2 lg:ml-0">
-            {amOn && <AgentMemoryLink />}
+            {amOn && (
+              <div className="hidden sm:flex">
+                <AgentMemoryLink />
+              </div>
+            )}
             <a
               href="https://github.com/whalezhao/jingwei-ai-delivery-platform"
               target="_blank"
               rel="noreferrer"
               title="GitHub"
-              className="inline-flex size-9 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-colors hover:border-(--color-border-strong) hover:text-foreground"
+              className="hidden size-9 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-colors hover:border-(--color-border-strong) hover:text-foreground sm:inline-flex"
             >
               {/* GitHub 官方 mark（lucide 已移除品牌图标） */}
               <svg viewBox="0 0 16 16" aria-hidden className="size-4" fill="currentColor">
@@ -572,9 +588,11 @@ function Shell() {
         </header>
 
         <div className="flex-1">
-          <Routes>
-            <Route path="/" element={<Navigate to="/workbench" replace />} />
-            <Route path="*" element={<Navigate to="/workbench" replace />} />
+          <ErrorBoundary key={loc.pathname}>
+            <Suspense fallback={<RouteFallback />}>
+              <Routes>
+                <Route path="/" element={<Navigate to="/workbench" replace />} />
+                <Route path="*" element={<NotFound />} />
             <Route path="/workbench" element={<Workbench />} />
             <Route path="/reqs" element={<Requirements />} />
             <Route path="/reqs/:id" element={<RequirementChat />} />
@@ -616,7 +634,9 @@ function Shell() {
             <Route path="/qa/workers" element={<QaWorkers />} />
             <Route path="/nodes" element={<Nodes />} />
             <Route path="/integrations" element={<Integrations />} />
-          </Routes>
+              </Routes>
+            </Suspense>
+          </ErrorBoundary>
         </div>
         <StatusBar />
       </AnimatedSidebarInset>
@@ -652,8 +672,45 @@ function LegacyQaProjectRedirect() {
   return <Navigate to={`/systems/${pid}/qa${search}`} replace />;
 }
 
+/** 懒加载页面的轻量占位。 */
+function RouteFallback() {
+  const { t } = useTranslation();
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex items-center justify-center gap-2 px-6 py-24 text-sm text-muted-foreground"
+    >
+      <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+      {t("common.loading")}
+    </div>
+  );
+}
+
+/** 未知路径的 404 页：不再静默跳回工作台。 */
+function NotFound() {
+  const { t } = useTranslation();
+  return (
+    <div className="flex flex-col items-center justify-center gap-3 px-4 py-20 text-center">
+      <div className="text-4xl font-semibold tracking-tight text-muted-foreground">
+        404
+      </div>
+      <p className="m-0 text-sm text-muted-foreground">
+        {t("common.pageNotFound")}
+      </p>
+      <Link
+        to="/workbench"
+        className="inline-flex h-9 items-center rounded-lg border border-border bg-card px-3 text-sm text-foreground transition-colors hover:border-(--color-border-strong)"
+      >
+        {t("common.backHome")}
+      </Link>
+    </div>
+  );
+}
+
 /** 登录态守卫：token 变化时靠 AUTH_EVENT 触发重渲染（否则元素会停留在登录前的取值）。 */
 function Guard() {
+  const loc = useLocation();
   const [authed, setAuthed] = useState(() => !!token.get());
   useEffect(() => {
     const h = () => setAuthed(!!token.get());
@@ -665,7 +722,7 @@ function Guard() {
       <Shell />
     </GroupProvider>
   ) : (
-    <Navigate to="/login" replace />
+    <Navigate to="/login" replace state={{ from: loc.pathname + loc.search }} />
   );
 }
 
@@ -673,10 +730,12 @@ export default function App() {
   const Router = (window as any).VEGA_HASH_ROUTER ? HashRouter : BrowserRouter;
   return (
     <Router>
-      <Routes>
-        <Route path="/login" element={<Login />} />
-        <Route path="/*" element={<Guard />} />
-      </Routes>
+      <Suspense fallback={<RouteFallback />}>
+        <Routes>
+          <Route path="/login" element={<Login />} />
+          <Route path="/*" element={<Guard />} />
+        </Routes>
+      </Suspense>
     </Router>
   );
 }

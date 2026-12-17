@@ -3,7 +3,8 @@ import { Link, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { ChevronLeft, ChevronRight, Pause, Play, RefreshCw, X } from "lucide-react";
 import Page from "../Page";
-import type { MsgKey } from "../i18n";
+import i18n, { type MsgKey } from "../i18n";
+import { useHiddenPolling } from "./qa/kit";
 import {
   dur,
   qa,
@@ -52,14 +53,16 @@ const DOT: Record<string, string> = {
  *  但 MIDSCENE_MODEL_FAMILY 这类全大写配置键要原样保留，改了用户就搜不到。 */
 const clean = (text: string) =>
   text
-    .replace(/https?:\/\/\S*midscene\S*/gi, "（链接已省略）")
+    .replace(/https?:\/\/\S*midscene\S*/gi, i18n.t("qa.report.linkOmitted"))
     .replace(/midscene/gi, (match: string, offset: number, whole: string) => {
       let start = offset;
       while (start > 0 && /[A-Za-z0-9_]/.test(whole[start - 1])) start -= 1;
       let end = offset + match.length;
       while (end < whole.length && /[A-Za-z0-9_]/.test(whole[end])) end += 1;
       const token = whole.slice(start, end);
-      return token.includes("_") && token === token.toUpperCase() ? match : "执行器";
+      return token.includes("_") && token === token.toUpperCase()
+        ? match
+        : i18n.t("qa.report.executorName");
     });
 
 const num = (n: number | null | undefined) =>
@@ -839,12 +842,12 @@ export default function QaReport() {
     if (rid) void load(rid);
   }, [rid, load]);
 
-  // 执行中的报告还没生成：5s 轮询，进终态后自然停下
-  useEffect(() => {
-    if (!rid || !run || !ACTIVE.has(run.status)) return;
-    const timer = window.setTimeout(() => void load(rid, true), 5000);
-    return () => window.clearTimeout(timer);
-  }, [rid, run, load]);
+  // 执行中的报告还没生成：5s 轮询（页面不可见暂停、不重入），进终态后自然停下
+  useHiddenPolling(
+    () => (rid ? load(rid, true) : undefined),
+    5000,
+    !!rid && !!run && ACTIVE.has(run.status),
+  );
 
   const openOriginal = async () => {
     if (!rid) return;
@@ -935,6 +938,13 @@ export default function QaReport() {
         <div className="rounded-xl border border-danger/25 bg-danger/5 px-4 py-6">
           <div className="text-[13px] font-medium text-danger">{t("qa.report.loadFailed")}</div>
           <div className="mt-1 text-[12px] text-muted-foreground">{error}</div>
+          <button
+            type="button"
+            onClick={() => rid && void load(rid)}
+            className="mt-3 inline-flex h-8 items-center rounded-lg border border-border px-3 text-[13px] text-foreground hover:bg-muted/40"
+          >
+            {t("common.retry")}
+          </button>
         </div>
       )}
 

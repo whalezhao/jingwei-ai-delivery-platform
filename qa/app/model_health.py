@@ -105,7 +105,7 @@ async def probe_system(
         status = "unhealthy"
         message = describe_model_error(exc, timeout=timeout)
 
-    row, previous = await _upsert(
+    row, _previous = await _upsert(
         db,
         system_id,
         status=status,

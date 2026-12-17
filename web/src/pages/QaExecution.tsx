@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { Bot, RefreshCw, Trophy, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import Page from "../Page";
-import { QaNav, ReqLink, TriggerBadge } from "./qa/kit";
+import { QaNav, ReqLink, TriggerBadge, useHiddenPolling } from "./qa/kit";
 import type { MsgKey } from "../i18n";
 import { dur, qa, type QaBatchDetail, type QaRunItem } from "../qa";
 import DataTable, { type DataTableColumn } from "../ui/DataTable";
@@ -98,14 +98,17 @@ export default function QaExecutionPage() {
       .catch(() => {});
   }, [hasFailure, aiLoaded, ai, bid]);
 
-  // 评估在 API 进程里异步跑，pending 时自动轮询，不用手动刷新
-  useEffect(() => {
-    if (ai?.status !== "pending") return;
-    const id = setInterval(() => {
-      qa(`/api/batches/${bid}/ai-check`).then(setAi).catch(() => {});
-    }, 4000);
-    return () => clearInterval(id);
-  }, [ai?.status, bid]);
+  // 评估在 API 进程里异步跑，pending 时自动轮询（页面不可见暂停、不重入），不用手动刷新
+  useHiddenPolling(
+    () => {
+      if (!bid) return;
+      return qa(`/api/batches/${bid}/ai-check`)
+        .then(setAi)
+        .catch(() => {});
+    },
+    4000,
+    ai?.status === "pending",
+  );
 
   const report = (run: QaRunItem) => navigate(`/qa/runs/${run.id}/report`);
 

@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Plus, RefreshCw, Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import Page from "../Page";
-import { QaNav, ReqLink } from "./qa/kit";
+import { ErrorHint, QaNav, ReqLink, envLabel } from "./qa/kit";
 import { useGroup } from "../group";
 import { qa, type QaBatch, type QaFeature, type QaTask, type QaTaskList } from "../qa";
 import type { MsgKey } from "../i18n";
@@ -54,7 +54,7 @@ const STATUS: Record<string, [BadgeTone, MsgKey]> = {
   cancelled: ["neutral", "qa.status.cancelled"],
 };
 
-const when = (v: string | null) => (v ? v.slice(0, 19).replace("T", " ") : "—");
+const when = (v: string | null) => (v ? v.slice(0, 16).replace("T", " ") : "—");
 
 // 与后端 qa.app.environments.DEFAULT_ENVIRONMENT 一致；空环境名也会落到它
 const DEFAULT_ENV = "默认";
@@ -81,6 +81,7 @@ export default function QaTasks() {
   const [keyword, setKeyword] = useState("");
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -108,12 +109,13 @@ export default function QaTasks() {
     p.set("limit", String(PAGE_SIZE));
     p.set("offset", String((page - 1) * PAGE_SIZE));
     setLoading(true);
+    setLoadError(null);
     try {
       const data = await qa<QaTaskList>(`/api/tasks?${p}`);
       setRows(data.items);
       setTotal(data.total);
     } catch (e: any) {
-      toast.error(e.message);
+      setLoadError(e?.message || String(e));
     } finally {
       setLoading(false);
     }
@@ -385,7 +387,7 @@ export default function QaTasks() {
     {
       title: t("qa.common.name"),
       dataIndex: "name",
-      width: 240,
+      width: 170,
       render: (v, r) => (
         // 名称先进执行记录列表，再从列表挑一条进详情，避免误以为是唯一一次执行
         <button
@@ -400,19 +402,19 @@ export default function QaTasks() {
     {
       title: t("qa.tasks.colSystem"),
       dataIndex: "system_name",
-      width: 190,
+      width: 110,
       render: (v) => <span className="truncate">{v || "—"}</span>,
     },
     {
       title: t("qa.tasks.colType"),
       dataIndex: "type",
-      width: 100,
+      width: 86,
       render: (v) => t(`qa.taskType.${v}` as MsgKey),
     },
     {
       title: t("qa.tasks.colRequirement"),
       dataIndex: "requirement_id",
-      width: 150,
+      width: 120,
       render: (_, r) =>
         r.requirement_id == null ? (
           "—"
@@ -423,7 +425,7 @@ export default function QaTasks() {
     {
       title: t("qa.tasks.colStatus"),
       dataIndex: "status",
-      width: 100,
+      width: 80,
       render: (v) => {
         const pair = STATUS[v];
         return <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : v}</Badge>;
@@ -431,15 +433,15 @@ export default function QaTasks() {
     },
     {
       title: t("qa.tasks.colCases"),
-      width: 90,
+      width: 60,
       render: (_, r) => `${r.feature_count} / ${r.case_count}`,
     },
     {
       title: t("qa.tasks.colLastRun"),
-      width: 200,
+      width: 156,
       render: (_, r) =>
         r.last_run_at ? (
-          <span className="flex items-center gap-1.5">
+          <span className="flex flex-wrap items-center gap-1.5">
             <span className="font-mono text-[12px]">{when(r.last_run_at)}</span>
             {r.last_batch_status && (
               <Badge>{STATUS[r.last_batch_status] ? t(STATUS[r.last_batch_status][1]) : r.last_batch_status}</Badge>
@@ -452,18 +454,18 @@ export default function QaTasks() {
     {
       title: t("qa.tasks.colCreator"),
       dataIndex: "created_by_name",
-      width: 100,
+      width: 72,
       render: (v) => <span className="truncate">{v || "—"}</span>,
     },
     {
       title: t("qa.tasks.colCreated"),
       dataIndex: "created_at",
-      width: 170,
+      width: 150,
       render: (v) => <span className="font-mono text-[12px]">{when(v)}</span>,
     },
     {
       title: t("qa.common.actions"),
-      width: 230,
+      width: 150,
       render: (_, r) => (
         <div className="flex flex-wrap items-center gap-2 text-[12px]">
           <button
@@ -548,7 +550,7 @@ export default function QaTasks() {
       key: "environment_name",
       header: t("qa.batch.environment"),
       width: "100px",
-      cell: (b) => <span className="truncate">{b.environment_name || t("qa.env.default")}</span>,
+      cell: (b) => <span className="truncate">{envLabel(t, b.environment_name)}</span>,
     },
     {
       key: "cases",
@@ -628,6 +630,11 @@ export default function QaTasks() {
           className="w-[260px]"
         />
       </div>
+      {loadError && (
+        <div className="mb-3">
+          <ErrorHint error={loadError} onRetry={() => load()} />
+        </div>
+      )}
       <DataTable<QaTask>
         rowKey="id"
         dataSource={rows}

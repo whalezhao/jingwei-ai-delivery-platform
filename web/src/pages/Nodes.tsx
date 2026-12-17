@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api, isAdmin } from "../api";
+import { usePolling } from "../hooks/usePolling";
+import ErrorState from "../ui/ErrorState";
 import Page from "../Page";
 import DataTable, { type DataTableColumn } from "../ui/DataTable";
 import Badge from "../ui/Badge";
@@ -33,21 +35,32 @@ export default function Nodes() {
     null,
   );
   const form = useForm({ name: "" });
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  const load = () => api<Node[]>("/api/runner-nodes").then(setRows);
-  useEffect(() => {
-    load();
-    const timer = setInterval(load, 10000);
-    return () => clearInterval(timer);
-  }, []);
+  const load = useCallback(async () => {
+    try {
+      const data = await api<Node[]>("/api/runner-nodes");
+      setRows(data);
+      setError(null);
+    } catch (e: any) {
+      setError(e?.message || t("common.loadFailed"));
+    } finally {
+      setLoading(false);
+    }
+  }, [t]);
+  usePolling(load, 10000, { immediate: true });
 
   const save = async () => {
+    if (busy) return;
     if (
       !form.validate({
         name: { required: true, message: t("common.required") },
       })
     )
       return;
+    setBusy(true);
     try {
       const d = await api<any>("/api/runner-nodes", {
         method: "POST",
@@ -58,6 +71,8 @@ export default function Nodes() {
       setCreated(d);
     } catch (e: any) {
       toast.error(e.message);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -152,12 +167,17 @@ export default function Nodes() {
         ) : null
       }
     >
-      <DataTable<Node>
-        rowKey="id"
-        dataSource={rows}
-        columns={columns}
-        emptyText={t("common.noData")}
-      />
+      {error && rows.length === 0 ? (
+        <ErrorState message={error} onRetry={load} />
+      ) : (
+        <DataTable<Node>
+          rowKey="id"
+          dataSource={rows}
+          columns={columns}
+          loading={loading}
+          emptyText={t("common.noData")}
+        />
+      )}
 
       <CenterMorphModal
         open={open}
@@ -192,8 +212,13 @@ export default function Nodes() {
               >
                 {t("common.cancel")}
               </Button>
-              <Button size="sm" className="rounded-lg" onClick={save}>
-                {t("common.save")}
+              <Button
+                size="sm"
+                className="rounded-lg"
+                onClick={save}
+                disabled={busy}
+              >
+                {busy ? t("common.saving") : t("common.save")}
               </Button>
             </div>
           </div>

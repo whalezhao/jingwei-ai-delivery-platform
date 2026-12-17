@@ -1,0 +1,528 @@
+[
+ {
+  "name": "workbench",
+  "route": "/workbench",
+  "wallMs": 2313,
+  "metrics": {
+   "route": "/workbench",
+   "ttfb": 9,
+   "dcl": 51,
+   "load": 51,
+   "lcp": 120,
+   "cls": 0.327,
+   "resCount": 18,
+   "transferKB": 1973,
+   "byType": {
+    "link": 134,
+    "script": 1634,
+    "css": 52,
+    "fetch": 153,
+    "img": 1
+   },
+   "top": [
+    {
+     "u": "/assets/index-CL9OqdmC.js",
+     "kb": 1518,
+     "ms": 6
+    },
+    {
+     "u": "/assets/index-CTxK5Ipg.css",
+     "kb": 134,
+     "ms": 7
+    },
+    {
+     "u": "/grok-ball.js",
+     "kb": 116,
+     "ms": 25
+    },
+    {
+     "u": "/api/people",
+     "kb": 41,
+     "ms": 26
+    },
+    {
+     "u": "/api/people",
+     "kb": 41,
+     "ms": 84
+    }
+   ],
+   "domNodes": 1839,
+   "textLen": 7042,
+   "hasError": false,
+   "scrollW": 390,
+   "innerW": 390,
+   "tbl": {
+    "tableW": 0,
+    "boxW": 0
+   },
+   "head": "经纬 JINGWEI 全部项目 中文 EN 工作台 需求 → 定稿 → 任务 → MR → CI → 合入 · 实时流程图，5 秒刷新 · 代码统计每日落库 系统 需求流程 需求流程 代码统计 代码统"
+  },
+  "consoleErrors": [
+   "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+  ],
+  "pageErrors": [
+   "H2: HTTP 500"
+  ],
+  "failed": [
+   {
+    "status": 500,
+    "url": "/api/workbench?"
+   }
+  ],
+  "apiCount": 12,
+  "apiKB": 149,
+  "slowApis": []
+ },
+ {
+  "name": "reqs",
+  "route": "/reqs",
+  "wallMs": 2298,
+  "metrics": {
+   "route": "/reqs",
+   "ttfb": 8,
+   "dcl": 53,
+   "load": 53,
+   "lcp": 96,
+   "cls": 0.064,
+   "resCount": 16,
+   "transferKB": 1909,
+   "byType": {
+    "link": 134,
+    "script": 1634,
+    "css": 52,
+    "fetch": 88,
+    "img": 1
+   },
+   "top": [
+    {
+     "u": "/assets/index-CL9OqdmC.js",
+     "kb": 1518,
+     "ms": 5
+    },
+    {
+     "u": "/assets/index-CTxK5Ipg.css",
+     "kb": 134,
+     "ms": 7
+    },
+    {
+     "u": "/grok-ball.js",
+     "kb": 116,
+     "ms": 2
+    },
+    {
+     "u": "/api/people",
+     "kb": 41,
+     "ms": 43
+    },
+    {
+     "u": "/api/systems",
+     "kb": 31,
+     "ms": 93
+    }
+   ],
+   "domNodes": 1304,
+   "textLen": 6359,
+   "hasError": false,
+   "scrollW": 390,
+   "innerW": 390,
+   "tbl": {
+    "tableW": 1515,
+    "boxW": 356
+   },
+   "head": "经纬 JINGWEI 全部项目 中文 EN 需求池 上传需求 → 认领 → AI 对话定方案 → 建任务派发 新建需求 按系统筛选（系统下才有需求池） 按状态筛选 按迭代状态筛选 按迭代版本筛选 编号"
+  },
+  "consoleErrors": [],
+  "pageErrors": [],
+  "failed": [],
+  "apiCount": 10,
+  "apiKB": 88,
+  "slowApis": []
+ },
+ {
+  "name": "req-detail",
+  "route": "/reqs/13",
+  "wallMs": 2326,
+  "metrics": {
+   "route": "/reqs/13",
+   "ttfb": 5,
+   "dcl": 52,
+   "load": 53,
+   "lcp": 232,
+   "cls": 0.119,
+   "resCount": 19,
+   "transferKB": 1937,
+   "byType": {
+    "script": 1634,
+    "link": 134,
+    "css": 52,
+    "fetch": 116,
+    "img": 1
+   },
+   "top": [
+    {
+     "u": "/assets/index-CL9OqdmC.js",
+     "kb": 1518,
+     "ms": 6
+    },
+    {
+     "u": "/assets/index-CTxK5Ipg.css",
+     "kb": 134,
+     "ms": 7
+    },
+    {
+     "u": "/grok-ball.js",
+     "kb": 116,
+     "ms": 1
+    },
+    {
+     "u": "/api/people",
+     "kb": 41,
+     "ms": 37
+    },
+    {
+     "u": "/api/people",
+     "kb": 41,
+     "ms": 64
+    }
+   ],
+   "domNodes": 1080,
+   "textLen": 1388,
+   "hasError": false,
+   "scrollW": 390,
+   "innerW": 390,
+   "tbl": {
+    "tableW": 178,
+    "boxW": 292
+   },
+   "head": "经纬 JINGWEI 全部项目 中文 EN 需求对话 REQ-FE_GUIDE_WEB-2612-001 方案讨论中 返回需求池 对话提速验证-fe-guide-web 需求信息 AI 对话 需求讨论"
+  },
+  "consoleErrors": [],
+  "pageErrors": [],
+  "failed": [],
+  "apiCount": 13,
+  "apiKB": 113,
+  "slowApis": []
+ },
+ {
+  "name": "qa-home",
+  "route": "/qa",
+  "wallMs": 2278,
+  "metrics": {
+   "route": "/qa",
+   "ttfb": 5,
+   "dcl": 46,
+   "load": 46,
+   "lcp": 144,
+   "cls": 0.464,
+   "resCount": 16,
+   "transferKB": 1894,
+   "byType": {
+    "script": 1634,
+    "link": 134,
+    "css": 52,
+    "fetch": 74,
+    "img": 1
+   },
+   "top": [
+    {
+     "u": "/assets/index-CL9OqdmC.js",
+     "kb": 1518,
+     "ms": 5
+    },
+    {
+     "u": "/assets/index-CTxK5Ipg.css",
+     "kb": 134,
+     "ms": 5
+    },
+    {
+     "u": "/grok-ball.js",
+     "kb": 116,
+     "ms": 1
+    },
+    {
+     "u": "/api/people",
+     "kb": 41,
+     "ms": 23
+    },
+    {
+     "u": "/api/systems",
+     "kb": 31,
+     "ms": 56
+    }
+   ],
+   "domNodes": 644,
+   "textLen": 1026,
+   "hasError": false,
+   "scrollW": 588,
+   "innerW": 390,
+   "tbl": null,
+   "head": "经纬 JINGWEI 全部项目 中文 EN 测试总览 需求测试、执行记录与执行器状态一屏掌握 刷新 总览 功能 测试任务 执行记录 统计 流程编排 调试器 执行器 进行中执行 0 3 个排队 / 运行"
+  },
+  "consoleErrors": [],
+  "pageErrors": [],
+  "failed": [],
+  "apiCount": 10,
+  "apiKB": 83,
+  "slowApis": []
+ },
+ {
+  "name": "qa-features",
+  "route": "/qa/features",
+  "wallMs": 2295,
+  "metrics": {
+   "route": "/qa/features",
+   "ttfb": 6,
+   "dcl": 55,
+   "load": 56,
+   "lcp": 104,
+   "cls": 0.342,
+   "resCount": 86,
+   "transferKB": 1894,
+   "byType": {
+    "link": 134,
+    "script": 1634,
+    "css": 52,
+    "fetch": 74,
+    "img": 1
+   },
+   "top": [
+    {
+     "u": "/assets/index-CL9OqdmC.js",
+     "kb": 1518,
+     "ms": 14
+    },
+    {
+     "u": "/assets/index-CTxK5Ipg.css",
+     "kb": 134,
+     "ms": 10
+    },
+    {
+     "u": "/grok-ball.js",
+     "kb": 116,
+     "ms": 2
+    },
+    {
+     "u": "/api/people",
+     "kb": 41,
+     "ms": 41
+    },
+    {
+     "u": "/api/systems",
+     "kb": 31,
+     "ms": 109
+    }
+   ],
+   "domNodes": 954,
+   "textLen": 2411,
+   "hasError": false,
+   "scrollW": 390,
+   "innerW": 390,
+   "tbl": {
+    "tableW": 774,
+    "boxW": 356
+   },
+   "head": "经纬 JINGWEI 全部项目 中文 EN 功能 跨系统查看功能、用例数与需求关联 新建功能 刷新 总览 功能 测试任务 执行记录 统计 流程编排 调试器 执行器 系统 阶段 3 个系统 功能 系统 "
+  },
+  "consoleErrors": [],
+  "pageErrors": [],
+  "failed": [],
+  "apiCount": 80,
+  "apiKB": 85,
+  "slowApis": []
+ },
+ {
+  "name": "systems",
+  "route": "/systems",
+  "wallMs": 2274,
+  "metrics": {
+   "route": "/systems",
+   "ttfb": 6,
+   "dcl": 51,
+   "load": 51,
+   "lcp": 92,
+   "cls": 0.061,
+   "resCount": 88,
+   "transferKB": 1966,
+   "byType": {
+    "script": 1634,
+    "link": 134,
+    "css": 52,
+    "fetch": 146,
+    "img": 1
+   },
+   "top": [
+    {
+     "u": "/assets/index-CL9OqdmC.js",
+     "kb": 1518,
+     "ms": 5
+    },
+    {
+     "u": "/assets/index-CTxK5Ipg.css",
+     "kb": 134,
+     "ms": 6
+    },
+    {
+     "u": "/grok-ball.js",
+     "kb": 116,
+     "ms": 1
+    },
+    {
+     "u": "/api/people",
+     "kb": 41,
+     "ms": 36
+    },
+    {
+     "u": "/api/people",
+     "kb": 41,
+     "ms": 7
+    }
+   ],
+   "domNodes": 1051,
+   "textLen": 2873,
+   "hasError": false,
+   "scrollW": 390,
+   "innerW": 390,
+   "tbl": {
+    "tableW": 1720,
+    "boxW": 356
+   },
+   "head": "经纬 JINGWEI 全部项目 中文 EN 系统 系统是研发组下的一个 GitLab 仓库 · 编号前缀 · 默认/MR 目标分支 · 技术负责人（日报接收 / 卡 MR 升级对象）/ 系统负责人 新"
+  },
+  "consoleErrors": [],
+  "pageErrors": [],
+  "failed": [],
+  "apiCount": 82,
+  "apiKB": 144,
+  "slowApis": []
+ },
+ {
+  "name": "people",
+  "route": "/people",
+  "wallMs": 2293,
+  "metrics": {
+   "route": "/people",
+   "ttfb": 4,
+   "dcl": 46,
+   "load": 46,
+   "lcp": 84,
+   "cls": 0.199,
+   "resCount": 25,
+   "transferKB": 1942,
+   "byType": {
+    "script": 1634,
+    "link": 134,
+    "css": 52,
+    "fetch": 115,
+    "img": 7
+   },
+   "top": [
+    {
+     "u": "/assets/index-CL9OqdmC.js",
+     "kb": 1518,
+     "ms": 5
+    },
+    {
+     "u": "/assets/index-CTxK5Ipg.css",
+     "kb": 134,
+     "ms": 5
+    },
+    {
+     "u": "/grok-ball.js",
+     "kb": 116,
+     "ms": 1
+    },
+    {
+     "u": "/api/people",
+     "kb": 41,
+     "ms": 13
+    },
+    {
+     "u": "/api/people",
+     "kb": 41,
+     "ms": 43
+    }
+   ],
+   "domNodes": 1089,
+   "textLen": 1631,
+   "hasError": false,
+   "scrollW": 390,
+   "innerW": 390,
+   "tbl": {
+    "tableW": 1065,
+    "boxW": 356
+   },
+   "head": "经纬 JINGWEI 全部项目 中文 EN 人员 经纬登录名 · 个人 GitLab 账号（可多个，每组选一个）· 个人 LLM · agent-memory key 新建人员 姓名 登录名 GitL"
+  },
+  "consoleErrors": [],
+  "pageErrors": [],
+  "failed": [],
+  "apiCount": 8,
+  "apiKB": 112,
+  "slowApis": []
+ },
+ {
+  "name": "integrations",
+  "route": "/integrations",
+  "wallMs": 2292,
+  "metrics": {
+   "route": "/integrations",
+   "ttfb": 6,
+   "dcl": 54,
+   "load": 54,
+   "lcp": 140,
+   "cls": 0.058,
+   "resCount": 19,
+   "transferKB": 1961,
+   "byType": {
+    "script": 1634,
+    "link": 134,
+    "css": 52,
+    "fetch": 141,
+    "img": 1
+   },
+   "top": [
+    {
+     "u": "/assets/index-CL9OqdmC.js",
+     "kb": 1518,
+     "ms": 9
+    },
+    {
+     "u": "/assets/index-CTxK5Ipg.css",
+     "kb": 134,
+     "ms": 7
+    },
+    {
+     "u": "/grok-ball.js",
+     "kb": 116,
+     "ms": 4
+    },
+    {
+     "u": "/api/integrations/events?page=1&page_size=20",
+     "kb": 55,
+     "ms": 40
+    },
+    {
+     "u": "/api/people",
+     "kb": 41,
+     "ms": 51
+    }
+   ],
+   "domNodes": 754,
+   "textLen": 558,
+   "hasError": false,
+   "scrollW": 390,
+   "innerW": 390,
+   "tbl": {
+    "tableW": 322,
+    "boxW": 322
+   },
+   "head": "经纬 JINGWEI 全部项目 中文 EN 集成中心 Webhook 凭证 · 事件与通知历史 · MR 评审记录 凭证 凭证 GitLab 事件 GitLab 事件 通知记录 通知记录 MR 评审 "
+  },
+  "consoleErrors": [],
+  "pageErrors": [],
+  "failed": [],
+  "apiCount": 13,
+  "apiKB": 137,
+  "slowApis": []
+ }
+]

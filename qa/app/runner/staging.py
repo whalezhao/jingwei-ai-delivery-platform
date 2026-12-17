@@ -221,14 +221,21 @@ def render_config(
     if tag_exclude:
         tags["exclude"] = tag_exclude
 
-    return (
-        CONFIG_TEMPLATE.replace("__RUN_ID__", str(run_id))
+    # 单次正则替换：链式 str.replace 会把前面已写入的值（如变量值里字面含
+    # __TIMEOUT__）再替换一遍，模板占位只该在模板里被替换一次
+    fields = {
+        "__RUN_ID__": str(run_id),
         # 1.18 起 projectRoot 是 config 文件所在目录，files.include 相对它解析
-        .replace("__INCLUDE__", include_glob)
-        .replace("__TAGS__", _json(tags))
-        .replace("__RETRY__", str(max(0, retry)))
-        .replace("__VARIABLES__", _json(merged))
-        .replace("__TIMEOUT__", str(timeout_ms))
+        "__INCLUDE__": include_glob,
+        "__TAGS__": _json(tags),
+        "__RETRY__": str(max(0, retry)),
+        "__VARIABLES__": _json(merged),
+        "__TIMEOUT__": str(timeout_ms),
+    }
+    return re.sub(
+        r"__RUN_ID__|__INCLUDE__|__TAGS__|__RETRY__|__VARIABLES__|__TIMEOUT__",
+        lambda match: fields[match.group(0)],
+        CONFIG_TEMPLATE,
     )
 
 

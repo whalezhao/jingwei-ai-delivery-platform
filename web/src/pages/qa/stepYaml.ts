@@ -1,5 +1,8 @@
 /** 用例 YAML 步骤预览/单步选项的纯函数与常量（从原 QaFeature AI 弹窗中抽出，供 CaseDraft 页面复用）。 */
-export const DEFAULT_YAML = "cases:\n  - name: 用例名\n    steps:\n      - aiAssert: 页面正常\n";
+import i18n, { type MsgKey } from "../../i18n";
+
+/** 新建用例的默认 YAML：走 i18n，中英文各自给示例文案。 */
+export const defaultYaml = (): string => i18n.t("qa.case.defaultYaml");
 
 export type Step = { case: string; case_index: number; index: number; kind: string; text: string };
 
@@ -271,24 +274,24 @@ export function previewStepOptions(
  * 步骤类型的标签与解释。名字和语义来自执行器 @midscene/core 的节点定义
  * （test-runner-nodes.mjs 的 method/description），不是自己编的。
  */
-export const NODE_LABELS: Record<string, [string, string]> = {
-  aiAct: ["操作", "用自然语言描述目标，AI 自己决定并执行若干步"],
-  aiTap: ["点击", "找到描述的元并点击一次"],
-  aiInput: ["输入", "找到输入框并填入内容"],
-  aiAssert: ["断言", "校验页面状态成立；不成立即判定这一步失败"],
-  aiWaitFor: ["等待", "轮询页面，直到条件成立为止（可设超时）"],
-  aiQuery: ["提取", "从当前页面提取结构化数据，不改变页面"],
-  aiLocate: ["定位", "只定位元素并记录结果，不做任何操作"],
-  aiScroll: ["滚动", "滚动页面或指定区域"],
-  aiKeyboardPress: ["按键", "按下一个键或组合键"],
-  aiLongPress: ["长按", "长按某个元素"],
-  aiPinch: ["缩放", "双指放大或缩小"],
-  aiDragAndDrop: ["拖拽", "把源元素拖到目标位置"],
-  evaluateJavaScript: ["脚本", "执行一段 JavaScript 并记录返回值"],
-  sleep: ["等待", "固定等待若干毫秒"],
-  recordToReport: ["记录", "往测试报告里补文字或截图"],
-  setAIContext: ["上下文", "设置后续调用共享的 AI 指导"],
-  runGherkinScenario: ["场景", "执行一段 Gherkin 场景"],
-  gotoUrl: ["打开", "打开指定地址"],
-  callActionInActionSpace: ["动作", "调用平台或自定义动作"],
+export const NODE_LABELS: Record<string, [MsgKey, MsgKey]> = {
+  aiAct: ["qa.step.aiAct.label", "qa.step.aiAct.desc"],
+  aiTap: ["qa.step.aiTap.label", "qa.step.aiTap.desc"],
+  aiInput: ["qa.step.aiInput.label", "qa.step.aiInput.desc"],
+  aiAssert: ["qa.step.aiAssert.label", "qa.step.aiAssert.desc"],
+  aiWaitFor: ["qa.step.aiWaitFor.label", "qa.step.aiWaitFor.desc"],
+  aiQuery: ["qa.step.aiQuery.label", "qa.step.aiQuery.desc"],
+  aiLocate: ["qa.step.aiLocate.label", "qa.step.aiLocate.desc"],
+  aiScroll: ["qa.step.aiScroll.label", "qa.step.aiScroll.desc"],
+  aiKeyboardPress: ["qa.step.aiKeyboardPress.label", "qa.step.aiKeyboardPress.desc"],
+  aiLongPress: ["qa.step.aiLongPress.label", "qa.step.aiLongPress.desc"],
+  aiPinch: ["qa.step.aiPinch.label", "qa.step.aiPinch.desc"],
+  aiDragAndDrop: ["qa.step.aiDragAndDrop.label", "qa.step.aiDragAndDrop.desc"],
+  evaluateJavaScript: ["qa.step.evaluateJavaScript.label", "qa.step.evaluateJavaScript.desc"],
+  sleep: ["qa.step.sleep.label", "qa.step.sleep.desc"],
+  recordToReport: ["qa.step.recordToReport.label", "qa.step.recordToReport.desc"],
+  setAIContext: ["qa.step.setAIContext.label", "qa.step.setAIContext.desc"],
+  runGherkinScenario: ["qa.step.runGherkinScenario.label", "qa.step.runGherkinScenario.desc"],
+  gotoUrl: ["qa.step.gotoUrl.label", "qa.step.gotoUrl.desc"],
+  callActionInActionSpace: ["qa.step.callActionInActionSpace.label", "qa.step.callActionInActionSpace.desc"],
 };

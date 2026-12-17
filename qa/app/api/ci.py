@@ -18,7 +18,7 @@ from ..models import RunBatch, TaskCase, TestCase, TestTask
 from ..quality_gate import evaluate_gate
 from ..schemas import CiBatchOut, CiRunOut, GateConfigIn, GateOut
 from .batches import _run_aggregates, derive_status
-from .task_common import active_task_ids, require_task, spawn_runs
+from .task_common import active_task_ids, require_task, spawn_runs, trim_task_batches
 
 router = APIRouter(tags=["ci"])
 
@@ -57,6 +57,7 @@ async def ci_run(task_id: uuid.UUID, _ctx: CiCtx, db: DbSession) -> CiRunOut:
     batch.gate_status = gate["status"]
     batch.gate_detail = gate
     await db.commit()
+    await trim_task_batches(db, task.id)
     case_count = int(
         (
             await db.execute(

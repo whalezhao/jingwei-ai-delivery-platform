@@ -122,30 +122,48 @@ async def refresh_stability(db: AsyncSession, case_ids: list[uuid.UUID]) -> None
         .group_by(CaseResult.test_case_id)
     )
 
-    for case_id, runs_count, passed, failed, last_run_at in (await db.execute(stmt)).all():
-        last_status = (
-            await db.execute(
-                select(CaseResult.status)
-                .join(Run, Run.id == CaseResult.run_id)
-                .where(CaseResult.test_case_id == case_id, Run.started_at.is_not(None))
-                .order_by(Run.started_at.desc())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
+    rows = (await db.execute(stmt)).all()
+    if not rows:
+        return
 
-        values = {
+    # 每个用例最近一次结果：一条 DISTINCT ON 查完，不再逐条 SQL（原来 N+1）
+    last_status_rows = (
+        await db.execute(
+            select(CaseResult.test_case_id, CaseResult.status)
+            .join(Run, Run.id == CaseResult.run_id)
+            .where(
+                CaseResult.test_case_id.in_(case_ids),
+                Run.started_at.is_not(None),
+            )
+            .distinct(CaseResult.test_case_id)
+            .order_by(CaseResult.test_case_id, Run.started_at.desc())
+        )
+    ).all()
+    last_status = dict(last_status_rows)
+
+    values = [
+        {
             "test_case_id": case_id,
             "runs_count": runs_count,
             "passed_count": passed,
             "failed_count": failed,
             "flaky": passed > 0 and failed > 0,
-            "last_status": last_status,
+            "last_status": last_status.get(case_id),
             "last_run_at": last_run_at,
         }
-        upsert = insert(CaseStability).values(**values)
-        await db.execute(
-            upsert.on_conflict_do_update(
-                index_elements=[CaseStability.test_case_id],
-                set_={k: v for k, v in values.items() if k != "test_case_id"},
-            )
+        for case_id, runs_count, passed, failed, last_run_at in rows
+    ]
+    upsert = insert(CaseStability).values(values)
+    await db.execute(
+        upsert.on_conflict_do_update(
+            index_elements=[CaseStability.test_case_id],
+            set_={
+                "runs_count": upsert.excluded.runs_count,
+                "passed_count": upsert.excluded.passed_count,
+                "failed_count": upsert.excluded.failed_count,
+                "flaky": upsert.excluded.flaky,
+                "last_status": upsert.excluded.last_status,
+                "last_run_at": upsert.excluded.last_run_at,
+            },
         )
+    )

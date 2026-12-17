@@ -14,7 +14,7 @@ from croniter import croniter
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .api.task_common import spawn_runs
+from .api.task_common import spawn_runs, trim_task_batches
 from .config import get_settings
 from .db import SessionLocal
 from .models import RunBatch, TaskSchedule, TestTask
@@ -110,6 +110,11 @@ async def _dispatch(schedule_id: uuid.UUID) -> None:
             schedule.last_error = None
             schedule.overlap_skipped = False
             await db.commit()
+            try:
+                await trim_task_batches(db, task.id)
+            except Exception:  # 裁剪是清理动作，失败不能把已入队的计划标成失败
+                await db.rollback()
+                log.exception("任务 %s 的批次裁剪失败", task.id)
         except Exception as exc:  # noqa: BLE001 - 失败要落到计划上并通知
             await db.rollback()
             schedule.last_status = "failed"

@@ -28,6 +28,10 @@ os.environ.update(
         "VEGA_EGM_AUTO_DRIFT": "0",
         # 常驻 CRG HTTP server 不在单测里起进程：需要时用例内显式打开
         "VEGA_PLAN_CRG_HTTP": "0",
+        # 屏蔽本机 api/.env 里的内部 octo 地址（pydantic-settings 会读 .env；env 值优先）：
+        # 否则 test_crud 的「未配置」断言被本地 .env 污染
+        "VEGA_OCTO_API_URL": "",
+        "VEGA_OCTO_BOT_TOKEN": "",
     }
 )
 # 本机代理环境里的 NO_PROXY 含 [::1]，httpx 0.28 的 URLPattern 解析会抛 InvalidURL

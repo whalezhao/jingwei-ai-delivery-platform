@@ -343,7 +343,9 @@ def purge_artifacts(dirs: list[str], midscene_ids: list[str]) -> None:
     )
 
 
-BATCH_KEEP = 10
+# 每个任务保留的批次执行记录数：与产物清理的 artifact_keep_per_task 同一个配置，
+# 否则清理协程会先删掉界面上还留着的批次的产物（含批次报告）
+BATCH_KEEP = get_settings().artifact_keep_per_task
 
 
 async def _active_batch_ids(db, batch_ids: list[uuid.UUID]) -> set[uuid.UUID]:

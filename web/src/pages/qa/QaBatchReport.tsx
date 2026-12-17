@@ -14,6 +14,7 @@ import { dur, pct, qa, type QaBatchDetail, type QaRunItem } from "../../qa";
 import {
   BatchStatus,
   Card,
+  ErrorHint,
   Hint,
   Kpi,
   Progress,
@@ -59,6 +60,7 @@ export default function QaBatchReport() {
   const nav = useNavigate();
   const [note, setNote] = useState("");
   const [signing, setSigning] = useState(false);
+  const [aiPending, setAiPending] = useState(false);
 
   const batch = useQaData<QaBatchDetail | null>(
     () => (bid ? qa<QaBatchDetail>(`/api/batches/${bid}`) : Promise.resolve(null)),
@@ -68,7 +70,7 @@ export default function QaBatchReport() {
   const ai = useQaData<AiCheck | null>(
     () => (bid ? qa<AiCheck>(`/api/batches/${bid}/ai-check`).catch(() => null) : Promise.resolve(null)),
     [bid],
-    { initial: null },
+    { initial: null, pollMs: aiPending ? 4000 : undefined },
   );
   const signoff = useQaData<Signoff | null>(
     () =>
@@ -80,10 +82,7 @@ export default function QaBatchReport() {
   );
 
   useEffect(() => {
-    if (ai.data?.status === "pending") {
-      const timer = window.setInterval(() => ai.reload(), 4000);
-      return () => window.clearInterval(timer);
-    }
+    setAiPending(ai.data?.status === "pending");
   }, [ai.data?.status]);
 
   const b = batch.data;
@@ -205,7 +204,7 @@ export default function QaBatchReport() {
     return (
       <Page title={t("qa.report.title")}>
         <QaNav />
-        <Hint tone="danger">{batch.error || t("qa.unreachable")}</Hint>
+        <ErrorHint error={batch.error} onRetry={() => batch.reload()} />
       </Page>
     );
   }

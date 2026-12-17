@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from .config import get_settings
 from .db import sessionmaker
@@ -28,6 +31,30 @@ from .routers import (
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+# httpx 每个请求打一行 INFO（跑 claude / GitLab 时刷屏），只保留告警
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
+_LOC_FIELDS = {"body", "query", "path", "header", "cookie"}
+
+
+def _format_validation_error(exc: RequestValidationError) -> str:
+    """422 的 detail 给前端一句中文可读字符串（默认英文数组会被 toast 显示成 [object Object]）。"""
+    parts: list[str] = []
+    for err in exc.errors():
+        loc = [str(x) for x in err.get("loc", ()) if x not in _LOC_FIELDS]
+        field = ".".join(loc)
+        msg = str(err.get("msg") or "格式不正确")
+        parts.append(f"{field}: {msg}" if field else msg)
+    return "请求参数不合法：" + "；".join(parts) if parts else "请求参数不合法"
+
+
+def _cors_config() -> tuple[list[str], bool]:
+    """(allow_origins, allow_credentials)。"*" 不能与 credentials 同用（浏览器直接拒），
+    只有配了具体白名单才允许携带 cookie。"""
+    origins = [o.strip() for o in (get_settings().cors_origins or "*").split(",") if o.strip()]
+    if not origins or origins == ["*"]:
+        return ["*"], False
+    return origins, True
 
 
 @asynccontextmanager
@@ -77,13 +104,31 @@ def _scheduler_wanted() -> bool:
 
 def create_app() -> FastAPI:
     app = FastAPI(title="Vega 织女", version="1.0.0", lifespan=lifespan)
+    origins, allow_credentials = _cors_config()
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],  # 内部工具；web 与 api 同 nginx 部署后收紧
-        allow_credentials=True,
+        allow_origins=origins,
+        allow_credentials=allow_credentials,
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.exception_handler(RequestValidationError)
+    async def _on_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": _format_validation_error(exc)})
+
+    @app.exception_handler(Exception)
+    async def _on_unhandled_error(request: Request, exc: Exception) -> JSONResponse:
+        # 未捕获异常统一回 JSON（默认是 text/plain），带 request_id 关联服务端堆栈
+        request_id = uuid.uuid4().hex[:12]
+        logging.getLogger("vega.error").exception(
+            "未捕获异常 request_id=%s %s %s", request_id, request.method, request.url.path
+        )
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "服务器内部错误，请稍后重试", "request_id": request_id},
+        )
+
     for r in (am, auth, people, groups, projects, systems, requirements, tasks, nodes, runner_api, webhooks, integrations, setup, status, workbench, code_stats):
         app.include_router(r.router)
     app.include_router(am.panel_router)

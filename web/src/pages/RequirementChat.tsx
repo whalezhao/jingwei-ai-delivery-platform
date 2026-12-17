@@ -55,6 +55,8 @@ import i18n, { type MsgKey } from "../i18n";
 import { qa, type QaEnv, type QaTestRun } from "../qa";
 import { TriggerBadge } from "./qa/kit";
 import { Button } from "../components/motion/button/index";
+import ErrorState from "../ui/ErrorState";
+import { usePolling } from "../hooks/usePolling";
 import { Drawer } from "../components/motion/drawer";
 import {
   CenterMorphModal,
@@ -1472,6 +1474,7 @@ export default function RequirementChat() {
   const [req, setReq] = useState<any>(null);
   // 需求已被他人认领：后端 403，页面只给提示，不渲染详情
   const [denied, setDenied] = useState("");
+  const [loadErr, setLoadErr] = useState("");
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [streaming, setStreaming] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1597,8 +1600,11 @@ export default function RequirementChat() {
       ]);
       setReq(r);
       setDocs(d);
+      setLoadErr("");
     } catch (e: any) {
-      setDenied(e.message);
+      // 只有 403（被他人认领）才走无权限页；网络/500 显示错误与重试，别误导成权限问题
+      if (e?.status === 403) setDenied(e.message);
+      else setLoadErr(e?.message || i18n.t("common.loadFailed"));
       return;
     }
     api<any[]>(`/api/requirements/${reqId}/plan-versions`).then(setPlanVers).catch(() => setPlanVers([]));
@@ -1671,12 +1677,7 @@ export default function RequirementChat() {
   const qaActive =
     qaRuns.some((r) => ["pending", "queued", "running", "preparing", "parsing"].includes(r.status)) ||
     qaAi?.status === "pending";
-  useEffect(() => {
-    if (!qaActive) return;
-    const timer = window.setInterval(() => loadQa(), 4000);
-    return () => window.clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [qaActive, reqId]);
+  usePolling(loadQa, 4000, { enabled: qaActive });
 
   const rerunQa = async (batchId: string) => {
     setQaBusy(true);
@@ -1745,10 +1746,19 @@ export default function RequirementChat() {
     localStorage.setItem("vega.dockOpen", dockOpen ? "1" : "0");
   }, [dockOpen]);
 
-  // 新消息 / 流式增量到达时跟到底部（替代 Bubble.List 的 autoScroll）
+  // 新消息 / 流式增量到达时跟到底部（替代 Bubble.List 的 autoScroll）；
+  // 用户往上翻看历史时不再强行拽回底部，只有接近底部才跟随
+  const stickRef = useRef(true);
+  const onMsgsScroll = () => {
+    const el = msgsRef.current;
+    if (el) stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  };
+  useEffect(() => {
+    stickRef.current = true;
+  }, [reqId, chatMode]);
   useEffect(() => {
     const el = msgsRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el && stickRef.current) el.scrollTop = el.scrollHeight;
   }, [msgs.length, streaming, liveEvts.length, busy]);
 
   useEffect(() => {
@@ -1999,6 +2009,7 @@ export default function RequirementChat() {
     reviewId?: number,
   ) => {
     setErr("");
+    stickRef.current = true; // 自己发言：重新跟随底部
     setAsk(null); // 直接发言视为「继续聊」，收起选择框
     setSlash(null);
     // 托管第二段：回答第一段的提问时，这条消息直接交给 egm-draft（显式指定的技能优先）
@@ -2321,12 +2332,19 @@ export default function RequirementChat() {
         </div>
       </Page>
     );
-  if (!req)
+  if (!req) {
+    if (loadErr)
+      return (
+        <Page title={t("reqChat.detailTitle")} desc={t("reqChat.detailDesc")}>
+          <ErrorState message={loadErr} onRetry={() => { setLoadErr(""); reload(); }} />
+        </Page>
+      );
     return (
       <div className="flex justify-center pt-20">
         <LoaderCircle size={22} className="animate-spin text-muted-foreground" />
       </div>
     );
+  }
   const st = STATUS[req.status];
   const chatable = req.status === "claimed";
   // 阶段：需求文档未定稿 → 需求讨论（AI 可改文档）；已定稿 → 方案讨论；方案定稿 → 开发阶段
@@ -2540,6 +2558,15 @@ export default function RequirementChat() {
           <div className="rc-main-sub">{req.title}</div>
         </div>
 
+        {loadErr && (
+          <div className="rc-error" role="alert">
+            <span>{loadErr}</span>
+            <button type="button" onClick={() => { setLoadErr(""); reload(); }}>
+              {t("common.retry")}
+            </button>
+          </div>
+        )}
+
         <details className="panel rc-info-strip">
             <summary>{t("reqChat.reqInfo")}</summary>
             <dl className="rc-desc">
@@ -2709,7 +2736,7 @@ export default function RequirementChat() {
                 </div>
               )}
               {(msgs.length > 0 || busy || streaming) && (
-                <div className="rc-msgs" ref={msgsRef}>
+                <div className="rc-msgs" ref={msgsRef} onScroll={onMsgsScroll}>
                   <MsgList
                     msgs={msgs}
                     askId={lastAskId}

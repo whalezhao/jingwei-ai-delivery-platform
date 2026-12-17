@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import Page from "../../ui/Page";
@@ -12,12 +12,14 @@ import { dur, pct, qa, type QaSystem } from "../../qa";
 import {
   Card,
   Empty,
+  ErrorHint,
   Hint,
   Kpi,
   QaNav,
   RefreshButton,
   ReqLink,
   Toolbar,
+  failureKindLabel,
   fmtWhen,
   useQaData,
 } from "./kit";
@@ -109,6 +111,14 @@ type Coverage = {
 
 const DAY_OPTIONS = [7, 14, 30] as const;
 
+const STATUS_BREAKDOWN_KEYS: Record<string, string> = {
+  all_passed: "qa.stats.statusBreakdown.all_passed",
+  with_failures: "qa.stats.statusBreakdown.with_failures",
+  exec_failed: "qa.stats.statusBreakdown.exec_failed",
+  excluded: "qa.stats.statusBreakdown.excluded",
+  interrupted: "qa.stats.statusBreakdown.interrupted",
+};
+
 const COVERAGE_TONE: Record<string, [BadgeTone, string]> = {
   covered: ["success", "qa.stats.covCovered"],
   partial: ["warning", "qa.stats.covPartial"],
@@ -123,6 +133,8 @@ export default function QaStats() {
   const [systemId, setSystemId] = useState<number | null>(null);
   const [days, setDays] = useState<number>(30);
   const [tab, setTab] = useState("overview");
+  const [userPicked, setUserPicked] = useState(false);
+  const probedRef = useRef("");
 
   const systems = useQaData<QaSystem[]>(() => qa<QaSystem[]>("/api/systems"), [], {
     initial: [] as QaSystem[],
@@ -161,6 +173,36 @@ export default function QaStats() {
 
   const o = stats.data.overview;
   const b = stats.data.breakdown;
+
+  // 默认系统近 N 天没有执行记录时，自动切到第一个有数据的系统；用户手动选过后不再干预
+  useEffect(() => {
+    if (userPicked || !systemId || stats.loading || stats.error) return;
+    const cur = stats.data.overview;
+    if (!cur || cur.runs > 0) return;
+    const key = `${systemId}:${days}`;
+    if (probedRef.current === key) return;
+    probedRef.current = key;
+    let cancelled = false;
+    void (async () => {
+      for (const s of systems.data) {
+        if (s.id === systemId) continue;
+        try {
+          const ov = await qa<Overview>(`/api/stats/overview?system_id=${s.id}&days=${days}`);
+          if (cancelled) return;
+          if ((ov.runs ?? 0) > 0) {
+            probedRef.current = `${s.id}:${days}`;
+            setSystemId(s.id);
+            return;
+          }
+        } catch {
+          // 单个系统探测失败不影响继续找下一个
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [userPicked, systemId, days, stats.loading, stats.error, stats.data.overview, systems.data]);
 
   const trendCols: TableColumn<TrendRow>[] = [
     { key: "bucket", header: t("qa.stats.day"), cell: (r) => (r.bucket || "").slice(0, 10) },
@@ -225,6 +267,10 @@ export default function QaStats() {
     { key: "bucket", header: t("qa.stats.durationBucket") },
     { key: "runs", header: t("qa.stats.runs"), width: "70px" },
   ];
+  const statusLabel = (r: { key: string; label: string }) => {
+    const k = STATUS_BREAKDOWN_KEYS[r.key];
+    return k ? t(k as any) : r.label || r.key;
+  };
   const statusCols: TableColumn<{
     key: string;
     label: string;
@@ -235,7 +281,7 @@ export default function QaStats() {
     {
       key: "label",
       header: t("qa.common.status"),
-      cell: (r) => <Badge tone="neutral">{r.label || r.key}</Badge>,
+      cell: (r) => <Badge tone="neutral">{statusLabel(r)}</Badge>,
     },
     { key: "runs", header: t("qa.stats.runs"), width: "70px" },
     { key: "cases", header: t("qa.stats.cases"), width: "70px" },
@@ -318,7 +364,7 @@ export default function QaStats() {
       desc={t("qa.stats.desc")}
       actions={
         <RefreshButton
-          loading={stats.loading || coverage.loading}
+          loading={stats.loading || stats.refreshing || coverage.loading || coverage.refreshing}
           onClick={() => {
             systems.reload();
             stats.reload();
@@ -331,7 +377,10 @@ export default function QaStats() {
       <Toolbar>
         <SearchSelect
           value={systemId}
-          onChange={(v) => setSystemId(v == null ? null : Number(v))}
+          onChange={(v) => {
+            setUserPicked(true);
+            setSystemId(v == null ? null : Number(v));
+          }}
           options={systems.data.map((s) => ({ value: s.id, label: s.name }))}
           placeholder={t("qa.projects.colSystem")}
           className="w-[220px]"
@@ -355,7 +404,17 @@ export default function QaStats() {
         </div>
         <span className="ml-auto text-[12px] text-muted-foreground">{t("qa.stats.formula")}</span>
       </Toolbar>
-      {stats.error && <Hint tone="danger">{stats.error}</Hint>}
+      {stats.error && (
+        <div className="mb-3">
+          <ErrorHint
+            error={stats.error}
+            onRetry={() => {
+              stats.reload();
+              coverage.reload();
+            }}
+          />
+        </div>
+      )}
 
       <Tabs value={tab} onValueChange={setTab} variant="segment">
         <TabsList className="mb-3">
@@ -406,6 +465,10 @@ export default function QaStats() {
                 />
               </div>
 
+              {!stats.loading && o && o.runs === 0 && (
+                <Hint>{t("qa.stats.noDataForSystem", { n: days })}</Hint>
+              )}
+
               <Card title={t("qa.stats.trendTitle")}>
                 <MiniTable
                   data={stats.data.trend}
@@ -433,7 +496,7 @@ export default function QaStats() {
                 <Card title={t("qa.stats.failureKinds")}>
                   <MiniTable
                     data={(b?.failure_kinds || []).map((x) => ({
-                      label: x.label || x.kind || "—",
+                      label: x.kind ? failureKindLabel(t, x.kind) : x.label || "—",
                       runs: x.runs,
                     }))}
                     columns={kindCols}

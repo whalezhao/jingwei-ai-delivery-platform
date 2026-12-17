@@ -201,7 +201,9 @@ async def list_agents(
 _HOP_HEADERS = {"host", "connection", "content-length", "transfer-encoding", "content-encoding"}
 
 
-async def _forward(request: Request, db: AsyncSession, path: str) -> StreamingResponse:
+async def _forward(
+    request: Request, db: AsyncSession, path: str, *, reject_html: bool = False
+) -> StreamingResponse:
     base = await hub_base_url(db)
     url = f"{base}/{path.lstrip('/')}"
     if request.url.query:
@@ -216,6 +218,16 @@ async def _forward(request: Request, db: AsyncSession, path: str) -> StreamingRe
     except httpx.HTTPError as e:
         await client.aclose()
         raise HTTPException(502, f"连不上 agent-memory：{e}") from e
+    # hub 对未知路径回退 SPA HTML：请求的是 /assets/ 静态资源时，200 HTML 会被浏览器按
+    # ES module 解析失败导致白屏，统一折成 404，让缺资源返回真正的「不存在」
+    if reject_html:
+        ctype = upstream.headers.get("content-type", "").split(";")[0].strip().lower()
+        if upstream.status_code == 404 or (
+            200 <= upstream.status_code < 300 and ctype == "text/html"
+        ):
+            await upstream.aclose()
+            await client.aclose()
+            raise HTTPException(404, "静态资源不存在")
     resp_headers = {k: v for k, v in upstream.headers.items() if k.lower() not in _HOP_HEADERS}
 
     async def stream():
@@ -233,10 +245,12 @@ _PANEL_PAGE = ["GET", "HEAD"]
 _PANEL_API = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
 
 
-async def _forward_enabled(request: Request, db: AsyncSession, path: str) -> StreamingResponse:
+async def _forward_enabled(
+    request: Request, db: AsyncSession, path: str, *, reject_html: bool = False
+) -> StreamingResponse:
     if not await am_enabled(db):
         raise HTTPException(404, "agent-memory 未启用")
-    return await _forward(request, db, path)
+    return await _forward(request, db, path, reject_html=reject_html)
 
 
 @panel_router.api_route("/am", methods=_PANEL_PAGE)
@@ -253,7 +267,7 @@ async def panel_api(request: Request, path: str, db: AsyncSession = Depends(get_
 
 @panel_router.api_route("/assets/{path:path}", methods=_PANEL_PAGE)
 async def panel_asset(request: Request, path: str, db: AsyncSession = Depends(get_db)):
-    return await _forward_enabled(request, db, f"assets/{path}")
+    return await _forward_enabled(request, db, f"assets/{path}", reject_html=True)
 
 
 @panel_router.api_route("/logo.png", methods=_PANEL_PAGE)

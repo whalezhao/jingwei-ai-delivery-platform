@@ -1,5 +1,13 @@
 import { Info } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import {
+  cloneElement,
+  isValidElement,
+  useId,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
+import i18n from "../i18n";
 import { Tooltip } from "../components/motion/tooltip";
 
 export type Rule = { required?: boolean; message?: string };
@@ -29,7 +37,7 @@ export function useForm<T extends Record<string, any>>(initial: T) {
         value == null ||
         value === "" ||
         (Array.isArray(value) && value.length === 0);
-      if (empty) next[key] = rule.message ?? "Required";
+      if (empty) next[key] = rule.message ?? i18n.t("common.required");
     }
     setErrors(next);
     return Object.keys(next).length === 0;
@@ -37,6 +45,8 @@ export function useForm<T extends Record<string, any>>(initial: T) {
 
   return { values, errors, set, reset, validate };
 }
+
+const NATIVE_FIELDS = new Set(["input", "select", "textarea"]);
 
 /** 给没有内建 label/error 的控件（MultiSelect 等）补上同样的字段外壳。 */
 export function Field({
@@ -53,23 +63,54 @@ export function Field({
   error?: string;
   children: ReactNode;
 }) {
+  const reactId = useId();
+  const descId = `${reactId}-desc`;
+  const hasDesc = Boolean(error || hint);
+  const childProps =
+    isValidElement(children)
+      ? (children.props as Record<string, any>)
+      : undefined;
+  // 只给真正的表单控件注入 label 关联；div/span 包装层不注入无意义的 id
+  const inject =
+    isValidElement(children) &&
+    (typeof children.type !== "string" ||
+      NATIVE_FIELDS.has(children.type as string));
+  const controlId = inject ? (childProps?.id ?? reactId) : undefined;
+  const control = inject
+    ? cloneElement(children as ReactElement<any>, {
+        id: controlId,
+        "aria-describedby":
+          [hasDesc ? descId : null, childProps?.["aria-describedby"]]
+            .filter(Boolean)
+            .join(" ") || undefined,
+        "aria-invalid": error ? true : childProps?.["aria-invalid"],
+      })
+    : children;
+
   return (
     <div className="flex flex-col gap-1.5">
-      <span className="flex items-center gap-1 px-1 text-sm font-medium text-foreground">
+      <label
+        htmlFor={controlId}
+        className="flex items-center gap-1 px-1 text-sm font-medium text-foreground"
+      >
         {label}
         {tip ? (
           <Tooltip content={tip}>
             <span className="text-muted-foreground">
-              <Info className="size-3.5" />
+              <Info className="size-3.5" aria-hidden="true" />
             </span>
           </Tooltip>
         ) : null}
-      </span>
-      {children}
+      </label>
+      {control}
       {error ? (
-        <span className="px-1 text-xs text-destructive">{error}</span>
+        <span id={descId} role="alert" className="px-1 text-xs text-destructive">
+          {error}
+        </span>
       ) : hint ? (
-        <span className="px-1 text-xs text-muted-foreground">{hint}</span>
+        <span id={descId} className="px-1 text-xs text-muted-foreground">
+          {hint}
+        </span>
       ) : null}
     </div>
   );

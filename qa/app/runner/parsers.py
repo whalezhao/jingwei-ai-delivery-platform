@@ -194,6 +194,24 @@ def _step_evidence(step: dict) -> dict:
     return {k: v for k, v in item.items() if v}
 
 
+def _read_attempt_detail(summary_dir: Path, result_file) -> dict:
+    """读 attempt 里的 resultFile。
+
+    resultFile 是执行器写的相对路径，仍然要确认解析后没跳出结果目录 ——
+    和 _read_collection_error 一样，不能因为产物来自执行器就默认可信。
+    """
+    if not result_file:
+        return {}
+    target = (summary_dir / str(result_file)).resolve()
+    if not target.is_relative_to(summary_dir.resolve()):
+        return {}
+    try:
+        detail = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return detail if isinstance(detail, dict) else {}
+
+
 def read_case_evidence(result_dir: Path, limit: int = 12) -> list[dict]:
     """失败用例的真实执行依据：每一步做了什么 + 失败那一步给出的理由。
 
@@ -218,14 +236,7 @@ def read_case_evidence(result_dir: Path, limit: int = 12) -> list[dict]:
                 return items
             attempts = case.get("attempts") or []
             attempt = attempts[-1] if attempts else {}
-            detail: dict = {}
-            if result_file := attempt.get("resultFile"):
-                try:
-                    detail = json.loads(
-                        (path.parent / result_file).read_text(encoding="utf-8")
-                    )
-                except (OSError, json.JSONDecodeError):
-                    detail = {}
+            detail = _read_attempt_detail(path.parent, attempt.get("resultFile"))
             steps = [
                 _step_evidence(step)
                 for phase in ("beforeEach", "steps", "afterEach")
@@ -264,14 +275,7 @@ def read_step_results(result_dir: Path, limit: int = 200) -> list[dict]:
         for case in project.get("cases") or []:
             attempts = case.get("attempts") or []
             attempt = attempts[-1] if attempts else {}
-            detail: dict = {}
-            if result_file := attempt.get("resultFile"):
-                try:
-                    detail = json.loads(
-                        (path.parent / result_file).read_text(encoding="utf-8")
-                    )
-                except (OSError, json.JSONDecodeError):
-                    detail = {}
+            detail = _read_attempt_detail(path.parent, attempt.get("resultFile"))
             case_index = detail.get("caseIndex", case.get("caseIndex"))
             for index, step in enumerate(detail.get("steps") or []):
                 if len(items) >= limit:

@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Pencil, Plus, Search, Settings2, Trash2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api, isAdmin } from "../api";
+import ErrorState from "../ui/ErrorState";
 import { qa, type QaEnv, type QaVar } from "../qa";
 import Page from "../Page";
 import DataTable, { type DataTableColumn } from "../ui/DataTable";
@@ -60,6 +61,11 @@ export default function Projects() {
   const [editing, setEditing] = useState<Project | null>(null);
   const [keyword, setKeyword] = useState("");
   const form = useForm(empty);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [envSaving, setEnvSaving] = useState(false);
+  const [varSaving, setVarSaving] = useState(false);
 
   // 项目环境：项目下所有系统共用一套环境（一份被测地址 + 一组变量）
   const [envProject, setEnvProject] = useState<Project | null>(null);
@@ -70,18 +76,33 @@ export default function Projects() {
   const [varRows, setVarRows] = useState<VarRow[]>([]);
   const [cleared, setCleared] = useState<string[]>([]);
 
-  const load = async () => {
-    setRows(await api<Project[]>("/api/projects"));
-    setGroups(await api<any[]>("/api/groups"));
-    setPeople(await api<any[]>("/api/people"));
-  };
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [projects, groupList, peopleList] = await Promise.all([
+        api<Project[]>("/api/projects"),
+        api<any[]>("/api/groups"),
+        api<any[]>("/api/people"),
+      ]);
+      setRows(projects);
+      setGroups(groupList);
+      setPeople(peopleList);
+      setError(null);
+    } catch (e: any) {
+      setError(e?.message || t("common.loadFailed"));
+    } finally {
+      setLoading(false);
+    }
+  }, [t]);
   useEffect(() => {
     load();
-  }, []);
+  }, [load]);
 
   const save = async () => {
+    if (saving) return;
     if (!form.validate({ name: { required: true, message: t("common.required") } }))
       return;
+    setSaving(true);
     try {
       if (editing?.id)
         await api(`/api/projects/${editing.id}`, {
@@ -98,6 +119,8 @@ export default function Projects() {
       load();
     } catch (e: any) {
       toast.error(e.message);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -138,9 +161,17 @@ export default function Projects() {
   };
 
   const saveEnv = async () => {
-    if (!envProject) return;
-    if (!envEditing?.id && !envForm.values.name.trim()) return;
+    if (!envProject || envSaving) return;
+    if (!envEditing?.id) {
+      if (
+        !envForm.validate({
+          name: { required: true, message: t("common.required") },
+        })
+      )
+        return;
+    }
     const body = { name: envForm.values.name, base_url: envForm.values.base_url || null };
+    setEnvSaving(true);
     try {
       if (envEditing?.id) {
         await qa(`/api/environments/${envEditing.id}`, {
@@ -158,6 +189,8 @@ export default function Projects() {
       loadEnvs(envProject.id);
     } catch (e: any) {
       toast.error(e.message);
+    } finally {
+      setEnvSaving(false);
     }
   };
 
@@ -183,7 +216,8 @@ export default function Projects() {
   };
 
   const saveVars = async () => {
-    if (!varEnv || !envProject) return;
+    if (!varEnv || !envProject || varSaving) return;
+    setVarSaving(true);
     try {
       await qa(`/api/environments/${varEnv.id}/variables`, {
         method: "PUT",
@@ -206,6 +240,8 @@ export default function Projects() {
       loadEnvs(envProject.id);
     } catch (e: any) {
       toast.error(e.message);
+    } finally {
+      setVarSaving(false);
     }
   };
 
@@ -412,12 +448,17 @@ export default function Projects() {
         className="mb-3 max-w-sm"
       />
 
-      <DataTable<Project>
-        rowKey="id"
-        dataSource={shown}
-        columns={columns}
-        emptyText={t("common.noData")}
-      />
+      {error ? (
+        <ErrorState message={error} onRetry={load} />
+      ) : (
+        <DataTable<Project>
+          rowKey="id"
+          dataSource={shown}
+          columns={columns}
+          loading={loading}
+          emptyText={t("common.noData")}
+        />
+      )}
 
       <CenterMorphModal
         open={!!editing}
@@ -497,8 +538,13 @@ export default function Projects() {
               >
                 {t("common.cancel")}
               </Button>
-              <Button size="sm" className="rounded-lg" onClick={save}>
-                {t("common.save")}
+              <Button
+                size="sm"
+                className="rounded-lg"
+                onClick={save}
+                disabled={saving}
+              >
+                {saving ? t("common.saving") : t("common.save")}
               </Button>
             </div>
           </div>
@@ -571,6 +617,7 @@ export default function Projects() {
                 onChange={(v) => envForm.set("name", v)}
                 disabled={!!envEditing?.is_default}
                 maxLength={64}
+                error={envForm.errors.name}
                 classNames={{ field: "rounded-lg" }}
               />
               <Input
@@ -590,8 +637,13 @@ export default function Projects() {
               >
                 {t("common.cancel")}
               </Button>
-              <Button size="sm" className="rounded-lg" onClick={saveEnv}>
-                {t("common.save")}
+              <Button
+                size="sm"
+                className="rounded-lg"
+                onClick={saveEnv}
+                disabled={envSaving}
+              >
+                {envSaving ? t("common.saving") : t("common.save")}
               </Button>
             </div>
           </div>
@@ -633,8 +685,13 @@ export default function Projects() {
               >
                 {t("qa.env.addVar")}
               </Button>
-              <Button size="sm" className="rounded-lg" onClick={saveVars}>
-                {t("common.save")}
+              <Button
+                size="sm"
+                className="rounded-lg"
+                onClick={saveVars}
+                disabled={varSaving}
+              >
+                {varSaving ? t("common.saving") : t("common.save")}
               </Button>
               <button
                 type="button"

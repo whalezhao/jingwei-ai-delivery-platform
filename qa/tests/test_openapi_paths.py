@@ -31,6 +31,7 @@ EXPECTED = [
     "/api/ci/batches/{batch_id}",
     "/api/cases/{case_id}/ai-draft",
     "/api/features/{feature_id}/ai-draft",
+    "/api/systems/feature-case-counts",
 ]
 
 

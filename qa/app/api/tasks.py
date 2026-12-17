@@ -37,6 +37,7 @@ from .task_common import (
     purge_artifacts,
     require_task,
     spawn_runs,
+    trim_task_batches,
 )
 
 router = APIRouter(tags=["tasks"])
@@ -320,6 +321,8 @@ async def _create_task(
         run_ids = [str(r.id) for r in runs]
 
     await db.commit()
+    if body.run_now:
+        await trim_task_batches(db, task.id)
     return {
         **TaskOut.model_validate(task).model_dump(mode="json"),
         "case_count": case_count,

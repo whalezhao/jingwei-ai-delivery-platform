@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Plus, Search, TriangleAlert, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api, isAdmin } from "../api";
+import ErrorState from "../ui/ErrorState";
 import type { MsgKey } from "../i18n";
 import AmSelect from "../components/AmSelect";
 import { useAmEnabled } from "../am";
@@ -135,6 +136,10 @@ export default function Groups() {
   >([]);
   const [octoGroupsErr, setOctoGroupsErr] = useState<string | null>(null);
   const [glBusy, setGlBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [addBusy, setAddBusy] = useState(false);
 
   // 表格里显示中文名而不是 id：octo 群名按组用各组 bot 拉，am 团队名取当前用户的团队列表
   const [octoNames, setOctoNames] = useState<Record<string, string>>({});
@@ -162,16 +167,24 @@ export default function Groups() {
     }
   };
 
-  const load = () =>
-    api<Group[]>("/api/groups").then((list) => {
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const list = await api<Group[]>("/api/groups");
       setRows(list);
+      setError(null);
       loadNames(list);
-    });
+    } catch (e: any) {
+      setError(e?.message || t("common.loadFailed"));
+    } finally {
+      setLoading(false);
+    }
+  }, [t]);
   useEffect(() => {
     load();
     api<any[]>("/api/people").then(setPeople).catch(() => {});
     api<any[]>("/api/projects").then(setProjects).catch(() => {});
-  }, []);
+  }, [load]);
 
   const open = (g?: Group) => {
     setEditing(g ?? ({ id: 0 } as Group));
@@ -201,6 +214,7 @@ export default function Groups() {
   };
 
   const save = async () => {
+    if (saving) return;
     if (
       !form.validate({
         name: { required: true, message: t("common.required") },
@@ -210,6 +224,7 @@ export default function Groups() {
     const body: any = { ...form.values };
     for (const k of ["gitlab_token", "llm_api_key", "octo_bot_token"])
       if (!body[k]) delete body[k];
+    setSaving(true);
     try {
       if (editing?.id)
         await api(`/api/groups/${editing.id}`, {
@@ -226,6 +241,8 @@ export default function Groups() {
       load();
     } catch (e: any) {
       toast.error(e.message);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -313,18 +330,26 @@ export default function Groups() {
 
   const openMembers = async (g: Group) => {
     setMgroup(g);
-    const [ms, oc, ps] = await Promise.all([
-      api<Member[]>(`/api/groups/${g.id}/members`),
-      api<{
-        items: { uid: string; nickname: string }[];
-        error: string | null;
-      }>(`/api/groups/${g.id}/octo-members`),
-      api<any[]>("/api/people"),
-    ]);
-    setMembers(ms);
-    setOctoList(oc.items || []);
-    setOctoErr(oc.error || null);
-    setPeople(ps);
+    setMembers([]);
+    setOctoList([]);
+    setOctoErr(null);
+    try {
+      const [ms, oc, ps] = await Promise.all([
+        api<Member[]>(`/api/groups/${g.id}/members`),
+        api<{
+          items: { uid: string; nickname: string }[];
+          error: string | null;
+        }>(`/api/groups/${g.id}/octo-members`),
+        api<any[]>("/api/people"),
+      ]);
+      setMembers(ms);
+      setOctoList(oc.items || []);
+      setOctoErr(oc.error || null);
+      setPeople(ps);
+    } catch (e: any) {
+      setOctoErr(e?.message || t("common.loadFailed"));
+      toast.error(e?.message || t("common.loadFailed"));
+    }
   };
 
   const runMatch = async () => {
@@ -400,19 +425,19 @@ export default function Groups() {
     {
       title: t("groups.colGroup"),
       dataIndex: "name",
-      width: 130,
+      width: 104,
       render: (v) => <span className="font-medium text-foreground">{v}</span>,
     },
     {
       title: t("groups.colProject"),
       dataIndex: "project_name",
-      width: 130,
+      width: 104,
       render: (v) => (v ? v : <Badge>{t("groups.noProject")}</Badge>),
     },
     {
       title: t("groups.colGitlab"),
       dataIndex: "gitlab_base_url",
-      width: 190,
+      width: 148,
       render: (v, r) => (
         <span className="flex items-center gap-1.5">
           <span className="truncate font-mono text-[11px]">
@@ -429,7 +454,7 @@ export default function Groups() {
     {
       title: t("groups.colOcto"),
       dataIndex: "octo_group_no",
-      width: 170,
+      width: 136,
       render: (v, r) =>
         v ? (
           <span className="flex items-center gap-1.5">
@@ -451,7 +476,7 @@ export default function Groups() {
           {
             title: t("groups.colAmTeam"),
             dataIndex: "am_team_id",
-            width: 130,
+            width: 104,
             render: (v: string) =>
               v ? (
                 <span className="truncate">
@@ -467,14 +492,14 @@ export default function Groups() {
       : []),
     {
       title: t("groups.colLlm"),
-      width: 100,
+      width: 88,
       render: (_, r) =>
         r.has_llm_key ? r.llm_model || t("groups.defaultLlm") : "—",
     },
     {
       title: t("groups.colScan"),
       dataIndex: "scan_enabled",
-      width: 80,
+      width: 68,
       render: (v) =>
         v ? (
           <Badge tone="success">{t("groups.on")}</Badge>
@@ -484,7 +509,7 @@ export default function Groups() {
     },
     {
       title: t("common.actions"),
-      width: 320,
+      width: 232,
       render: (_, r) => (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <button type="button" className={linkClass} onClick={() => openMembers(r)}>
@@ -626,12 +651,16 @@ export default function Groups() {
             type="button"
             className={dangerLinkClass}
             onClick={async () => {
-              await api(`/api/groups/${mgroup!.id}/members/${m.person_id}`, {
-                method: "DELETE",
-              });
-              setMembers(
-                await api<Member[]>(`/api/groups/${mgroup!.id}/members`),
-              );
+              try {
+                await api(`/api/groups/${mgroup!.id}/members/${m.person_id}`, {
+                  method: "DELETE",
+                });
+                setMembers(
+                  await api<Member[]>(`/api/groups/${mgroup!.id}/members`),
+                );
+              } catch (e: any) {
+                toast.error(e.message);
+              }
             }}
           >
             {t("groups.remove")}
@@ -663,12 +692,17 @@ export default function Groups() {
         className="mb-3 max-w-sm"
       />
 
-      <DataTable<Group>
-        rowKey="id"
-        dataSource={grpShown}
-        columns={columns}
-        emptyText={t("common.noData")}
-      />
+      {error ? (
+        <ErrorState message={error} onRetry={load} />
+      ) : (
+        <DataTable<Group>
+          rowKey="id"
+          dataSource={grpShown}
+          columns={columns}
+          loading={loading}
+          emptyText={t("common.noData")}
+        />
+      )}
 
       <CenterMorphModal
         open={!!editing}
@@ -863,8 +897,13 @@ export default function Groups() {
               >
                 {t("common.cancel")}
               </Button>
-              <Button size="sm" className="rounded-lg" onClick={save}>
-                {t("common.save")}
+              <Button
+                size="sm"
+                className="rounded-lg"
+                onClick={save}
+                disabled={saving}
+              >
+                {saving ? t("common.saving") : t("common.save")}
               </Button>
             </div>
           </div>
@@ -1006,8 +1045,10 @@ export default function Groups() {
               <Button
                 size="sm"
                 className="rounded-lg"
+                disabled={addBusy}
                 onClick={async () => {
-                  if (!addPid) return;
+                  if (!addPid || addBusy) return;
+                  setAddBusy(true);
                   try {
                     await api(`/api/groups/${mgroup!.id}/members`, {
                       method: "POST",
@@ -1019,6 +1060,8 @@ export default function Groups() {
                     );
                   } catch (e: any) {
                     toast.error(e.message);
+                  } finally {
+                    setAddBusy(false);
                   }
                 }}
               >

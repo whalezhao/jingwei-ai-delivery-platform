@@ -65,6 +65,10 @@ class Settings(BaseSettings):
     qa_base_url: str = "http://qa-api:8000"
     qa_service_token: str = ""
 
+    # 跨域白名单（逗号分隔）：默认 "*"（内部工具；同 nginx 部署时允许携带 cookie）。
+    # 填具体来源（如 https://vega.example.com,https://admin.example.com）即收紧并允许 credentials。
+    cors_origins: str = "*"
+
     # claude CLI（测试时指向 stub）
     claude_bin: str = "claude"
     # EGM 插件目录（镜像里 COPY vendor/egm /opt/egm）：只随 EGM 任务用 --plugin-dir 加载，

@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Plus, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api, isAdmin } from "../api";
+import ErrorState from "../ui/ErrorState";
 import { qa } from "../qa";
 import { useGroup } from "../group";
 import AmSelect from "../components/AmSelect";
@@ -113,49 +114,47 @@ export default function Systems() {
   const [egmFor, setEgmFor] = useState<System | null>(null);
   // QA 侧只读统计：系统下的功能数与用例数
   const [qaCounts, setQaCounts] = useState<
-    Record<number, { features: number; cases: number | null }>
+    Record<string, { features: number; cases: number }>
   >({});
   const form = useForm(empty);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
-  const load = async () => {
+  const load = useCallback(async () => {
+    setLoading(true);
     const p = new URLSearchParams();
     if (groupId) p.set("group_id", String(groupId));
     if (projectId) p.set("project_id", String(projectId));
-    setRows(await api<System[]>(`/api/systems${p.toString() ? `?${p}` : ""}`));
-    setGroups(await api<any[]>("/api/groups"));
-    setPeople(await api<any[]>("/api/people"));
-  };
+    try {
+      const [systemList, groupList, peopleList] = await Promise.all([
+        api<System[]>(`/api/systems${p.toString() ? `?${p}` : ""}`),
+        api<any[]>("/api/groups"),
+        api<any[]>("/api/people"),
+      ]);
+      setRows(systemList);
+      setGroups(groupList);
+      setPeople(peopleList);
+      setError(null);
+    } catch (e: any) {
+      setError(e?.message || t("common.loadFailed"));
+    } finally {
+      setLoading(false);
+    }
+  }, [groupId, projectId, t]);
   useEffect(() => {
     load();
-  }, [groupId, projectId]);
+  }, [load]);
 
+  // QA 侧统计一次批量取回；QA 不可达时只是不显示数字，不阻塞系统列表
   useEffect(() => {
     if (!rows.length) return;
     let alive = true;
-    qa<any[]>("/api/features")
-      .then((features) =>
-        Promise.all(
-          rows.map(async (s) => {
-            const features_count = features.filter(
-              (f) => String(f.system_id) === String(s.id),
-            ).length;
-            try {
-              const caseCounts = await qa<Record<string, number>>(
-                `/api/systems/${s.id}/features/case-counts`,
-              );
-              const cases = Object.values(caseCounts).reduce(
-                (a, b) => a + (Number(b) || 0),
-                0,
-              );
-              return [s.id, { features: features_count, cases }] as const;
-            } catch {
-              return [s.id, { features: features_count, cases: null }] as const;
-            }
-          }),
-        ),
-      )
-      .then((pairs) => {
-        if (alive) setQaCounts(Object.fromEntries(pairs));
+    qa<Record<string, { features: number; cases: number }>>(
+      "/api/systems/feature-case-counts",
+    )
+      .then((counts) => {
+        if (alive) setQaCounts(counts || {});
       })
       .catch(() => {
         if (alive) setQaCounts({});
@@ -218,6 +217,7 @@ export default function Systems() {
     undefined;
 
   const save = async () => {
+    if (saving) return;
     if (
       !form.validate({
         group_id: { required: true, message: t("common.required") },
@@ -236,6 +236,7 @@ export default function Systems() {
       // 半截映射（没选环境）不提交
       deploy_env_map: form.values.deploy_env_map.filter((m) => m.gitlab && m.qa),
     };
+    setSaving(true);
     try {
       if (editing?.id)
         await api(`/api/systems/${editing.id}`, {
@@ -257,6 +258,8 @@ export default function Systems() {
       refreshSystems();
     } catch (e: any) {
       toast.error(e.message);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -281,57 +284,51 @@ export default function Systems() {
     {
       title: t("systems.colSystem"),
       dataIndex: "path",
-      width: 280,
+      width: 160,
       render: (v) => <span className="font-mono text-[12px]">{v}</span>,
     },
     {
       title: t("systems.colGroup"),
-      width: 120,
+      width: 80,
       render: (_, r) => gname(r.group_id),
     },
     {
-      title: t("qa.projects.colFeatures"),
-      width: 80,
+      title: `${t("qa.projects.colFeatures")} / ${t("qa.projects.colCases")}`,
+      width: 88,
       align: "right",
-      render: (_, r) => (
-        <span className="tabular-nums">{qaCounts[r.id]?.features ?? "—"}</span>
-      ),
-    },
-    {
-      title: t("qa.projects.colCases"),
-      width: 80,
-      align: "right",
-      render: (_, r) => (
-        <span className="tabular-nums">{qaCounts[r.id]?.cases ?? "—"}</span>
-      ),
+      render: (_, r) => {
+        const c = qaCounts[r.id];
+        return (
+          <span className="tabular-nums">
+            {c ? `${c.features} / ${c.cases ?? "—"}` : "—"}
+          </span>
+        );
+      },
     },
     {
       title: "GitLab ID",
       dataIndex: "gitlab_project_id",
-      width: 100,
+      width: 88,
       render: (v) => <span className="font-mono text-[12px]">{v}</span>,
     },
     {
       title: t("systems.colPrefix"),
       dataIndex: "code_prefix",
-      width: 100,
+      width: 84,
       render: (v) => <Badge tone="info">{v}</Badge>,
     },
     {
-      title: t("systems.colDefaultBranch"),
-      dataIndex: "default_branch",
-      width: 110,
-      render: (v) => <span className="font-mono text-[12px]">{v}</span>,
-    },
-    {
-      title: t("systems.colMrTarget"),
-      dataIndex: "mr_target_branch",
-      width: 110,
-      render: (v) => <span className="font-mono text-[12px]">{v}</span>,
+      title: `${t("systems.colDefaultBranch")} → ${t("systems.colMrTarget")}`,
+      width: 120,
+      render: (_, r) => (
+        <span className="font-mono text-[12px]">
+          {r.default_branch} → {r.mr_target_branch}
+        </span>
+      ),
     },
     {
       title: t("systems.colTechLead"),
-      width: 110,
+      width: 96,
       render: (_, r) =>
         r.tech_lead_person_ids.length
           ? r.tech_lead_person_ids.map(pname).join(t("systems.listSep"))
@@ -339,7 +336,7 @@ export default function Systems() {
     },
     {
       title: t("systems.colOwner"),
-      width: 110,
+      width: 96,
       render: (_, r) =>
         r.owner_person_ids.length
           ? r.owner_person_ids.map(pname).join(t("systems.listSep"))
@@ -347,7 +344,7 @@ export default function Systems() {
     },
     {
       title: t("systems.colQaOwner"),
-      width: 110,
+      width: 92,
       render: (_, r) =>
         r.qa_owner_person_ids.length
           ? r.qa_owner_person_ids.map(pname).join(t("systems.listSep"))
@@ -355,7 +352,7 @@ export default function Systems() {
     },
     {
       title: t("systems.colPrefixes"),
-      width: 150,
+      width: 96,
       render: (_, r) => (
         <span className="flex flex-wrap gap-1">
           {r.audit_prefixes?.length ? (
@@ -382,7 +379,7 @@ export default function Systems() {
     },
     {
       title: t("common.actions"),
-      width: 260,
+      width: 124,
       render: (_, r) => (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <button
@@ -448,12 +445,17 @@ export default function Systems() {
         className="mb-3 max-w-sm"
       />
 
-      <DataTable<System>
-        rowKey="id"
-        dataSource={shown}
-        columns={columns}
-        emptyText={t("common.noData")}
-      />
+      {error ? (
+        <ErrorState message={error} onRetry={load} />
+      ) : (
+        <DataTable<System>
+          rowKey="id"
+          dataSource={shown}
+          columns={columns}
+          loading={loading}
+          emptyText={t("common.noData")}
+        />
+      )}
 
       <CenterMorphModal
         open={!!editing}
@@ -788,8 +790,13 @@ export default function Systems() {
               >
                 {t("common.cancel")}
               </Button>
-              <Button size="sm" className="rounded-lg" onClick={save}>
-                {t("common.save")}
+              <Button
+                size="sm"
+                className="rounded-lg"
+                onClick={save}
+                disabled={saving}
+              >
+                {saving ? t("common.saving") : t("common.save")}
               </Button>
             </div>
           </div>

@@ -7,6 +7,7 @@ import type {
   ReactNode,
   Ref,
 } from "react";
+import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import { mergeRefs, useComboboxContext } from "./context";
 
@@ -93,7 +94,7 @@ export function ComboboxInput({
   ref,
   className,
   wrapperClassName,
-  "aria-label": ariaLabel = "Search options",
+  "aria-label": ariaLabel,
   onChange,
   onClick,
   onFocus,
@@ -102,6 +103,7 @@ export function ComboboxInput({
   placeholder = "Search…",
   ...props
 }: ComboboxInputProps) {
+  const { t } = useTranslation();
   const context = useComboboxContext("ComboboxInput");
   const selectedLabel = context.labelFor(context.value);
 
@@ -150,7 +152,7 @@ export function ComboboxInput({
         ref={mergeRefs(ref, context.inputRef)}
         id={context.inputId}
         role="combobox"
-        aria-label={ariaLabel}
+        aria-label={ariaLabel ?? t("common.search")}
         aria-autocomplete="list"
         aria-expanded={context.open}
         aria-controls={context.listId}

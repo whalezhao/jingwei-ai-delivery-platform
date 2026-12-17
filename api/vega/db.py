@@ -52,6 +52,7 @@ async def init_db() -> None:
         await conn.run_sync(Base.metadata.create_all)
         await conn.run_sync(_migrate_multi_repo)
         await conn.run_sync(_migrate_runner_boot)
+        await conn.run_sync(_migrate_dispatch_error)
 
 
 def _migrate_multi_repo(conn) -> None:
@@ -95,6 +96,16 @@ def _migrate_runner_boot(conn) -> None:
     columns = {c["name"] for c in inspect(conn).get_columns("runner_task")}
     if "runner_boot_id" not in columns:
         conn.execute(text("ALTER TABLE runner_task ADD COLUMN runner_boot_id VARCHAR(64)"))
+
+
+def _migrate_dispatch_error(conn) -> None:
+    """开发任务失败原因列（deploy/migrations/2026-12-02-dispatch-error.sql）：老库缺列会让
+    /api/workbench、/api/dev-tasks 等所有读 dev_task 的接口 500。幂等补列，SQLite/PG 通用。"""
+    from sqlalchemy import inspect, text
+
+    columns = {c["name"] for c in inspect(conn).get_columns("dev_task")}
+    if "dispatch_error" not in columns:
+        conn.execute(text("ALTER TABLE dev_task ADD COLUMN dispatch_error TEXT"))
 
 
 async def backup_sqlite_db(keep: int = 7) -> str | None:

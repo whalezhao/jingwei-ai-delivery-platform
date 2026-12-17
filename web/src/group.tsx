@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useTranslation } from "react-i18next";
 import { api } from "./api";
 
 /** 顶栏全局检索：项目 + 研发组。null = 全部，持久化在 localStorage。 */
@@ -60,6 +61,7 @@ const Ctx = createContext<GroupCtx>({
 });
 
 export function GroupProvider({ children }: { children: ReactNode }) {
+  const { t } = useTranslation();
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [projectId, setProjectIdState] = useState<number | null>(() => readId(KEY_PROJECT));
@@ -68,23 +70,39 @@ export function GroupProvider({ children }: { children: ReactNode }) {
   const [groupId, setGroupIdState] = useState<number | null>(() => readId(KEY));
   // Requirements 新建弹窗要按研发组选系统，列表页不再用系统维度筛选
   const [systems, setSystems] = useState<ScopeSystem[]>([]);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const refreshSystems = useCallback(
-    () => api<ScopeSystem[]>("/api/systems").then(setSystems),
+    () =>
+      api<ScopeSystem[]>("/api/systems").then(
+        (xs) => {
+          setSystems(xs);
+          setLoadFailed(false);
+        },
+        () => setLoadFailed(true),
+      ),
     []
   );
 
-  useEffect(() => {
-    api<Project[]>("/api/projects").then((ps) => {
-      setProjects(ps);
-      setProjectsLoaded(true);
-    });
-    api<Group[]>("/api/groups").then((gs) => {
-      setGroups(gs);
-      setGroupsLoaded(true);
-    });
-    refreshSystems();
+  const loadAll = useCallback(async () => {
+    setLoadFailed(false);
+    const results = await Promise.allSettled([
+      api<Project[]>("/api/projects").then((ps) => {
+        setProjects(ps);
+        setProjectsLoaded(true);
+      }),
+      api<Group[]>("/api/groups").then((gs) => {
+        setGroups(gs);
+        setGroupsLoaded(true);
+      }),
+      refreshSystems(),
+    ]);
+    if (results.some((r) => r.status === "rejected")) setLoadFailed(true);
   }, [refreshSystems]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
 
   // 存过的项目被删了 → 回到全部
   useEffect(() => {
@@ -134,7 +152,26 @@ export function GroupProvider({ children }: { children: ReactNode }) {
     [projects, projectId, groups, groupId, systems, refreshSystems]
   );
 
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+  return (
+    <Ctx.Provider value={value}>
+      {children}
+      {loadFailed ? (
+        <div
+          role="alert"
+          className="fixed bottom-14 right-3 z-[80] flex items-center gap-2 rounded-lg border border-danger/30 bg-card px-3 py-2 text-xs text-danger shadow-lg"
+        >
+          <span>{t("common.loadFailed")}</span>
+          <button
+            type="button"
+            onClick={() => void loadAll()}
+            className="rounded-md border border-danger/30 px-2 py-0.5 text-danger transition-colors hover:bg-danger/10"
+          >
+            {t("common.retry")}
+          </button>
+        </div>
+      ) : null}
+    </Ctx.Provider>
+  );
 }
 
 export const useGroup = () => useContext(Ctx);

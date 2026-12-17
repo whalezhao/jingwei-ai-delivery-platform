@@ -47,8 +47,10 @@ WHERE id = (
 ) RETURNING id, type, payload, secrets
 """
 
-# 入队后唤醒长轮询：200ms 轮询代替 asyncio.Condition（跨事件循环安全，延迟可忽略）
+# 入队后唤醒长轮询：空队列先 200ms 轮询，连续空转指数退避到 1s
+# （空队列时每秒最多 1 次 UPDATE … RETURNING；入队到认领最坏延迟 ~1s，长轮询 25s 内可接受）
 _POLL_S = 0.2
+_POLL_MAX_S = 1.0
 
 
 async def enqueue(db: AsyncSession, secrets: dict | None = None, **fields) -> RunnerTask:
@@ -74,9 +76,11 @@ async def claim_next(
     否则 runner 重启后，遗留在服务端的轮询协程会把任务抢给死连接，任务永久卡在 claimed。
     boot_id 是 runner 进程标识，随认领落库，用于识别同名 runner 重启前的遗留任务。
     """
-    deadline = asyncio.get_event_loop().time() + wait_s
+    loop = asyncio.get_event_loop()
+    deadline = loop.time() + wait_s
     is_pg = engine().dialect.name == "postgresql"
     stmt = text(_CLAIM_PG if is_pg else _CLAIM_SQLITE)
+    delay = _POLL_S
     while True:
         if alive is not None and not await alive():
             return None
@@ -100,9 +104,11 @@ async def claim_next(
             if sec:  # 秘密只在认领响应里解密并入，不回写 DB payload
                 payload.update(json.loads(decrypt(get_settings().secret_key, sec)))
             return {"id": row[0], "type": row[1], "payload": payload}
-        if asyncio.get_event_loop().time() >= deadline:
+        now = loop.time()
+        if now >= deadline:
             return None
-        await asyncio.sleep(_POLL_S)
+        await asyncio.sleep(min(delay, deadline - now))
+        delay = min(delay * 2, _POLL_MAX_S)
 
 
 def encode_payload(payload: dict) -> str:

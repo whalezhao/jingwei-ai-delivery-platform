@@ -127,7 +127,7 @@ docker compose up -d --build
 - `api` 与 `web` 是默认常驻服务；`qa-api`/`qa-worker` 随测试模块常驻；`runner` 与内置 `db` 按 profile 启用。
 - 复用外部 PostgreSQL 时不得启动内置 `db`：端口 5432 会与宿主机实例冲突，更新服务用 `docker compose up -d --no-deps <service>`。
 - `.env` 是唯一运行时配置来源，且不入库；`.env.example` 是模板，新增必填项必须同步两边。
-- CI 只有两个门：`api` 作业跑 `pytest -q` [`.github/workflows/ci.yml:9-24`]，`web` 作业跑 `pnpm build` [`.github/workflows/ci.yml:26-43`]；`qa` 目前不在 CI 内。
+- CI 三个门：`api` 作业跑 `pytest -q`，`web` 作业跑 `pnpm build`，`qa` 作业跑 `ruff check app worker.py` + `pytest -q`（均见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)）。
 
 ## Subdirectories & System Boundaries
 

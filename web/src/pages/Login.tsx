@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useRef, useState, type FormEvent } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { KeyRound, UserRound } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { login } from "../api";
@@ -17,14 +17,26 @@ const FLOW = [
   ["06", "login.flow6"],
 ] as const;
 
+/** 只接受站内路径，避免 state.from 被构造成外跳地址。 */
+function safeNext(from: unknown): string {
+  if (typeof from !== "string" || !from.startsWith("/") || from.startsWith("//")) {
+    return "/reqs";
+  }
+  if (from === "/login" || from.startsWith("/login?")) return "/reqs";
+  return from;
+}
+
 export default function Login() {
   const nav = useNavigate();
+  const loc = useLocation();
   const { t } = useTranslation();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState("");
+  const busyRef = useRef(false);
+  const next = safeNext((loc.state as { from?: unknown } | null)?.from);
 
   const missingUser = submitted && !username.trim();
   const missingPass = submitted && !password;
@@ -33,14 +45,16 @@ export default function Login() {
     e.preventDefault();
     setSubmitted(true);
     setError("");
-    if (!username.trim() || !password) return;
+    if (busyRef.current || !username.trim() || !password) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       await login(username.trim(), password);
-      nav("/reqs");
+      nav(next, { replace: true });
     } catch (err: any) {
       setError(err.message || t("login.failed"));
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -116,7 +130,7 @@ export default function Login() {
               {t("login.subtitle")}
             </p>
 
-            <form className="mt-8 flex flex-col gap-5" onSubmit={submit} noValidate>
+            <form className="mt-8 flex flex-col gap-5" onSubmit={submit} noValidate aria-busy={busy}>
               <Input
                 label={t("login.username")}
                 value={username}
@@ -151,6 +165,7 @@ export default function Login() {
                 type="submit"
                 size="lg"
                 disabled={busy}
+                aria-busy={busy}
                 className="mt-1 h-11 w-full rounded-lg text-[15px]"
               >
                 {busy ? (

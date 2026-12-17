@@ -4,6 +4,7 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Loader2, X } from "lucide-react";
 import { api } from "../api";
+import { usePolling } from "../hooks/usePolling";
 import type { MsgKey } from "../i18n";
 import Badge, { type BadgeTone } from "../ui/Badge";
 import { confirm } from "../ui/confirm";
@@ -105,13 +106,11 @@ export default function EgmReportsDrawer({
     load(systemId);
   }, [systemId]);
 
-  // 有任务在跑就每 8s 静默刷新，跑完自然停
+  // 有任务在跑就每 8s 静默刷新（页面隐藏暂停、不重入），跑完自然停
   const running = reports.some((r) => r.status === "running");
-  useEffect(() => {
-    if (!systemId || !running) return;
-    const timer = setInterval(() => load(systemId, true), 8000);
-    return () => clearInterval(timer);
-  }, [systemId, running]);
+  usePolling(() => load(systemId!, true), 8000, {
+    enabled: !!systemId && running,
+  });
 
   const run = async (k: "bootstrap" | "drift") => {
     if (!systemId) return;

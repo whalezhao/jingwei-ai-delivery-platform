@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 
 import httpx
 from fastapi import APIRouter, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ..ai_case import call_model
 from ..crypto import encrypt_secret
@@ -16,9 +16,11 @@ from ..deps import CurrentPerson, DbSession, require_system_access
 from ..model_health import describe_model_error
 from ..modelconfig import missing_fields, model_api_key
 from ..models import (
+    Feature,
     System,
     SystemModelConfig,
     SystemModelHealth,
+    TestCase,
 )
 from ..preflight import run_system_preflight
 from ..quota import record_usage, system_month_usage
@@ -85,6 +87,41 @@ async def list_systems(user: CurrentPerson, db: DbSession) -> list[SystemOut]:
         _system_out(system, configs.get(system.id), health.get(system.id))
         for system in systems
     ]
+
+
+@router.get("/feature-case-counts")
+async def feature_case_counts(
+    user: CurrentPerson, db: DbSession
+) -> dict[str, dict[str, int]]:
+    """每个系统的功能数与启用用例数，一次分组查询取齐（系统列表页用）。
+
+    与 list_systems 同一口径：view 权限对所有登录用户开放，所以返回全部系统；
+    没有功能/用例的系统也给出 0，前端不用再做缺省判断。
+    """
+    counts: dict[str, dict[str, int]] = {
+        str(system_id): {"features": 0, "cases": 0}
+        for system_id in (await db.execute(select(System.id))).scalars()
+    }
+    feature_rows = (
+        await db.execute(
+            select(Feature.system_id, func.count(Feature.id)).group_by(Feature.system_id)
+        )
+    ).all()
+    for system_id, count in feature_rows:
+        bucket = counts.setdefault(str(system_id), {"features": 0, "cases": 0})
+        bucket["features"] = int(count)
+    case_rows = (
+        await db.execute(
+            select(Feature.system_id, func.count(TestCase.id))
+            .join(Feature, Feature.id == TestCase.feature_id)
+            .where(TestCase.is_active.is_(True))
+            .group_by(Feature.system_id)
+        )
+    ).all()
+    for system_id, count in case_rows:
+        bucket = counts.setdefault(str(system_id), {"features": 0, "cases": 0})
+        bucket["cases"] = int(count)
+    return counts
 
 
 @router.get("/{system_id}", response_model=SystemOut)
