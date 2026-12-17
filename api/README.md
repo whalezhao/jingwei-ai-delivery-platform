@@ -14,7 +14,7 @@ application code lives under [`./vega/README.md`](./vega/README.md).
 - Runtime dependencies: FastAPI, uvicorn, async SQLAlchemy 2 (`aiosqlite` + `asyncpg`), httpx, APScheduler `<4`, cryptography, pydantic-settings, python-multipart [`pyproject.toml:dependencies`].
 - Dev dependencies: pytest, pytest-asyncio, respx; pytest runs with `asyncio_mode="auto"`, `testpaths=["tests"]`, `pythonpath=["."]` [`pyproject.toml:dependency-groups.dev`], [`pyproject.toml:tool.pytest.ini_options`].
 - API image: build target `api`, exposes port 8000, runs `uvicorn vega.main:app --timeout-graceful-shutdown 3` [`Dockerfile:FROM base AS api`], [`Dockerfile:CMD`].
-- Runner image: build target `runner`, runs `python -m vega.runner`; baking git, node 22, JRE 25, claude-code 2.1.346, ast-grep, pyright, typescript-language-server, jdtls, code-review-graph, serena-agent, pre-commit [`Dockerfile:FROM base AS runner`], [`Dockerfile:CMD`].
+- Runner image: build target `runner`, runs `python -m vega.runner`; baking git, node 22, JRE 25, claude-code 2.1.351, ast-grep, pyright, typescript-language-server, jdtls, code-review-graph, serena-agent, pre-commit [`Dockerfile:FROM base AS runner`], [`Dockerfile:CMD`].
 - Runner global prompt: `runner-claude.md` is copied to `$CLAUDE_CONFIG_DIR/CLAUDE.md` at image build time [`Dockerfile:COPY runner-claude.md`].
 - Child contract: [`./vega/README.md`](./vega/README.md) — package layout, state machines and internal modules.
 - Local dev env: `.env` is read by pydantic-settings from the working directory; currently only sets `VEGA_OCTO_API_URL` [`.env:VEGA_OCTO_API_URL`].
@@ -24,7 +24,7 @@ application code lives under [`./vega/README.md`](./vega/README.md).
 
 - `Dockerfile` must stay multi-stage with exactly the `api` and `runner` targets: compose selects them with `--target`; a bare `docker build` falls through to the last stage (`runner`) [`Dockerfile:1-2`].
 - Both entry points ship from the same wheel (`packages = ["vega"]`); `vega.runner` is a module entry, not a declared console script [`pyproject.toml:tool.hatch.build.targets.wheel`], [`Dockerfile:CMD`].
-- The runner's claude-code version is pinned in the image (2.1.346); changing it is an image rebuild, not a runtime setting [`Dockerfile:43`].
+- The runner's claude-code version is pinned in the image (2.1.351); changing it is an image rebuild, not a runtime setting [`Dockerfile:43`].
 - `CLAUDE_CONFIG_DIR=/root/.claude-vega` and `IS_SANDBOX=1` are required for the runner's root/container sandbox model; the claude-config volume is seeded from the image only on first creation, so prompt edits take effect for new volumes [`Dockerfile:54-58`], [`Dockerfile:71-73`].
 - LSP plugins come only from the vendored marketplace `vega-plugins`; runtime `settings.json` `lspServers` are not honored [`Dockerfile:59-67`].
 - Vendored EGM (`/opt/egm`) is intentionally not added to the marketplace and is loaded only via `--plugin-dir` for EGM tasks [`Dockerfile:68-70`].

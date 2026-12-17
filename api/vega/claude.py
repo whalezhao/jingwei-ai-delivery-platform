@@ -168,19 +168,27 @@ async def run_claude(
     env_extra = dict(env_extra)
     # 用量展示按本任务实际模型的真实窗口算，不能再用全局常量
     window = context_window_for(env_extra.get("ANTHROPIC_MODEL"))
-    # effort 是解析链（人员→组→兜底）的产物，随 claude_env 下发；pop 掉避免混进子进程 env
+    # effort / autocompact 是解析链（人员→组→兜底）的产物，随 claude_env 下发；
+    # pop 掉避免混进子进程 env。autocompact 未下发时回落全局默认（auto）
     effort = env_extra.pop("VEGA_CLAUDE_EFFORT", "")
+    autocompact = env_extra.pop("VEGA_CLAUDE_AUTOCOMPACT", "") or str(s.claude_auto_compact_tokens)
     argv = [s.claude_bin, "-p", "--output-format", "stream-json", "--verbose"]
     if partial:
         # 不加这个 CLI 只在整块生成完后才吐 assistant 事件，前端只能整段浮现
         argv.append("--include-partial-messages")
     if effort:
         argv += ["--effort", effort]
-    # 自动压缩交给 CLI 按模型真实窗口决定（auto），不再由平台写死阈值
-    argv += ["--autocompact", str(s.claude_auto_compact_tokens)]
+    # 自动压缩阈值：未配置时全局默认 auto（CLI 按模型真实窗口决定）
+    argv += ["--autocompact", autocompact]
     argv += args
     if prompt is not None:
         argv.append(prompt)
+    log.info(
+        "claude spawn: autocompact=%s effort=%s model=%s",
+        autocompact,
+        effort or "-",
+        env_extra.get("ANTHROPIC_MODEL") or "-",
+    )
 
     # 路由由 claude_env 唯一决定：宿主 shell 残留的 ANTHROPIC_*（如 cc-switch 注入的）
     # 会悄悄改道，破坏 person→group→am 兜底的解析链，先洗掉再合并

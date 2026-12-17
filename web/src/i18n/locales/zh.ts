@@ -441,6 +441,10 @@ export const zh = {
     llmEffortTooltip:
       "透传 claude --effort；留空则不下发，由模型使用自身默认思考强度",
     effortUnset: "未设置（跟随模型默认）",
+    llmAutoCompact: "组自动压缩阈值",
+    llmAutoCompactTooltip:
+      "透传 claude --autocompact；留空跟随全局默认，可填 auto 或不小于 100000 的 tokens 数",
+    llmAutoCompactUnset: "未设置（跟随全局默认）",
     scanEnabled: "定时扫描项目",
     autoWebhook: "自动补配 webhook",
     membersDrawer: "成员与对配 · {{name}}",
@@ -710,6 +714,13 @@ export const zh = {
     effortHigh: "高（high · claude 默认）",
     effortXhigh: "特高（xhigh · Qwen 最高档）",
     effortMax: "最高（max）",
+    autoCompact: "自动压缩阈值",
+    autoCompactTooltip:
+      "透传 claude --autocompact；留空继承下一级（研发组/全局默认），可填 auto 或不小于 100000 的 tokens 数",
+    autoCompactUnset: "未设置（继承研发组，最终跟随全局默认）",
+    autoCompactAuto: "自动（auto）",
+    autoCompactOverflow:
+      "超过模型 {{model}} 登记的上下文窗口（{{window}} tokens）；保存不拦截，实际压缩时机由 CLI 决定",
     amKey: "agent-memory 用户 key（sk-mem-…，只写不回显）",
     role: {
       projectLead: "项目总负责人",

@@ -28,6 +28,26 @@ class LLMTarget:
     model: str | None = None
     effort: str | None = None  # 思考等级；空 = 不传 --effort，用模型默认
     source: str = "default"  # person / group / default
+    # 自动压缩阈值（auto 或 token 数）；空 = 用全局 claude_auto_compact_tokens
+    auto_compact: str | None = None
+
+
+# claude --autocompact 只接受 auto 或 >=100000 的整数 tokens
+AUTO_COMPACT_MIN = 100_000
+
+
+def normalize_auto_compact(v: str | None) -> str | None:
+    """规范化自动压缩阈值：空 = 继承（None）；auto；或 >=100000 的整数 tokens。"""
+    text = (v or "").strip()
+    if not text:
+        return None
+    if text.lower() == "auto":
+        return "auto"
+    if text.isdigit() and len(text) <= 15:  # llm_auto_compact VARCHAR(16) 上限
+        n = int(text)
+        if n >= AUTO_COMPACT_MIN:
+            return str(n)
+    raise ValueError(f"自动压缩阈值只能是 auto，或不小于 {AUTO_COMPACT_MIN} 的整数（tokens），收到 {v!r}")
 
 
 def _person_llm(p: Person) -> LLMTarget | None:
@@ -56,6 +76,12 @@ def resolve_llm(person: Person | None, group: DevGroup | None, *, person_first: 
     # effort 与 model/url 独立按 人员 → 组 → 兜底 解析（人员可以只选思考等级不配 LLM）
     effort = (person.llm_effort if person_first and person else None) or (group.llm_effort if group else None)
     target.effort = effort or get_settings().am_default_effort
+    # 自动压缩阈值同样独立解析：人员 → 组 → None（None 由 build_claude_env 落全局默认）
+    target.auto_compact = (
+        (person.llm_auto_compact if person_first and person else None)
+        or (group.llm_auto_compact if group else None)
+        or None
+    )
     return target
 
 
@@ -175,7 +201,16 @@ def build_claude_env(
         "CLAUDE_CODE_MAX_CONTEXT_TOKENS": str(context_window_for(model)),
         # 思考等级随 claude_env 通道下发（解析链产物），run_claude 取走组装 --effort
         "VEGA_CLAUDE_EFFORT": target.effort or s.am_default_effort,
+        # 自动压缩阈值同上；未配置时落全局默认（auto）
+        "VEGA_CLAUDE_AUTOCOMPACT": target.auto_compact or str(s.claude_auto_compact_tokens),
     }
+    log.info(
+        "claude config: model=%s effort=%s autocompact=%s source=%s",
+        model,
+        env["VEGA_CLAUDE_EFFORT"] or "-",
+        target.auto_compact or f"default:{s.claude_auto_compact_tokens}",
+        target.source,
+    )
     # claude 的后台调用（生成会话标题等）走 haiku/sonnet 映射，不一起改掉会 404 → claude -p 退出 1
     for k in ("ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL"):
         env[k] = model

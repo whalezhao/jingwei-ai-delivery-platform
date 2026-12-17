@@ -57,6 +57,7 @@ class Person(Base):
     llm_api_key_enc: Mapped[str | None] = mapped_column(Text)
     llm_model: Mapped[str | None] = mapped_column(String(128))
     llm_effort: Mapped[str | None] = mapped_column(String(16))  # 思考等级 low/medium/xhigh
+    llm_auto_compact: Mapped[str | None] = mapped_column(String(16))  # 自动压缩阈值 auto / >=100000；空=继承
 
     # agent-memory 业务用户 user_key（sk-mem-…），未绑走平台公共 key
     am_user_key_enc: Mapped[str | None] = mapped_column(Text)
@@ -130,6 +131,7 @@ class DevGroup(Base):
     llm_api_key_enc: Mapped[str | None] = mapped_column(Text)
     llm_model: Mapped[str | None] = mapped_column(String(128))
     llm_effort: Mapped[str | None] = mapped_column(String(16))  # 思考等级 low/medium/xhigh
+    llm_auto_compact: Mapped[str | None] = mapped_column(String(16))  # 自动压缩阈值 auto / >=100000；空=继承
     octo_group_no: Mapped[str | None] = mapped_column(String(64))
     octo_bot_token_enc: Mapped[str | None] = mapped_column(Text)  # 组独立 bot token，空=用全局
     am_team_id: Mapped[str | None] = mapped_column(String(64))

@@ -446,6 +446,10 @@ export const en = {
     llmEffortTooltip:
       "Passed through as claude --effort; leave unset to omit it and use the model's own default reasoning",
     effortUnset: "Not set (model default)",
+    llmAutoCompact: "Group auto-compact threshold",
+    llmAutoCompactTooltip:
+      "Passed through as claude --autocompact; leave unset to use the global default, or pick auto / at least 100000 tokens",
+    llmAutoCompactUnset: "Not set (global default)",
     scanEnabled: "Scan projects on a schedule",
     autoWebhook: "Auto-configure webhooks",
     membersDrawer: "Members and matching · {{name}}",
@@ -718,6 +722,13 @@ export const en = {
     effortHigh: "High (high · claude default)",
     effortXhigh: "Extra high (xhigh · Qwen max)",
     effortMax: "Max (max)",
+    autoCompact: "Auto-compact threshold",
+    autoCompactTooltip:
+      "Passed through as claude --autocompact; leave unset to inherit the next level (group/global default), or pick auto / at least 100000 tokens",
+    autoCompactUnset: "Not set (inherit group, then global default)",
+    autoCompactAuto: "Auto (auto)",
+    autoCompactOverflow:
+      "Exceeds the registered context window of {{model}} ({{window}} tokens); saving is allowed, the CLI decides when to compact",
     amKey: "agent-memory user key (sk-mem-…, write-only)",
     role: {
       projectLead: "Project lead",

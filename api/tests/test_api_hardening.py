@@ -96,6 +96,22 @@ async def test_dispatch_error_migration_is_idempotent(tmp_path):
     assert "dispatch_error" in cols
 
 
+async def test_llm_auto_compact_migration_is_idempotent(tmp_path):
+    """老库 person/dev_group 缺 llm_auto_compact：启动迁移两表幂等补列。"""
+    from vega.db import _migrate_llm_auto_compact
+
+    eng = create_async_engine_for(tmp_path)
+    async with eng.begin() as conn:
+        await conn.execute(text("CREATE TABLE person (id INTEGER PRIMARY KEY)"))
+        await conn.execute(text("CREATE TABLE dev_group (id INTEGER PRIMARY KEY)"))
+        await conn.run_sync(_migrate_llm_auto_compact)
+        await conn.run_sync(_migrate_llm_auto_compact)
+        pcols = {c[1] for c in (await conn.execute(text("PRAGMA table_info(person)"))).all()}
+        gcols = {c[1] for c in (await conn.execute(text("PRAGMA table_info(dev_group)"))).all()}
+    await eng.dispose()
+    assert "llm_auto_compact" in pcols and "llm_auto_compact" in gcols
+
+
 def create_async_engine_for(tmp_path):
     from sqlalchemy.ext.asyncio import create_async_engine
 

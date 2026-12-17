@@ -12,6 +12,7 @@ import AvatarPicker from "../components/AvatarPicker";
 import DataTable, { type DataTableColumn } from "../ui/DataTable";
 import Badge, { type BadgeTone } from "../ui/Badge";
 import EffortSelect from "../ui/EffortSelect";
+import AutoCompactSelect, { useAutoCompactHint } from "../ui/AutoCompactSelect";
 import { confirm } from "../ui/confirm";
 import { Field, useForm } from "../ui/form";
 import { toast } from "../ui/toast";
@@ -45,6 +46,7 @@ interface Person {
   llm_base_url: string | null;
   llm_model: string | null;
   llm_effort: string | null;
+  llm_auto_compact: string | null;
   has_llm_key: boolean;
   has_am_key: boolean;
   roles: string[];
@@ -78,6 +80,7 @@ const empty = {
   llm_api_key: "",
   llm_model: "",
   llm_effort: "",
+  llm_auto_compact: "",
   am_user_key: "",
 };
 
@@ -89,6 +92,10 @@ export default function People() {
   const [editing, setEditing] = useState<Person | null>(null);
   const [keyword, setKeyword] = useState("");
   const form = useForm(empty);
+  const autoCompactHint = useAutoCompactHint(
+    form.values.llm_auto_compact,
+    form.values.llm_model,
+  );
   // 个人 GitLab 账号（一个可多个；研发组里选一个用）
   const [accounts, setAccounts] = useState<any[]>([]);
   const [accBase, setAccBase] = useState("");
@@ -168,6 +175,7 @@ export default function People() {
       llm_api_key: "",
       llm_model: p?.llm_model ?? "",
       llm_effort: p?.llm_effort ?? "",
+      llm_auto_compact: p?.llm_auto_compact ?? "",
       am_user_key: "",
     });
     setAccBase("");
@@ -574,6 +582,16 @@ export default function People() {
                 <EffortSelect
                   value={form.values.llm_effort}
                   onChange={(v) => form.set("llm_effort", v)}
+                />
+              </Field>
+              <Field
+                label={t("people.autoCompact")}
+                tip={t("people.autoCompactTooltip")}
+                hint={autoCompactHint}
+              >
+                <AutoCompactSelect
+                  value={form.values.llm_auto_compact}
+                  onChange={(v) => form.set("llm_auto_compact", v)}
                 />
               </Field>
               {amOn && (

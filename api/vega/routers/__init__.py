@@ -18,6 +18,7 @@ def person_to_out(p: Person) -> dict:
         "llm_base_url": p.llm_base_url,
         "llm_model": p.llm_model,
         "llm_effort": p.llm_effort,
+        "llm_auto_compact": p.llm_auto_compact,
         "has_llm_key": bool(p.llm_api_key_enc),
         "has_am_key": bool(p.am_user_key_enc),
         "roles": p.roles or [],

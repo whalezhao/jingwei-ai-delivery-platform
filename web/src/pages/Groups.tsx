@@ -11,6 +11,7 @@ import Page from "../Page";
 import DataTable, { type DataTableColumn } from "../ui/DataTable";
 import Badge, { type BadgeTone } from "../ui/Badge";
 import EffortSelect from "../ui/EffortSelect";
+import AutoCompactSelect, { useAutoCompactHint } from "../ui/AutoCompactSelect";
 import SearchSelect from "../ui/SearchSelect";
 import { confirm } from "../ui/confirm";
 import { Field, useForm } from "../ui/form";
@@ -49,6 +50,7 @@ interface Group {
   llm_base_url: string | null;
   llm_model: string | null;
   llm_effort: string | null;
+  llm_auto_compact: string | null;
   has_gitlab_token: boolean;
   has_llm_key: boolean;
   has_octo_bot_token: boolean;
@@ -97,6 +99,7 @@ const empty = {
   llm_api_key: "",
   llm_model: "",
   llm_effort: "",
+  llm_auto_compact: "",
   octo_group_no: "",
   octo_bot_token: "",
   am_team_id: "",
@@ -119,6 +122,10 @@ export default function Groups() {
   const [mkeyword, setMkeyword] = useState("");
   const [editing, setEditing] = useState<Group | null>(null);
   const form = useForm(empty);
+  const autoCompactHint = useAutoCompactHint(
+    form.values.llm_auto_compact,
+    form.values.llm_model,
+  );
   // 成员抽屉
   const [mgroup, setMgroup] = useState<Group | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
@@ -200,6 +207,7 @@ export default function Groups() {
             llm_api_key: "",
             llm_model: g.llm_model ?? "",
             llm_effort: g.llm_effort ?? "",
+            llm_auto_compact: g.llm_auto_compact ?? "",
             octo_group_no: g.octo_group_no ?? "",
             octo_bot_token: "",
             am_team_id: g.am_team_id ?? "",
@@ -877,6 +885,17 @@ export default function Groups() {
                 <EffortSelect
                   value={form.values.llm_effort}
                   onChange={(v) => form.set("llm_effort", v)}
+                />
+              </Field>
+              <Field
+                label={t("groups.llmAutoCompact")}
+                tip={t("groups.llmAutoCompactTooltip")}
+                hint={autoCompactHint}
+              >
+                <AutoCompactSelect
+                  value={form.values.llm_auto_compact}
+                  onChange={(v) => form.set("llm_auto_compact", v)}
+                  unsetLabel={t("groups.llmAutoCompactUnset")}
                 />
               </Field>
               <Field label={t("groups.scanEnabled")}>

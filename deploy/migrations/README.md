@@ -19,6 +19,7 @@ vega-api 建表依赖 SQLAlchemy `create_all`，它只创建缺失的表，**不
 | `2026-12-02-dispatch-error.sql` | `dev_task.dispatch_error TEXT` [2026-12-02-dispatch-error.sql:ALTER TABLE dev_task] |
 | `2026-12-15-plan-message-author.sql` | `plan_message.author_id INTEGER`（nullable、无外键，与模型 `Integer` 一致）；历史行为 NULL，前端显示「未记录」 [2026-12-15-plan-message-author.sql:ALTER TABLE plan_message] |
 | `2026-12-15-multi-repo.sql` | 新建 `requirement_system(requirement_id, system_id, role)`（唯一键）；`dev_task.system_id`（nullable，回落需求主仓）；回填存量任务与主仓关联（api 启动时 `init_db` 也会幂等执行同样逻辑） [2026-12-15-multi-repo.sql:CREATE TABLE IF NOT EXISTS requirement_system] |
+| `2026-12-17-llm-auto-compact.sql` | `person.llm_auto_compact VARCHAR(16)`、`dev_group.llm_auto_compact VARCHAR(16)`（nullable，自动压缩阈值 `auto` / `>=100000` tokens；空=继承）；api 启动时 `init_db` 也会幂等补列 [2026-12-17-llm-auto-compact.sql:ALTER TABLE person] |
 
 ## Invariants
 
@@ -51,6 +52,7 @@ psql "$VEGA_DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/2026-11-18-dep
 psql "$VEGA_DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/2026-11-19-rework-snapshot.sql
 psql "$VEGA_DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/2026-12-02-dispatch-error.sql
 psql "$VEGA_DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/2026-12-15-plan-message-author.sql
+psql "$VEGA_DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/2026-12-17-llm-auto-compact.sql
 ```
 
 以各脚本末尾的 `SELECT` 报告核对结果（研发组→项目映射、`req_type`/`egm` 计数、`merged_at` 计数等）。

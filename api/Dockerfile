@@ -47,7 +47,7 @@ COPY --from=eclipse-temurin:25-jre-jammy /opt/java/openjdk /opt/java/openjdk
 RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -sf /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
  && npm config set registry ${NPM_REGISTRY} \
- && npm install -g @anthropic-ai/claude-code@2.1.346 @ast-grep/cli typescript typescript-language-server pyright \
+ && npm install -g @anthropic-ai/claude-code@2.1.351 @ast-grep/cli typescript typescript-language-server pyright \
       docx pptxgenjs react-icons react react-dom sharp \
  && uv tool install code-review-graph \
  && uv tool install serena-agent \

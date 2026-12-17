@@ -12,7 +12,7 @@ from ..config import get_settings
 from ..crypto import decrypt, encrypt
 from ..db import get_db
 from ..gitlab import GitlabClient
-from ..llm import unsupported_model_message
+from ..llm import normalize_auto_compact, unsupported_model_message
 from ..models import GroupMember, Person, PersonGitlabAccount
 from ..schemas import GitlabAccountIn, GitlabAccountOut, PersonIn, PersonOut, PersonUpd
 from . import person_to_out
@@ -46,6 +46,11 @@ def _apply(body: PersonIn | PersonUpd, person: Person) -> None:
         person.llm_api_key_enc = encrypt(s, data["llm_api_key"]) if data["llm_api_key"] else None
     if "llm_effort" in data:  # 空串/null = 清除（继承下一级）
         person.llm_effort = data["llm_effort"] or None
+    if "llm_auto_compact" in data:  # 空串/null = 清除（继承下一级）；非法值返回可读 400
+        try:
+            person.llm_auto_compact = normalize_auto_compact(data["llm_auto_compact"])
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
     if data.get("roles") is not None:  # 未传 = 不动；传空数组 = 清空角色
         person.roles = list(dict.fromkeys(data["roles"]))  # 去重保序
 

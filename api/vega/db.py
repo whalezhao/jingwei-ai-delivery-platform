@@ -53,6 +53,7 @@ async def init_db() -> None:
         await conn.run_sync(_migrate_multi_repo)
         await conn.run_sync(_migrate_runner_boot)
         await conn.run_sync(_migrate_dispatch_error)
+        await conn.run_sync(_migrate_llm_auto_compact)
 
 
 def _migrate_multi_repo(conn) -> None:
@@ -106,6 +107,18 @@ def _migrate_dispatch_error(conn) -> None:
     columns = {c["name"] for c in inspect(conn).get_columns("dev_task")}
     if "dispatch_error" not in columns:
         conn.execute(text("ALTER TABLE dev_task ADD COLUMN dispatch_error TEXT"))
+
+
+def _migrate_llm_auto_compact(conn) -> None:
+    """人员/研发组自动压缩阈值列（deploy/migrations/2026-12-17-llm-auto-compact.sql）：
+    create_all 不给已有表加列，幂等补列，SQLite/PG 通用。"""
+    from sqlalchemy import inspect, text
+
+    insp = inspect(conn)
+    for table in ("person", "dev_group"):
+        columns = {c["name"] for c in insp.get_columns(table)}
+        if "llm_auto_compact" not in columns:
+            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN llm_auto_compact VARCHAR(16)"))
 
 
 async def backup_sqlite_db(keep: int = 7) -> str | None:

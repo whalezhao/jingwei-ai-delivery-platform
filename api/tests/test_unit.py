@@ -11,6 +11,7 @@ from vega.llm import (
     LLMTarget,
     build_claude_env,
     model_for,
+    normalize_auto_compact,
     resolve_llm,
     resolve_model,
     unsupported_model_message,
@@ -88,6 +89,39 @@ def test_resolve_llm_chain():
     assert resolve_llm(p_effort_only, g_with, person_first=False).effort == "medium"
 
 
+def test_resolve_llm_auto_compact_chain():
+    g_with = DevGroup(name="g", llm_base_url="http://group.llm/v1", llm_auto_compact="400000")
+    p_with = Person(name="p", llm_base_url="http://person.llm/v1", llm_auto_compact="200000")
+    p_without = Person(name="p2")
+
+    # 人员 > 组 > None（None 由 build_claude_env 落全局默认）
+    assert resolve_llm(p_with, g_with).auto_compact == "200000"
+    assert resolve_llm(p_without, g_with).auto_compact == "400000"
+    assert resolve_llm(p_without, None).auto_compact is None
+    # 人员只配自动压缩、不配 LLM：model 走组，阈值用人员的
+    p_compact_only = Person(name="p3", llm_auto_compact="auto")
+    t = resolve_llm(p_compact_only, g_with)
+    assert t.source == "group" and t.auto_compact == "auto"
+    # 组级分析不吃人员配置
+    assert resolve_llm(p_compact_only, g_with, person_first=False).auto_compact == "400000"
+
+
+def test_normalize_auto_compact():
+    import pytest
+
+    assert normalize_auto_compact(None) is None
+    assert normalize_auto_compact("") is None
+    assert normalize_auto_compact("  ") is None
+    assert normalize_auto_compact("auto") == "auto"
+    assert normalize_auto_compact("AUTO") == "auto"
+    assert normalize_auto_compact("100000") == "100000"
+    assert normalize_auto_compact("400000") == "400000"
+    assert normalize_auto_compact("0400000") == "400000"
+    for bad in ("99999", "abc", "-1", "100.5", "100k", "99999999999999999"):
+        with pytest.raises(ValueError, match="自动压缩阈值"):
+            normalize_auto_compact(bad)
+
+
 def test_build_claude_env():
     target = LLMTarget("http://up.llm/v1", "sk-up", "deepseek-v4.1-flash", "low", "person")
     env = build_claude_env(
@@ -103,6 +137,10 @@ def test_build_claude_env():
     assert env["ANTHROPIC_MODEL"] == "deepseek-v4.1-flash"
     assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "deepseek-v4.1-flash"  # 后台调用映射也要对齐，否则 404
     assert env["VEGA_CLAUDE_EFFORT"] == "low"
+    assert env["VEGA_CLAUDE_AUTOCOMPACT"] == get_settings().claude_auto_compact_tokens
+    target_compact = LLMTarget(auto_compact="400000")
+    env_compact = build_claude_env(target_compact, team_id=None, agent_id=None, user_key="k")
+    assert env_compact["VEGA_CLAUDE_AUTOCOMPACT"] == "400000"
 
     # 中文 team id 不能裸进 HTTP 头（claude CLI 会拒掉非 ASCII 头直接退出 1）
     env_cn = build_claude_env(LLMTarget(), team_id="示例团队", agent_id="agt-中国", user_key="k")
@@ -768,6 +806,44 @@ async def test_run_claude_sets_autocompact_auto(monkeypatch):
 
     argv = seen["argv"]
     assert argv[argv.index("--autocompact") + 1] == str(get_settings().claude_auto_compact_tokens)
+
+
+async def test_run_claude_uses_resolved_autocompact(monkeypatch):
+    """人员/组配置的自动压缩阈值随 claude_env 下发，组装 --autocompact 且不泄漏进子进程 env。"""
+    from vega import claude as claude_mod
+
+    class _Lines:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+    class _Proc:
+        stdout = _Lines()
+        stderr = None
+        returncode = 0
+
+        async def wait(self):
+            return 0
+
+    seen: dict = {}
+
+    async def fake_exec(*argv, **kw):
+        seen["argv"] = list(argv)
+        seen["env"] = kw.get("env") or {}
+        return _Proc()
+
+    monkeypatch.setattr(claude_mod.asyncio, "create_subprocess_exec", fake_exec)
+    env_extra = {"VEGA_CLAUDE_AUTOCOMPACT": "400000", "VEGA_CLAUDE_EFFORT": "high"}
+    [e async for e in claude_mod.run_claude([], env_extra, prompt="p")]
+
+    argv = seen["argv"]
+    assert argv[argv.index("--autocompact") + 1] == "400000"
+    assert argv[argv.index("--effort") + 1] == "high"
+    assert "VEGA_CLAUDE_AUTOCOMPACT" not in seen["env"]
+    assert "VEGA_CLAUDE_EFFORT" not in seen["env"]
+    assert env_extra == {"VEGA_CLAUDE_AUTOCOMPACT": "400000", "VEGA_CLAUDE_EFFORT": "high"}  # 原始 dict 不被改
 
 
 async def test_run_claude_omits_effort_when_unset(monkeypatch):

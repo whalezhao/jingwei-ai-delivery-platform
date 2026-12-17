@@ -11,6 +11,17 @@ Effort = Literal["low", "medium", "high", "xhigh", "max"]
 # 前端「未设置」选项传空串；空串与 null 同义（清除，落到下一级兜底），不能当成非法档位
 EffortOpt = Annotated[Effort | None, BeforeValidator(lambda v: v or None)]
 
+
+def _auto_compact_str(v: object) -> object:
+    # API 调用方可能直接传数字 400000；统一转字符串后由路由 normalize_auto_compact 校验
+    if isinstance(v, int) and not isinstance(v, bool):
+        return str(v)
+    return v
+
+
+# 自动压缩阈值：空串/null = 继承；"auto" 或 >=100000 的整数 tokens（路由里规范化并返回 400）
+AutoCompactOpt = Annotated[str | None, BeforeValidator(_auto_compact_str)]
+
 # 研发体系角色：product 认领需求池里的需求并定稿需求文档；dev 在定稿后接管做方案与开发。
 # project_lead = 项目总负责人（关注本项目各研发组负责人的汇报，不参与认领门禁）
 # pm / tech_lead / qa 目前只作标识与展示，不参与认领门禁
@@ -52,6 +63,7 @@ class PersonIn(BaseModel):
     llm_api_key: str | None = None
     llm_model: str | None = None
     llm_effort: EffortOpt = None
+    llm_auto_compact: AutoCompactOpt = None
     am_user_key: str | None = None
     roles: list[Role] = Field(default_factory=list)
 
@@ -68,6 +80,7 @@ class PersonUpd(BaseModel):
     llm_api_key: str | None = None
     llm_model: str | None = None
     llm_effort: EffortOpt = None
+    llm_auto_compact: AutoCompactOpt = None
     am_user_key: str | None = None
     octo_uid: str | None = None
     roles: list[Role] | None = None
@@ -87,6 +100,7 @@ class PersonOut(BaseModel):
     llm_base_url: str | None
     llm_model: str | None
     llm_effort: str | None
+    llm_auto_compact: str | None = None
     has_llm_key: bool = False
     has_am_key: bool = False
     roles: list[str] = Field(default_factory=list)
@@ -102,6 +116,7 @@ class GroupIn(BaseModel):
     llm_api_key: str | None = None
     llm_model: str | None = None
     llm_effort: EffortOpt = None
+    llm_auto_compact: AutoCompactOpt = None
     octo_group_no: str | None = None
     octo_bot_token: str | None = None
     am_team_id: str | None = None
@@ -132,6 +147,7 @@ class GroupOut(BaseModel):
     llm_base_url: str | None
     llm_model: str | None
     llm_effort: str | None
+    llm_auto_compact: str | None = None
     has_gitlab_token: bool = False
     has_llm_key: bool = False
     has_octo_bot_token: bool = False

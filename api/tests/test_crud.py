@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 
 from conftest import login_as
+from vega.config import get_settings
 
 
 async def test_full_crud_flow(admin_client, client, db, seeded):
@@ -225,6 +226,56 @@ async def test_llm_effort_rejects_unknown_level(admin_client):
     r = await admin_client.post("/api/groups", json={"name": "档位组-空", "llm_effort": ""})
     assert r.status_code == 200, r.text
     assert r.json()["llm_effort"] is None
+
+
+async def test_llm_auto_compact_validation(admin_client):
+    """自动压缩阈值：空=继承，auto 或 >=100000 整数；非法值返回可读 400。"""
+    r = await admin_client.post(
+        "/api/people", json={"name": "压缩-400k", "llm_auto_compact": "400000"}
+    )
+    assert r.status_code == 200, r.text
+    pid = r.json()["id"]
+    assert r.json()["llm_auto_compact"] == "400000"
+
+    # API 直接传数字也接受，规范成字符串
+    r = await admin_client.put(f"/api/people/{pid}", json={"llm_auto_compact": 200000})
+    assert r.status_code == 200 and r.json()["llm_auto_compact"] == "200000"
+    r = await admin_client.put(f"/api/people/{pid}", json={"llm_auto_compact": "auto"})
+    assert r.status_code == 200 and r.json()["llm_auto_compact"] == "auto"
+    # 空串 = 清除，继承下一级
+    r = await admin_client.put(f"/api/people/{pid}", json={"llm_auto_compact": ""})
+    assert r.status_code == 200 and r.json()["llm_auto_compact"] is None
+
+    # 非法值：可读 400，不写库
+    for bad in ("99999", "abc", "-1", "100.5", "100k"):
+        r = await admin_client.put(f"/api/people/{pid}", json={"llm_auto_compact": bad})
+        assert r.status_code == 400, (bad, r.text)
+        assert "自动压缩阈值" in r.json()["detail"]
+    r = await admin_client.post(
+        "/api/people", json={"name": "压缩-坏", "llm_auto_compact": "99999"}
+    )
+    assert r.status_code == 400
+
+    # 研发组同样规则
+    r = await admin_client.post("/api/groups", json={"name": "压缩组", "llm_auto_compact": "400000"})
+    assert r.status_code == 200, r.text
+    gid = r.json()["id"]
+    assert r.json()["llm_auto_compact"] == "400000"
+    r = await admin_client.put(f"/api/groups/{gid}", json={"llm_auto_compact": "auto"})
+    assert r.status_code == 200 and r.json()["llm_auto_compact"] == "auto"
+    r = await admin_client.put(f"/api/groups/{gid}", json={"llm_auto_compact": ""})
+    assert r.status_code == 200 and r.json()["llm_auto_compact"] is None
+    for bad in ("99999", "abc"):
+        r = await admin_client.put(f"/api/groups/{gid}", json={"llm_auto_compact": bad})
+        assert r.status_code == 400 and "自动压缩阈值" in r.json()["detail"]
+
+    # 前端提示用的模型窗口选项
+    r = await admin_client.get("/api/llm/options")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["default_model"] == get_settings().am_default_model
+    assert body["context_windows"] == get_settings().claude_model_context_windows
+    assert body["default_context_window"] == get_settings().claude_max_context_tokens
 
 
 async def test_gitlab_member_snapshot(admin_client, db):

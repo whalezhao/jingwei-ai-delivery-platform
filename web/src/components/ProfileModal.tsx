@@ -10,6 +10,7 @@ import {
 } from "./motion/center-morph-modal";
 import { Input } from "./motion/input";
 import EffortSelect from "../ui/EffortSelect";
+import AutoCompactSelect, { useAutoCompactHint } from "../ui/AutoCompactSelect";
 import { Field, useForm } from "../ui/form";
 import { toast } from "../ui/toast";
 
@@ -25,6 +26,7 @@ export interface Me {
   llm_base_url: string | null;
   llm_model: string | null;
   llm_effort: string | null;
+  llm_auto_compact: string | null;
   has_llm_key: boolean;
   has_am_key: boolean;
   roles: string[];
@@ -38,6 +40,7 @@ const emptyProfile = {
   llm_api_key: "",
   llm_model: "",
   llm_effort: "",
+  llm_auto_compact: "",
   am_user_key: "",
 };
 
@@ -57,6 +60,10 @@ export default function ProfileModal({
   const { t } = useTranslation();
   const amOn = useAmEnabled();
   const form = useForm(emptyProfile);
+  const autoCompactHint = useAutoCompactHint(
+    form.values.llm_auto_compact,
+    form.values.llm_model,
+  );
   const [pw, setPw] = useState(emptyPw);
   const [pwErr, setPwErr] = useState("");
   const [saving, setSaving] = useState(false);
@@ -71,6 +78,7 @@ export default function ProfileModal({
       llm_api_key: "",
       llm_model: me.llm_model ?? "",
       llm_effort: me.llm_effort ?? "",
+      llm_auto_compact: me.llm_auto_compact ?? "",
       am_user_key: "",
     });
     setPw(emptyPw);
@@ -94,6 +102,7 @@ export default function ProfileModal({
       llm_base_url: form.values.llm_base_url || null,
       llm_model: form.values.llm_model || null,
       llm_effort: form.values.llm_effort || "",
+      llm_auto_compact: form.values.llm_auto_compact || "",
     };
     for (const k of ["llm_api_key", "am_user_key"] as const)
       if (form.values[k]) body[k] = form.values[k];
@@ -225,6 +234,16 @@ export default function ProfileModal({
                 <EffortSelect
                   value={form.values.llm_effort}
                   onChange={(v) => form.set("llm_effort", v)}
+                />
+              </Field>
+              <Field
+                label={t("people.autoCompact")}
+                tip={t("people.autoCompactTooltip")}
+                hint={autoCompactHint}
+              >
+                <AutoCompactSelect
+                  value={form.values.llm_auto_compact}
+                  onChange={(v) => form.set("llm_auto_compact", v)}
                 />
               </Field>
               {amOn && (

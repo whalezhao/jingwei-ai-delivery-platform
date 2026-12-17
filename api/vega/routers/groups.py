@@ -20,7 +20,7 @@ from ..jobs import (
     scan_projects,
     sync_members_and_match,
 )
-from ..llm import unsupported_model_message
+from ..llm import normalize_auto_compact, unsupported_model_message
 from ..reports import build_code_report, report_range
 from ..models import (
     DevGroup,
@@ -75,6 +75,7 @@ def group_to_out(
         "llm_base_url": g.llm_base_url,
         "llm_model": g.llm_model,
         "llm_effort": g.llm_effort,
+        "llm_auto_compact": g.llm_auto_compact,
         "has_gitlab_token": bool(g.gitlab_token_enc),
         "has_llm_key": bool(g.llm_api_key_enc),
         "has_octo_bot_token": bool(g.octo_bot_token_enc),
@@ -113,6 +114,11 @@ def _apply(body: GroupIn | GroupUpd, group: DevGroup) -> None:
         group.llm_api_key_enc = encrypt(s, data["llm_api_key"]) if data["llm_api_key"] else None
     if "llm_effort" in data:  # 空串/null = 清除（落到兜底）
         group.llm_effort = data["llm_effort"] or None
+    if "llm_auto_compact" in data:  # 空串/null = 清除（继承全局）；非法值返回可读 400
+        try:
+            group.llm_auto_compact = normalize_auto_compact(data["llm_auto_compact"])
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
 
 
 async def _get_group(db: AsyncSession, group_id: int) -> DevGroup:
