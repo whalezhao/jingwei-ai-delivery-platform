@@ -990,6 +990,60 @@ body {
   flex-direction: column;
   gap: 8px;
 }
+/* 多仓需求：同一阶段节点内按仓库分子行，仓库徽标标清归属 */
+.wb-lanes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.wb-lane {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(20, 23, 28, 0.12);
+}
+.wb-lane.no-cards {
+  justify-content: center;
+}
+.wb-lane-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+.wb-lane:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.wb-repo-head {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.wb-repo-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0 6px;
+  border: 1px solid rgba(20, 23, 28, 0.14);
+  border-radius: 4px;
+  background: rgba(20, 23, 28, 0.045);
+  color: var(--ink-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  line-height: 16px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.wb-lane .wb-step {
+  padding: 7px 8px;
+}
+.wb-lane .wb-task {
+  padding: 8px 8px 8px 11px;
+}
 /* 专家：一方小印，细墨线框 + 小圆点，不用药丸 */
 .wb-expert {
   max-width: 100%;

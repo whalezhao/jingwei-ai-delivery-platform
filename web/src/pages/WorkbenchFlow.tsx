@@ -21,15 +21,24 @@ import Badge, { type BadgeTone } from "../ui/Badge";
 import { toast } from "../ui/toast";
 import {
   flowCls,
+  isMultiRepo,
+  multiStageCut,
+  multiStages,
   reqStages,
+  reqSystems,
   stageCards,
   stageCut,
   stageLinks,
+  sysForkKeys,
+  sysStageCards,
+  sysStages,
   taskStage,
+  taskSysId,
   type NodeKey,
   type Req,
   type StageLink,
   type St,
+  type Sys,
   type Task,
 } from "./workbenchFlowModel";
 
@@ -83,17 +92,19 @@ function mergeChip(task: Task) {
   return null;
 }
 /** 任务卡种类标签：流水线上走到哪一段（终态三分类 + 中间阶段） */
-function taskPhase(task: Task, r: Req): [BadgeTone, MsgKey] {
+function taskPhase(task: Task, r: Req, sys?: Sys): [BadgeTone, MsgKey] {
+  const reviewOn = sys ? sys.review_on : r.review_on;
+  const mergeOn = sys ? sys.merge_on : r.merge_on;
   if (task.outcome === "merged") return ["success", "workbench.phase.merged"];
   if (task.outcome === "closed") return ["warning", "workbench.phase.closed"];
   if (task.outcome === "failed" || task.status === "failed") return ["danger", "workbench.phase.failed"];
   if (task.mr_iid || task.status === "pushed") {
-    if (!r.review_on) return ["info", task.mr_iid ? "workbench.phase.pendingMerge" : "workbench.phase.submitting"];
+    if (!reviewOn) return ["info", task.mr_iid ? "workbench.phase.pendingMerge" : "workbench.phase.submitting"];
     const m = task.mr;
     if (!m || m.verdict === "pending" || m.verdict === "modify") return ["info", "workbench.phase.review"];
     if (m.verdict === "failed") return ["danger", "workbench.phase.reviewFailed"];
     if (m.gate) return ["info", "workbench.phase.ci"];
-    return ["info", r.merge_on ? "workbench.phase.autoMerging" : "workbench.phase.pendingMerge"];
+    return ["info", mergeOn ? "workbench.phase.autoMerging" : "workbench.phase.pendingMerge"];
   }
   if (task.status === "pending") return ["neutral", "workbench.phase.grabbing"];
   return ["info", "workbench.phase.developing"];
@@ -186,9 +197,68 @@ function nodeInfo(r: Req, key: NodeKey, state: St): { main: string; sub?: string
   };
 }
 
+/** 多仓子行的阶段信息：任务/MR/部署都只看这个仓自己的数据。 */
+function sysNodeInfo(
+  r: Req,
+  sys: Sys,
+  key: NodeKey,
+  state: St,
+  tasks: Task[],
+): { main: string; sub?: string | null; at?: string | null } {
+  const first = tasks[0];
+  const m = first?.mr || null;
+  const step = i18n.t(STEP_TEXT[state]);
+  if (key === "dev")
+    return {
+      main: tasks.length ? i18n.t("workbench.tasksN", { n: tasks.length }) : step,
+      sub: first?.runner_name ? `⚡ ${first.runner_name}` : null,
+      at: stamped("workbench.stampedStart", first?.created_at),
+    };
+  if (key === "review") {
+    if (!m) return { main: step };
+    return {
+      main: `${VERDICT[m.verdict] ? i18n.t(VERDICT[m.verdict]) : i18n.t("workbench.verdict.pending")}${
+        m.issues ? i18n.t("workbench.issues", { n: m.issues }) : ""
+      }`,
+      at: stamped("workbench.stampedReview", m.created_at),
+    };
+  }
+  if (key === "ci")
+    return {
+      main: (first && ciChip(first)?.text) || step,
+      at: stamped("workbench.stampedUpdate", m?.updated_at),
+    };
+  if (key === "merge")
+    return {
+      main: (first && mergeChip(first)?.text) || step,
+      at: stamped("workbench.stampedUpdate", m?.updated_at),
+    };
+  if (key === "deploy")
+    return sys.deploy
+      ? {
+          main: `${sys.deploy.environment} · ${sys.deploy.sha.slice(0, 8)}`,
+          at: stamped("workbench.stampedDeploy", sys.deploy.at),
+        }
+      : { main: step };
+  const owners = sys.owners?.length ? sys.owners : r.owners;
+  return {
+    main: owners.length
+      ? i18n.t("workbench.octoOwners", { owners: owners.join(i18n.t("projects.listSep")) })
+      : i18n.t("workbench.noOwners"),
+    at: stamped("workbench.stampedMr", m?.created_at),
+  };
+}
+
 type FlowCtx = {
   onOpenReq: (r: Req) => void;
   onOpenTask: (task: Task) => void;
+};
+type LaneModel = {
+  system: Sys;
+  cards: Task[];
+  state: St;
+  expert: string | null;
+  info: ReturnType<typeof nodeInfo>;
 };
 type FlowStage = {
   kind: "stage";
@@ -199,8 +269,15 @@ type FlowStage = {
   cards: Task[];
   expert: string | null;
   info: ReturnType<typeof nodeInfo>;
+  /** 多仓需求的分叉阶段：同一阶段节点内按仓库分子行 */
+  multi?: boolean;
+  lanes?: LaneModel[];
+  /** 各仓子行的统一高度：同一需求内取该仓各阶段最高值，保证子行跨阶段对齐 */
+  laneSlots?: Record<number, number>;
   /** 每个任务卡中心在本节点内的归一化 y（0..1），用来挂一一对应的连线端口 */
   cardPorts?: Record<number, number>;
+  /** 每个仓子行中心在本节点内的归一化 y（0..1） */
+  lanePorts?: Record<number, number>;
 };
 type FlowDatum =
   | { kind: "req"; req: Req }
@@ -208,14 +285,15 @@ type FlowDatum =
   | FlowStage;
 
 /** 任务卡：并进流程里它当前所处的阶段节点，带该阶段的必要信息 */
-function TaskCard({ task, r, onOpen }: { task: Task; r: Req; onOpen: () => void }) {
+function TaskCard({ task, r, sys, onOpen }: { task: Task; r: Req; sys?: Sys; onOpen: () => void }) {
   const { t } = useTranslation();
   const denied = t("errors.denied");
   const cls = flowCls(task);
   const ci = ciChip(task);
   const mg = mergeChip(task);
-  const phase = taskPhase(task, r);
-  const notified = taskStage(task, r) === "notify";
+  const phase = taskPhase(task, r, sys);
+  const notified = taskStage(task, r, sys) === "notify";
+  const ownerList = sys?.owners?.length ? sys.owners : r.owners;
   const status = TASK_STATUS[task.status];
   return (
     <div className={`wb-card wb-task ${cls}`} data-card-id={task.id}>
@@ -298,8 +376,8 @@ function TaskCard({ task, r, onOpen }: { task: Task; r: Req; onOpen: () => void 
       {notified && (
         <div className="wb-note">
           📣 {task.mr_iid ? t("workbench.notifiedOwners") : t("workbench.pendingNotifyOwners")}
-          {r.owners.length
-            ? t("workbench.ownersJoin", { owners: r.owners.join(t("projects.listSep")) })
+          {ownerList.length
+            ? t("workbench.ownersJoin", { owners: ownerList.join(t("projects.listSep")) })
             : t("workbench.ownersUnset")}
         </div>
       )}
@@ -358,7 +436,61 @@ function NodeBody({ datum, ctx }: { datum: FlowDatum; ctx: FlowCtx }) {
       </div>
     );
   }
-  const { req, state, cards, expert, info, label } = datum as FlowStage;
+  const { req, state, cards, expert, info, label, lanes, laneSlots } = datum as FlowStage;
+  if (lanes) {
+    return (
+      <div className={`wb-node multi ${state}`}>
+        <div className="wb-lanes">
+          {lanes.map((lane) => (
+            <div
+              className={`wb-lane${lane.cards.length ? "" : " no-cards"}`}
+              data-lane-id={lane.system.id}
+              data-req-id={req.id}
+              key={lane.system.id}
+              style={laneSlots?.[lane.system.id] ? { minHeight: laneSlots[lane.system.id] } : undefined}
+            >
+              <div className="wb-lane-body" data-lane-anchor={lane.system.id}>
+                <div className="wb-repo-head">
+                  <span className="wb-repo-badge" title={lane.system.path || lane.system.name}>
+                    {lane.system.name}
+                  </span>
+                </div>
+                {lane.expert && (
+                  <>
+                    <div className="wb-expert">
+                      <span>{t(EXPERT_ROLE[datum.key])}</span>
+                      <b title={lane.expert}>{lane.expert}</b>
+                    </div>
+                    <i className={`wb-vlink ${lane.state}`} />
+                  </>
+                )}
+                {lane.cards.length ? (
+                  <div className="wb-cards">
+                    {lane.cards.map((task) => (
+                      <TaskCard
+                        key={task.id}
+                        task={task}
+                        r={req}
+                        sys={lane.system}
+                        onOpen={() => ctx.onOpenTask(task)}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <div className={`wb-step ${lane.state}`}>
+                    <b>{t(label)}</b>
+                    <small title={lane.info.main}>{lane.info.main}</small>
+                    {lane.info.sub && <small title={lane.info.sub}>{lane.info.sub}</small>}
+                    {lane.info.at && <time>{lane.info.at}</time>}
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
   return (
     <div className={`wb-node ${state}`}>
       {expert && (
@@ -395,6 +527,7 @@ function NodeBody({ datum, ctx }: { datum: FlowDatum; ctx: FlowCtx }) {
   );
 }
 
+const FORK_STAGE_KEYS: NodeKey[] = ["dev", "review", "ci", "merge", "deploy"];
 const REQ_W = 232;
 /** 还没量到容器宽度时用的阶段列宽 */
 const CARD_W = 252;
@@ -432,6 +565,87 @@ function buildRows(
       if (key === "dev") return agentLabel(agentNames, project?.am_agent_id, null);
       return null;
     };
+
+    if (isMultiRepo(r)) {
+      const systems = reqSystems(r);
+      const multiStageRow = (tasks: Task[], tag: string, reworkPlan: boolean): Draft[] => {
+        const view = tasks === r.tasks ? r : { ...r, tasks };
+        const nodes = multiStages(view, tasks).map((n) => ({ ...n, label: NODE_LABEL[n.key] }));
+        const cut = multiStageCut(view, tasks, nodes);
+        const out: Draft[] = [];
+        nodes.forEach((n, i) => {
+          const keepReworkPlan = reworkPlan && n.key === "plan";
+          if (i > cut && !keepReworkPlan) return;
+          if (n.key === "plan" && reworkPlan) {
+            out.push({ id: `req-${r.id}-rework`, w: stageW, datum: { kind: "rework", req: r } });
+            return;
+          }
+          if (FORK_STAGE_KEYS.includes(n.key)) {
+            const lanes: LaneModel[] = systems
+              .filter((sys) => sysForkKeys(sys).includes(n.key))
+              .map((sys) => {
+                const sysTasks = tasks.filter((t) => taskSysId(t, r) === sys.id);
+                const cards = sysStageCards(sysTasks, view, sys)[n.key] || [];
+                const laneState =
+                  sysStages(view, sys, sysTasks).find((s) => s.key === n.key)?.state || "idle";
+                const proj = projects.find((p) => p.id === sys.id);
+                const expert =
+                  n.key === "dev" && proj?.am_agent_id
+                    ? agentLabel(agentNames, proj.am_agent_id, null)
+                    : null;
+                return {
+                  system: sys,
+                  cards,
+                  state: laneState,
+                  expert,
+                  info: sysNodeInfo(view, sys, n.key, laneState, sysTasks),
+                };
+              });
+            out.push({
+              id: `req-${r.id}-${tag}${n.key}`,
+              w: stageW,
+              datum: {
+                kind: "stage",
+                req: r,
+                key: n.key,
+                label: n.label,
+                state: n.state,
+                cards: [],
+                expert: null,
+                info: { main: "" },
+                multi: true,
+                lanes,
+              },
+            });
+            return;
+          }
+          out.push({
+            id: `req-${r.id}-${tag}${n.key}`,
+            w: stageW,
+            datum: {
+              kind: "stage",
+              req: r,
+              key: n.key,
+              label: n.label,
+              state: n.state,
+              cards: [],
+              expert: expertFor(n.key),
+              info: nodeInfo(view, n.key, n.state),
+            },
+          });
+        });
+        return out;
+      };
+
+      const rows: Draft[][] = [
+        [
+          { id: `req-${r.id}`, w: REQ_W, datum: { kind: "req", req: r } },
+          ...multiStageRow(pass0, "", false),
+        ],
+      ];
+      if (round && r.rework) rows.push(multiStageRow(passN, `p${round}-`, true));
+      return rows;
+    }
 
     const stageRow = (tasks: Task[], tag: string, reworkPlan: boolean): Draft[] => {
       const cardsByNode = stageCards(tasks, r);
@@ -515,12 +729,118 @@ function stageWidth(availW: number): number {
   return Math.max(MIN_STAGE_W, (availW - PAD * 2 - REQ_W - GAP * n) / n);
 }
 
+/** 多仓行连线：共享方案扇出到各仓开发子行，各仓阶段独立串联，最后汇入一个共享测试/通知节点。 */
+function multiRowEdges(row: Draft[]): any[] {
+  const edges: any[] = [];
+  const drafts = row.filter((d) => d.datum.kind === "stage") as (Draft & { datum: FlowStage })[];
+  if (!drafts.length) return edges;
+  const byKey = new Map<NodeKey, Draft & { datum: FlowStage }>();
+  for (const d of drafts) byKey.set(d.datum.key, d);
+  const push = (
+    src: Draft,
+    dst: Draft,
+    state: St,
+    sourcePort: string,
+    targetPort: string,
+    tag: string,
+  ) => {
+    edges.push({
+      id: `e-${src.id}-${dst.id}-${tag}-${state}`,
+      source: src.id,
+      target: dst.id,
+      data: { state },
+      style: { sourcePort, targetPort },
+    });
+  };
+
+  const first = drafts[0];
+  const reqDraft = row[0];
+  if (reqDraft && reqDraft.datum.kind === "req" && reqDraft.id !== first.id) {
+    push(reqDraft, first, first.datum.state, "out", "in", "stage");
+  }
+  const shared = new Set<NodeKey>(["doc", "plan", "test", "notify"]);
+  for (let i = 0; i < drafts.length - 1; i++) {
+    const a = drafts[i];
+    const b = drafts[i + 1];
+    if (shared.has(a.datum.key) && shared.has(b.datum.key)) {
+      push(a, b, b.datum.state, "out", "in", "stage");
+    }
+  }
+
+  const planD = byKey.get("plan");
+  const devD = byKey.get("dev");
+  if (planD && devD?.datum.lanes) {
+    for (const lane of devD.datum.lanes) {
+      const sid = lane.system.id;
+      if (lane.cards.length) {
+        for (const task of lane.cards) {
+          push(planD, devD, flowCls(task), "out", `in-${task.id}`, `s${sid}-t${task.id}`);
+        }
+      } else {
+        push(planD, devD, lane.state, "out", `in-lane-${sid}`, `s${sid}-l`);
+      }
+    }
+  }
+
+  const sysLanes = new Map<number, { sys: Sys; lanes: Map<NodeKey, LaneModel> }>();
+  for (const d of drafts) {
+    for (const lane of d.datum.lanes || []) {
+      let entry = sysLanes.get(lane.system.id);
+      if (!entry) {
+        entry = { sys: lane.system, lanes: new Map() };
+        sysLanes.set(lane.system.id, entry);
+      }
+      entry.lanes.set(d.datum.key, lane);
+    }
+  }
+  for (const { sys, lanes } of sysLanes.values()) {
+    const active = sysForkKeys(sys).filter((k) => lanes.has(k) && byKey.has(k));
+    for (let i = 0; i < active.length - 1; i++) {
+      const ka = active[i];
+      const kb = active[i + 1];
+      const da = byKey.get(ka)!;
+      const db = byKey.get(kb)!;
+      const la = lanes.get(ka)!;
+      const lb = lanes.get(kb)!;
+      for (const link of stageLinks(
+        { cards: la.cards, state: la.state },
+        { cards: lb.cards, state: lb.state },
+      )) {
+        const sourcePort = link.fromCard ? `out-${link.taskId}` : `out-lane-${sys.id}`;
+        const targetPort = link.toCard ? `in-${link.taskId}` : `in-lane-${sys.id}`;
+        const tag = link.taskId != null ? `s${sys.id}-t${link.taskId}` : `s${sys.id}-l`;
+        push(da, db, link.state, sourcePort, targetPort, tag);
+      }
+    }
+    const lastKey = active[active.length - 1];
+    if (!lastKey) continue;
+    const lastDraft = byKey.get(lastKey)!;
+    const lastLane = lanes.get(lastKey)!;
+    const lastIdx = row.indexOf(lastDraft);
+    const nextShared = row
+      .slice(lastIdx + 1)
+      .find((d) => d.datum.kind === "stage" && ["test", "notify"].includes((d.datum as FlowStage).key));
+    if (!nextShared) continue;
+    if (lastLane.cards.length && lastKey !== "deploy") {
+      for (const task of lastLane.cards) {
+        push(lastDraft, nextShared, flowCls(task), `out-${task.id}`, "in", `s${sys.id}-t${task.id}`);
+      }
+    } else {
+      const nextState =
+        nextShared.datum.kind === "stage" ? (nextShared.datum as FlowStage).state : "idle";
+      push(lastDraft, nextShared, nextState, `out-lane-${sys.id}`, "in", `s${sys.id}-l`);
+    }
+  }
+  return edges;
+}
+
 /** 按测出的高度排版：列按阶段固定，行内贴底对齐，行高取该行最高的节点 */
 function layout(
   rows: Draft[][],
   heights: Record<string, number>,
   stageW: number,
   cardYs: Record<string, Record<number, number>>,
+  laneYs: Record<string, Record<string, number>>,
 ): { data: GraphData; width: number; height: number } {
   const nodes: any[] = [];
   const edges: any[] = [];
@@ -540,6 +860,7 @@ function layout(
     const hs = row.map((d) => heights[d.id] || 80);
     const reworkH = rework ? heights[rework.id] || 60 : 0;
     const rowH = Math.max(...hs);
+    const multiRow = row.some((d) => d.datum.kind === "stage" && (d.datum as FlowStage).multi);
 
     row.forEach((d, i) => {
       if ((d.datum as any).kind === "rework") return; // 单独定位，不按泳道排
@@ -548,7 +869,29 @@ function layout(
       const datum = d.datum as FlowDatum;
       const nx = i === 0 ? PAD : colX[(datum as FlowStage).key];
       let nodeData: FlowDatum = datum;
-      if (datum.kind === "stage" && datum.cards.length) {
+      const forkStage = datum.kind === "stage" && datum.multi && !!datum.lanes;
+      if (forkStage) {
+        const ly = laneYs[d.id] || {};
+        const lanePorts: Record<number, number> = {};
+        const allCards: Task[] = [];
+        datum.lanes!.forEach((lane) => {
+          const measured = ly[String(lane.system.id)];
+          lanePorts[lane.system.id] =
+            typeof measured === "number" ? Math.max(0.02, Math.min(0.98, measured)) : 0.5;
+          allCards.push(...lane.cards);
+        });
+        let cardPorts: Record<number, number> | undefined;
+        if (allCards.length) {
+          const ys = cardYs[d.id] || {};
+          cardPorts = {};
+          allCards.forEach((task) => {
+            const measured = ys[task.id];
+            cardPorts![task.id] =
+              typeof measured === "number" ? Math.max(0.02, Math.min(0.98, measured)) : 1 - PORT_UP / h;
+          });
+        }
+        nodeData = { ...datum, lanePorts, cardPorts };
+      } else if (datum.kind === "stage" && datum.cards.length) {
         const ys = cardYs[d.id] || {};
         const cardPorts: Record<number, number> = {};
         datum.cards.forEach((task) => {
@@ -558,12 +901,17 @@ function layout(
         });
         nodeData = { ...datum, cardPorts };
       }
+      if (multiRow && !forkStage) {
+        // 多仓行：分叉列按顶部对齐让各仓子行跨阶段连成直线；共享节点（需求/文档/方案/测试/通知）垂直居中
+        nodeData = { ...(nodeData as any), centerPort: true } as FlowDatum;
+      }
+      const y = multiRow ? (forkStage ? top + h / 2 : top + rowH / 2) : top + rowH - h / 2;
       nodes.push({
         id: d.id,
         data: nodeData,
-        style: { x: nx + w / 2, y: top + rowH - h / 2, size: [w, h] },
+        style: { x: nx + w / 2, y, size: [w, h] },
       });
-      if (i > 0) {
+      if (i > 0 && !multiRow) {
         const prev = row[i - 1];
         const prevDatum = prev.datum as FlowDatum;
         const links: StageLink[] =
@@ -592,9 +940,11 @@ function layout(
       }
     });
 
+    if (multiRow) edges.push(...multiRowEdges(row));
+
     if (rework) {
       const reworkX = colX.plan + stageW / 2;
-      const reworkY = top + rowH - reworkH / 2;
+      const reworkY = multiRow ? top + rowH / 2 : top + rowH - reworkH / 2;
       nodes.push({
         id: rework.id,
         data: rework.datum,
@@ -724,14 +1074,32 @@ export default function WorkbenchFlow({
   );
   const [heights, setHeights] = useState<Record<string, number>>({});
   const [cardYs, setCardYs] = useState<Record<string, Record<number, number>>>({});
+  const [laneYs, setLaneYs] = useState<Record<string, Record<string, number>>>({});
+  const [laneSlots, setLaneSlots] = useState<Record<number, Record<number, number>>>({});
   const [viewH, setViewH] = useState(0);
 
-  // 先量真实 DOM 高度与任务卡中线再排版，避免按估算尺寸把卡片裁掉（只在节点内容变化时量）
+  // 同一需求内每个仓取各阶段子行最高值为统一槽高，子行才能跨阶段水平对齐
+  const sizedRows = useMemo(
+    () =>
+      rows.map((row) =>
+        row.map((d) => {
+          const datum = d.datum;
+          if (datum.kind !== "stage" || !datum.multi) return d;
+          const slots = laneSlots[datum.req.id];
+          return slots ? { ...d, datum: { ...datum, laneSlots: slots } } : d;
+        }),
+      ),
+    [rows, laneSlots],
+  );
+
+  // 先量真实 DOM 高度与任务卡/仓库子行中线再排版，避免按估算尺寸把卡片裁掉（只在节点内容变化时量）
   useLayoutEffect(() => {
     const host = measureRef.current;
     if (!host) return;
     const next: Record<string, number> = {};
     const nextYs: Record<string, Record<number, number>> = {};
+    const nextLaneYs: Record<string, Record<string, number>> = {};
+    const nextSlots: Record<number, Record<number, number>> = {};
     host.querySelectorAll<HTMLElement>("[data-wb-id]").forEach((el) => {
       const id = el.dataset.wbId!;
       const rect = el.getBoundingClientRect();
@@ -742,6 +1110,20 @@ export default function WorkbenchFlow({
         (nextYs[id] ||= {})[Number(cardEl.dataset.cardId)] =
           (cr.top + cr.height / 2 - rect.top) / rect.height;
       });
+      el.querySelectorAll<HTMLElement>("[data-lane-id]").forEach((laneEl) => {
+        const lr = laneEl.getBoundingClientRect();
+        const reqId = Number(laneEl.dataset.reqId);
+        const sid = Number(laneEl.dataset.laneId);
+        if (reqId && sid) {
+          const m = (nextSlots[reqId] ||= {});
+          if (lr.height > (m[sid] || 0)) m[sid] = Math.ceil(lr.height);
+        }
+      });
+      el.querySelectorAll<HTMLElement>("[data-lane-anchor]").forEach((anchorEl) => {
+        const ar = anchorEl.getBoundingClientRect();
+        (nextLaneYs[id] ||= {})[String(anchorEl.dataset.laneAnchor)] =
+          (ar.top + ar.height / 2 - rect.top) / rect.height;
+      });
     });
     setHeights((prev) => {
       const ids = Object.keys(next);
@@ -749,9 +1131,14 @@ export default function WorkbenchFlow({
       return next;
     });
     setCardYs((prev) => (JSON.stringify(prev) === JSON.stringify(nextYs) ? prev : nextYs));
-  }, [rows]);
+    setLaneYs((prev) => (JSON.stringify(prev) === JSON.stringify(nextLaneYs) ? prev : nextLaneYs));
+    setLaneSlots((prev) => (JSON.stringify(prev) === JSON.stringify(nextSlots) ? prev : nextSlots));
+  }, [sizedRows]);
 
-  const built = useMemo(() => layout(rows, heights, stageW, cardYs), [rows, heights, stageW, cardYs]);
+  const built = useMemo(
+    () => layout(sizedRows, heights, stageW, cardYs, laneYs),
+    [sizedRows, heights, stageW, cardYs, laneYs],
+  );
   builtRef.current = built;
 
   /** 上次真正 setData/render 时的数据签名：每 5s 轮询数据没变就跳过 G6 全量重绘 */
@@ -871,8 +1258,8 @@ export default function WorkbenchFlow({
               dy: -h / 2,
               component: <NodeBody datum={d.data as FlowDatum} ctx={ctxRef.current} />,
               ports: [
-                { key: "in", placement: [0, 1 - PORT_UP / h] },
-                { key: "out", placement: [1, 1 - PORT_UP / h] },
+                { key: "in", placement: [0, (d.data as any)?.centerPort ? 0.5 : 1 - PORT_UP / h] },
+                { key: "out", placement: [1, (d.data as any)?.centerPort ? 0.5 : 1 - PORT_UP / h] },
                 // 返工回返箭头专用：从卡片底边下、顶边上，避开 bbox 取交点的偏移
                 { key: "down", placement: [0.5, 1] },
                 { key: "up", placement: [0.5, 0] },
@@ -882,6 +1269,13 @@ export default function WorkbenchFlow({
                 ).flatMap(([tid, y]) => [
                   { key: `in-${tid}`, placement: [0, y] as [number, number] },
                   { key: `out-${tid}`, placement: [1, y] as [number, number] },
+                ]),
+                // 多仓子行中心端口：同一仓跨阶段连线、汇入共享测试节点都按子行走
+                ...Object.entries(
+                  (d.data?.lanePorts as Record<string, number> | undefined) || {},
+                ).flatMap(([sid, y]) => [
+                  { key: `in-lane-${sid}`, placement: [0, y] as [number, number] },
+                  { key: `out-lane-${sid}`, placement: [1, y] as [number, number] },
                 ]),
               ],
             };
@@ -1052,7 +1446,7 @@ export default function WorkbenchFlow({
         aria-hidden
         style={{ position: "absolute", left: -99999, top: 0, visibility: "hidden", pointerEvents: "none" }}
       >
-        {rows.map((row) =>
+        {sizedRows.map((row) =>
           row.map((d) => (
             <div
               key={d.id}

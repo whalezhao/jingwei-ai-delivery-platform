@@ -377,6 +377,7 @@ export const zh = {
     stampedStart: "开跑",
     stampedReview: "送审",
     stampedUpdate: "更新",
+    stampedDeploy: "部署",
     stampedMr: "建 MR",
     createdUpdated: "创建 {{created}} · 更新 {{updated}}",
     viewTask: "查看任务 {{code}}",

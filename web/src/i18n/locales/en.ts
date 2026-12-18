@@ -381,6 +381,7 @@ export const en = {
     stampedStart: "Started",
     stampedReview: "Submitted",
     stampedUpdate: "Updated",
+    stampedDeploy: "Deployed",
     stampedMr: "MR created",
     createdUpdated: "Created {{created}} · updated {{updated}}",
     viewTask: "View task {{code}}",

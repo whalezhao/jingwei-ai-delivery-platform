@@ -1,12 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  multiStageCut,
+  multiStages,
+  nodeKeys,
   reqStages,
+  reqSystems,
   stageCards,
   stageCut,
   stageLinks,
+  sysForkKeys,
+  sysStageCards,
+  sysStages,
   taskStage,
   type Req,
+  type Sys,
   type Task,
 } from "../src/pages/workbenchFlowModel.ts";
 
@@ -152,4 +160,88 @@ test("已上线需求命中部署后 deploy 亮 ok，中间空阶段保留保证
   const cut = stageCut(r, tasks, stages);
   const visible = stages.slice(0, cut + 1).map((s) => s.key);
   assert.deepEqual(visible, ["doc", "plan", "dev", "review", "ci", "merge", "deploy"]);
+});
+
+function makeSys(id: number, over: Partial<Sys> = {}): Sys {
+  return {
+    id,
+    name: `repo-${id}`,
+    path: `team/repo-${id}`,
+    role: id === 1 ? "primary" : "related",
+    review_on: true,
+    merge_on: true,
+    deploy_on: true,
+    owners: [],
+    deploy: null,
+    ...over,
+  };
+}
+
+test("单仓需求回退到顶层系统字段，节点/阶段逻辑与旧输出一致", () => {
+  const tasks = [makeTask(1)];
+  const r = makeReq(tasks);
+  assert.equal(reqSystems(r).length, 1);
+  assert.equal(reqSystems(r)[0].id, 1);
+  assert.deepEqual(nodeKeys(r), ["doc", "plan", "dev", "review", "ci", "merge", "deploy", "notify"]);
+  assert.deepEqual(reqStages(r).map((s) => s.key), nodeKeys(r));
+});
+
+test("双仓需求：任务按 system_id 分仓，评审/CI/合并子行互不串仓", () => {
+  const s1 = makeSys(1);
+  const s2 = makeSys(2);
+  const t1 = makeTask(1, { status: "mr_created", system_id: 1 });
+  const t2 = makeTask(2, { status: "running", mr_iid: null, mr: null, system_id: 2 });
+  const r = makeReq([t1, t2], { systems: [s1, s2] });
+
+  const c1 = sysStageCards([t1], r, s1);
+  const c2 = sysStageCards([t2], r, s2);
+  assert.deepEqual(c1.dev?.map((t) => t.id), [1]);
+  assert.deepEqual(c1.review?.map((t) => t.id), [1]);
+  assert.deepEqual(c2.dev?.map((t) => t.id), [2]);
+  assert.equal(c2.review, undefined);
+
+  assert.equal(sysStages(r, s1, [t1]).find((s) => s.key === "review")?.state, "live");
+  assert.equal(sysStages(r, s2, [t2]).find((s) => s.key === "dev")?.state, "live");
+  assert.equal(sysStages(r, s2, [t2]).find((s) => s.key === "review")?.state, "idle");
+});
+
+test("双仓部署按仓分别呈现，测试节点只出现一次且汇合在上线后", () => {
+  const s1 = makeSys(1, { deploy: { environment: "prod-a", sha: "aaaa1111", at: "2026-12-18T08:00:00+00:00" } });
+  const s2 = makeSys(2);
+  const t1 = makeTask(1, { status: "done", outcome: "merged", system_id: 1 });
+  const t2 = makeTask(2, { status: "done", outcome: "merged", system_id: 2 });
+  const r = makeReq([t1, t2], { systems: [s1, s2], status: "online" });
+
+  assert.deepEqual(sysStages(r, s1, [t1]).find((s) => s.key === "deploy")?.state, "ok");
+  assert.equal(sysStages(r, s2, [t2]).find((s) => s.key === "deploy")?.state, "idle");
+  const keys = nodeKeys(r);
+  assert.equal(keys.filter((k) => k === "test").length, 1);
+  assert.equal(keys.filter((k) => k === "deploy").length, 1);
+});
+
+test("双仓需求测试节点只有一份：QA 状态推进 cut 到共享 test，不按仓重复", () => {
+  const s1 = makeSys(1);
+  const s2 = makeSys(2);
+  const t1 = makeTask(1, { status: "done", outcome: "merged", system_id: 1 });
+  const t2 = makeTask(2, { status: "done", outcome: "merged", system_id: 2 });
+  const r = makeReq([t1, t2], {
+    systems: [s1, s2],
+    status: "online",
+    test: { status: "completed", pass_rate: 1 },
+  });
+  const stages = multiStages(r, [t1, t2]);
+  assert.deepEqual(stages.map((s) => s.key), ["doc", "plan", "dev", "review", "ci", "merge", "deploy", "test", "notify"]);
+  assert.equal(stages.filter((s) => s.key === "test").length, 1);
+  const cut = multiStageCut(r, [t1, t2], stages);
+  assert.equal(stages[cut].key, "test");
+});
+
+test("关联仓未启用评审时只走开发/部署子行", () => {
+  const s1 = makeSys(1);
+  const s2 = makeSys(2, { review_on: false, merge_on: false });
+  assert.deepEqual(sysForkKeys(s2), ["dev", "deploy"]);
+  const t2 = makeTask(2, { status: "mr_created", system_id: 2 });
+  const r = makeReq([t2], { systems: [s1, s2] });
+  assert.equal(taskStage(t2, r, s2), "notify");
+  assert.deepEqual(Object.keys(sysStageCards([t2], r, s2)), ["dev"]);
 });

@@ -107,9 +107,24 @@ async def workbench(
             .limit(50)
         )
     ).all()
+    # 需求关联的全部仓库：主仓 + RequirementSystem 关联仓（按主仓、关联录入顺序去重）
+    rel_systems: dict[int, list[int]] = {}
+    if reqs:
+        rel_rows = (
+            await db.execute(
+                select(RequirementSystem.requirement_id, RequirementSystem.system_id)
+                .where(RequirementSystem.requirement_id.in_([r.id for r in reqs]))
+                .order_by(RequirementSystem.id)
+            )
+        ).all()
+        for rid, sid in rel_rows:
+            rel_systems.setdefault(rid, []).append(sid)
+    all_system_ids = {r.system_id for r in reqs} | {
+        sid for sids in rel_systems.values() for sid in sids
+    }
     projects = {
         p.id: p
-        for p in (await db.scalars(select(System).where(System.id.in_([r.system_id for r in reqs])))).all()
+        for p in (await db.scalars(select(System).where(System.id.in_(all_system_ids)))).all()
     }
     group_ids = {p.group_id for p in projects.values()}
     groups = {g.id: g for g in (await db.scalars(select(DevGroup).where(DevGroup.id.in_(group_ids)))).all()}
@@ -299,27 +314,33 @@ async def workbench(
         for ev in rows:
             deploys.setdefault(ev.system_id, []).append(ev)
 
-    def requirement_deploy(r: Requirement, r_tasks: list[DevTask], r_outcomes: list[str | None]) -> DeployEvent | None:
-        """本需求的部署事件：需求已上线，且部署发生在它最后一次合入之后（主仓或任务关联仓）。"""
+    def requirement_deploys(
+        r: Requirement, r_tasks: list[DevTask], r_outcomes: list[str | None]
+    ) -> dict[int, DeployEvent]:
+        """本需求每个关联仓的部署事件：需求已上线，且部署发生在最后一次合入之后。"""
         if r.status != "online":
-            return None
+            return {}
         merged_times = [
             t.merged_at or t.updated_at
             for t, outcome in zip(r_tasks, r_outcomes)
             if outcome == "merged"
         ]
         if not merged_times:
-            return None
+            return {}
         last_merge = max(merged_times)
-        systems = {r.system_id} | {t.system_id for t in r_tasks if t.system_id}
-        latest: DeployEvent | None = None
+        systems = (
+            {r.system_id}
+            | set(rel_systems.get(r.id, []))
+            | {t.system_id for t in r_tasks if t.system_id}
+        )
+        found: dict[int, DeployEvent] = {}
         for sid in systems:
             for ev in deploys.get(sid, []):
                 if ev.deployed_at < last_merge:
                     break  # 每个系统按部署时间倒序，后面只会更早
-                if latest is None or ev.deployed_at > latest.deployed_at:
-                    latest = ev
-        return latest
+                found[sid] = ev
+                break
+        return found
 
     out = []
     for r in reqs:
@@ -341,6 +362,8 @@ async def workbench(
                     "code": t.code,
                     "title": t.title,
                     "status": t.status,
+                    "system_id": tp_id,
+                    "system_name": tp.name,
                     # 0 = 首轮，>0 = 返工后的任务；前端据此把两轮画成两段
                     "rework_round": t.rework_round,
                     # 详情页含需求文档/方案正文：与需求池同一可见性，前端据此禁用入口
@@ -370,7 +393,41 @@ async def workbench(
             )
         if requirement_graduation(outcomes):
             continue  # 已收尾的需求退场，页面只留实时工作的
-        dep = requirement_deploy(r, r_tasks, outcomes)
+        deps_by_system = requirement_deploys(r, r_tasks, outcomes)
+        dep = max(deps_by_system.values(), key=lambda ev: ev.deployed_at, default=None)
+        ordered_system_ids: list[int] = []
+        for sid in [
+            r.system_id,
+            *rel_systems.get(r.id, []),
+            *[t.system_id for t in r_tasks if t.system_id],
+        ]:
+            if sid not in ordered_system_ids and sid in projects:
+                ordered_system_ids.append(sid)
+        systems_out = []
+        for sid in ordered_system_ids:
+            sp = projects[sid]
+            sdep = deps_by_system.get(sid)
+            systems_out.append(
+                {
+                    "id": sp.id,
+                    "name": sp.name,
+                    "path": sp.path,
+                    "role": "primary" if sp.id == r.system_id else "related",
+                    "review_on": bool(sp.audit_prefixes),
+                    "merge_on": bool(sp.auto_approve_prefixes),
+                    "deploy_on": bool(sp.deploy_env_map),
+                    "owners": owners.get(sp.id, []),
+                    "deploy": (
+                        {
+                            "environment": sdep.environment,
+                            "sha": sdep.sha,
+                            "at": _iso(sdep.deployed_at),
+                        }
+                        if sdep
+                        else None
+                    ),
+                }
+            )
         out.append(
             {
                 "id": r.id,
@@ -383,6 +440,7 @@ async def workbench(
                 "created_at": _iso(r.created_at),
                 "system_id": p.id,
                 "system_name": p.name,
+                "systems": systems_out,
                 "group_id": p.group_id,
                 "doc_final": True,  # 只有定稿需求才会走到这里（跟踪初态）
                 "plan_final": r.status in ("confirmed", "archived", "online"),  # 方案定稿节点
