@@ -379,3 +379,103 @@ async def test_workbench_multi_repo_systems_tasks_and_deploys(client, db, seeded
     assert by_system[svc.id]["mr"]["gate"] == "ci:failed"
     assert by_system[svc.id]["mr"]["pipeline_url"] == "http://ci/related"
     assert by_system[svc.id]["mr"]["target_branch"] == "main"
+
+
+async def test_workbench_multi_repo_deploy_gate_is_per_system(client, db, seeded):
+    """两仓合入/部署时间错开：先合入仓的部署不能被后合入仓的合入时间拖掉。"""
+    token, _ = await login_as(client, db, seeded["person"].gitlab_username)
+    client.headers["Authorization"] = f"Bearer {token}"
+    proj = seeded["project"]
+    proj.deploy_env_map = [{"gitlab": "prod-a", "qa": "环境A"}]
+    svc = System(
+        group_id=seeded["group"].id,
+        gitlab_project_id=proj.gitlab_project_id + 1,
+        path="team/svc-repo",
+        name="svc-repo",
+        code_prefix="SVC",
+        default_branch="main",
+        mr_target_branch="main",
+        deploy_env_map=[{"gitlab": "prod-b", "qa": "环境B"}],
+    )
+    db.add(svc)
+    await db.flush()
+
+    now = utcnow()
+    person_id = seeded["person"].id
+    req = Requirement(
+        system_id=proj.id,
+        code=f"REQ-STAGGER-{uuid.uuid4().hex[:6]}",
+        title="双仓错峰合入部署",
+        status="online",
+        req_type="requirement",
+        claimant_id=person_id,
+    )
+    db.add(req)
+    await db.flush()
+    db.add(RequirementDoc(requirement_id=req.id, filename="需求.md", version=1, is_final=True, content=b"x"))
+    db.add_all(
+        [
+            RequirementSystem(requirement_id=req.id, system_id=proj.id, role="primary"),
+            RequirementSystem(requirement_id=req.id, system_id=svc.id, role="related"),
+        ]
+    )
+    db.add_all(
+        [
+            # 主仓 3 小时前合入、2 小时前部署（早于关联仓 30 分钟前的合入）
+            DevTask(
+                requirement_id=req.id,
+                system_id=proj.id,
+                code=f"T-PRI-{uuid.uuid4().hex[:6]}",
+                status="done",
+                creator_id=person_id,
+                merged_at=now - timedelta(hours=3),
+            ),
+            # 关联仓稍后才合入并部署
+            DevTask(
+                requirement_id=req.id,
+                system_id=svc.id,
+                code=f"T-REL-{uuid.uuid4().hex[:6]}",
+                status="done",
+                creator_id=person_id,
+                merged_at=now - timedelta(minutes=30),
+            ),
+            # 留着未终态任务，避免需求毕业退场
+            DevTask(
+                requirement_id=req.id,
+                system_id=svc.id,
+                code=f"T-OPEN-{uuid.uuid4().hex[:6]}",
+                status="running",
+                creator_id=person_id,
+            ),
+            DeployEvent(
+                system_id=proj.id,
+                gitlab_project_id=proj.gitlab_project_id,
+                environment="prod-a",
+                sha="sha-a",
+                status="success",
+                deployed_at=now - timedelta(hours=2),
+            ),
+            DeployEvent(
+                system_id=svc.id,
+                gitlab_project_id=svc.gitlab_project_id,
+                environment="prod-b",
+                sha="sha-b",
+                status="success",
+                deployed_at=now - timedelta(minutes=10),
+            ),
+        ]
+    )
+    await db.commit()
+
+    row = next(
+        r
+        for r in (await client.get("/api/workbench", params={"system_id": proj.id})).json()["requirements"]
+        if r["id"] == req.id
+    )
+    by_system = {s["id"]: s for s in row["systems"]}
+    # 先合入仓的部署按自己的合入门槛保留，不被后合入仓拖成 null
+    assert by_system[proj.id]["deploy"]["environment"] == "prod-a"
+    assert by_system[proj.id]["deploy"]["sha"] == "sha-a"
+    assert by_system[svc.id]["deploy"]["environment"] == "prod-b"
+    assert by_system[svc.id]["deploy"]["sha"] == "sha-b"
+    assert row["deploy"]["sha"] == "sha-b"

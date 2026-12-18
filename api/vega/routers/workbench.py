@@ -317,17 +317,23 @@ async def workbench(
     def requirement_deploys(
         r: Requirement, r_tasks: list[DevTask], r_outcomes: list[str | None]
     ) -> dict[int, DeployEvent]:
-        """本需求每个关联仓的部署事件：需求已上线，且部署发生在最后一次合入之后。"""
+        """本需求每个关联仓的部署事件：需求已上线，且部署发生在该仓最后一次合入之后。
+
+        各仓合入时间可能错开：按任务归属取该仓自己的最后合入时间，避免先合入仓的部署被后合入仓拖掉；
+        该仓没有合并任务时回退到全需求最后合入时间。"""
         if r.status != "online":
             return {}
-        merged_times = [
-            t.merged_at or t.updated_at
-            for t, outcome in zip(r_tasks, r_outcomes)
-            if outcome == "merged"
-        ]
-        if not merged_times:
+        merged_by_system: dict[int, datetime] = {}
+        for t, outcome in zip(r_tasks, r_outcomes):
+            if outcome != "merged":
+                continue
+            merged_at = t.merged_at or t.updated_at
+            sid = t.system_id or r.system_id
+            if sid not in merged_by_system or merged_at > merged_by_system[sid]:
+                merged_by_system[sid] = merged_at
+        if not merged_by_system:
             return {}
-        last_merge = max(merged_times)
+        fallback_merge = max(merged_by_system.values())
         systems = (
             {r.system_id}
             | set(rel_systems.get(r.id, []))
@@ -335,6 +341,7 @@ async def workbench(
         )
         found: dict[int, DeployEvent] = {}
         for sid in systems:
+            last_merge = merged_by_system.get(sid, fallback_merge)
             for ev in deploys.get(sid, []):
                 if ev.deployed_at < last_merge:
                     break  # 每个系统按部署时间倒序，后面只会更早
