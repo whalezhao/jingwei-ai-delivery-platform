@@ -1453,6 +1453,7 @@ export const en = {
       yamlCopyFailed: "Copy failed",
       yamlEdit: "Edit",
       yamlDone: "Done",
+      yamlStepUnmatched: "Step not located in YAML",
       aiContinue: "Continue from here",
       aiContinuePrompt: "Continue with the remaining steps; do not change the existing ones",
       aiLocked: "The model changed verified steps, so this result was discarded",

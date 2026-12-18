@@ -1,0 +1,1284 @@
+{
+  "base": "http://localhost:5173",
+  "url": "http://localhost:5173/qa/cases/c7c8f2f1-a499-4abf-a9c7-35097ec6d84f/ai",
+  "viewports": {
+    "1280x960": {
+      "initial": {
+        "pairs": [
+          {
+            "step": "0:0",
+            "bubbleTop": 384.38,
+            "bubbleBottom": 607.38,
+            "yamlTop": 384.38,
+            "yamlBottom": 607.38,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:1",
+            "bubbleTop": 619.38,
+            "bubbleBottom": 945.75,
+            "yamlTop": 619.38,
+            "yamlBottom": 945.75,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:2",
+            "bubbleTop": 957.75,
+            "bubbleBottom": 1310.25,
+            "yamlTop": 957.75,
+            "yamlBottom": 1310.25,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:3",
+            "bubbleTop": 1322.25,
+            "bubbleBottom": 1648.63,
+            "yamlTop": 1322.25,
+            "yamlBottom": 1648.63,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          }
+        ],
+        "allBlocks": [
+          {
+            "step": null,
+            "h": 72.5,
+            "top": 234.88
+          },
+          {
+            "step": null,
+            "h": 53,
+            "top": 319.38
+          },
+          {
+            "step": "0:0",
+            "h": 223,
+            "top": 384.38
+          },
+          {
+            "step": "0:1",
+            "h": 326.38,
+            "top": 619.38
+          },
+          {
+            "step": "0:2",
+            "h": 352.5,
+            "top": 957.75
+          },
+          {
+            "step": "0:3",
+            "h": 326.38,
+            "top": 1322.25
+          }
+        ],
+        "bubbleCount": 4,
+        "yamlBlockCount": 6,
+        "scrollBox": {
+          "scrollHeight": 1438,
+          "clientHeight": 689,
+          "scrollTop": 0,
+          "overflowY": "auto"
+        },
+        "yamlScrollOwnScroll": {
+          "scrollHeight": 1414,
+          "clientHeight": 1414,
+          "overflowY": "visible"
+        },
+        "panelRect": {
+          "top": 132.4,
+          "height": 780.7,
+          "width": 398
+        },
+        "colWidths": {
+          "steps": 193,
+          "yaml": 193,
+          "headerTopDiff": 0
+        },
+        "headerBtns": [
+          {
+            "text": "",
+            "w": 20,
+            "h": 20
+          },
+          {
+            "text": "",
+            "w": 20,
+            "h": 20
+          },
+          {
+            "text": "复制",
+            "w": 50,
+            "h": 20.5
+          },
+          {
+            "text": "编辑",
+            "w": 50,
+            "h": 20.5
+          }
+        ],
+        "headerWrapped": false,
+        "docScrollWidth": 1280,
+        "innerWidth": 1280
+      },
+      "errors": [],
+      "afterScroll": {
+        "pairs": [
+          {
+            "step": "0:0",
+            "bubbleTop": 152.38,
+            "bubbleBottom": 375.38,
+            "yamlTop": 152.38,
+            "yamlBottom": 375.38,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:1",
+            "bubbleTop": 387.38,
+            "bubbleBottom": 713.75,
+            "yamlTop": 387.38,
+            "yamlBottom": 713.75,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:2",
+            "bubbleTop": 725.75,
+            "bubbleBottom": 1078.25,
+            "yamlTop": 725.75,
+            "yamlBottom": 1078.25,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:3",
+            "bubbleTop": 1090.25,
+            "bubbleBottom": 1416.63,
+            "yamlTop": 1090.25,
+            "yamlBottom": 1416.63,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          }
+        ],
+        "allBlocks": [
+          {
+            "step": null,
+            "h": 72.5,
+            "top": 2.88
+          },
+          {
+            "step": null,
+            "h": 53,
+            "top": 87.38
+          },
+          {
+            "step": "0:0",
+            "h": 223,
+            "top": 152.38
+          },
+          {
+            "step": "0:1",
+            "h": 326.38,
+            "top": 387.38
+          },
+          {
+            "step": "0:2",
+            "h": 352.5,
+            "top": 725.75
+          },
+          {
+            "step": "0:3",
+            "h": 326.38,
+            "top": 1090.25
+          }
+        ],
+        "bubbleCount": 4,
+        "yamlBlockCount": 6,
+        "scrollBox": {
+          "scrollHeight": 1438,
+          "clientHeight": 689,
+          "scrollTop": 180,
+          "overflowY": "auto"
+        },
+        "yamlScrollOwnScroll": {
+          "scrollHeight": 1414,
+          "clientHeight": 1414,
+          "overflowY": "visible"
+        },
+        "panelRect": {
+          "top": 80.4,
+          "height": 780.7,
+          "width": 398
+        },
+        "colWidths": {
+          "steps": 193,
+          "yaml": 193,
+          "headerTopDiff": 0
+        },
+        "headerBtns": [
+          {
+            "text": "",
+            "w": 20,
+            "h": 20
+          },
+          {
+            "text": "",
+            "w": 20,
+            "h": 20
+          },
+          {
+            "text": "复制",
+            "w": 50,
+            "h": 20.5
+          },
+          {
+            "text": "编辑",
+            "w": 50,
+            "h": 20.5
+          }
+        ],
+        "headerWrapped": false,
+        "docScrollWidth": 1280,
+        "innerWidth": 1280
+      },
+      "afterFontChange": {
+        "pairs": [
+          {
+            "step": "0:0",
+            "bubbleTop": 348.63,
+            "bubbleBottom": 571.63,
+            "yamlTop": 348.63,
+            "yamlBottom": 571.63,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:1",
+            "bubbleTop": 583.63,
+            "bubbleBottom": 910,
+            "yamlTop": 583.63,
+            "yamlBottom": 910,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:2",
+            "bubbleTop": 922,
+            "bubbleBottom": 1274.5,
+            "yamlTop": 922,
+            "yamlBottom": 1274.5,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:3",
+            "bubbleTop": 1286.5,
+            "bubbleBottom": 1612.88,
+            "yamlTop": 1286.5,
+            "yamlBottom": 1612.88,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          }
+        ],
+        "allBlocks": [
+          {
+            "step": null,
+            "h": 82.25,
+            "top": 182.88
+          },
+          {
+            "step": null,
+            "h": 59.5,
+            "top": 277.13
+          },
+          {
+            "step": "0:0",
+            "h": 223,
+            "top": 348.63
+          },
+          {
+            "step": "0:1",
+            "h": 326.38,
+            "top": 583.63
+          },
+          {
+            "step": "0:2",
+            "h": 352.5,
+            "top": 922
+          },
+          {
+            "step": "0:3",
+            "h": 326.38,
+            "top": 1286.5
+          }
+        ],
+        "bubbleCount": 4,
+        "yamlBlockCount": 6,
+        "scrollBox": {
+          "scrollHeight": 1454,
+          "clientHeight": 689,
+          "scrollTop": 0,
+          "overflowY": "auto"
+        },
+        "yamlScrollOwnScroll": {
+          "scrollHeight": 1430,
+          "clientHeight": 1430,
+          "overflowY": "visible"
+        },
+        "panelRect": {
+          "top": 80.4,
+          "height": 780.7,
+          "width": 398
+        },
+        "colWidths": {
+          "steps": 193,
+          "yaml": 193,
+          "headerTopDiff": 0
+        },
+        "headerBtns": [
+          {
+            "text": "",
+            "w": 20,
+            "h": 20
+          },
+          {
+            "text": "",
+            "w": 20,
+            "h": 20
+          },
+          {
+            "text": "复制",
+            "w": 50,
+            "h": 20.5
+          },
+          {
+            "text": "编辑",
+            "w": 50,
+            "h": 20.5
+          }
+        ],
+        "headerWrapped": false,
+        "docScrollWidth": 1280,
+        "innerWidth": 1280
+      },
+      "editMode": {
+        "tag": "TEXTAREA",
+        "visible": true,
+        "width": 398,
+        "panelWidth": 398,
+        "monospace": true
+      },
+      "afterEdit": {
+        "pairs": [
+          {
+            "step": "0:0",
+            "bubbleTop": 364.88,
+            "bubbleBottom": 587.88,
+            "yamlTop": 364.88,
+            "yamlBottom": 587.88,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:1",
+            "bubbleTop": 599.88,
+            "bubbleBottom": 926.25,
+            "yamlTop": 599.88,
+            "yamlBottom": 926.25,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:2",
+            "bubbleTop": 938.25,
+            "bubbleBottom": 1290.75,
+            "yamlTop": 938.25,
+            "yamlBottom": 1290.75,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:3",
+            "bubbleTop": 1302.75,
+            "bubbleBottom": 1629.13,
+            "yamlTop": 1302.75,
+            "yamlBottom": 1629.13,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          }
+        ],
+        "allBlocks": [
+          {
+            "step": null,
+            "h": 92,
+            "top": 182.88
+          },
+          {
+            "step": null,
+            "h": 66,
+            "top": 286.88
+          },
+          {
+            "step": "0:0",
+            "h": 223,
+            "top": 364.88
+          },
+          {
+            "step": "0:1",
+            "h": 326.38,
+            "top": 599.88
+          },
+          {
+            "step": "0:2",
+            "h": 352.5,
+            "top": 938.25
+          },
+          {
+            "step": "0:3",
+            "h": 326.38,
+            "top": 1302.75
+          }
+        ],
+        "bubbleCount": 4,
+        "yamlBlockCount": 6,
+        "scrollBox": {
+          "scrollHeight": 1470,
+          "clientHeight": 689,
+          "scrollTop": 0,
+          "overflowY": "auto"
+        },
+        "yamlScrollOwnScroll": {
+          "scrollHeight": 1446,
+          "clientHeight": 1446,
+          "overflowY": "visible"
+        },
+        "panelRect": {
+          "top": 80.4,
+          "height": 780.7,
+          "width": 398
+        },
+        "colWidths": {
+          "steps": 193,
+          "yaml": 193,
+          "headerTopDiff": 0
+        },
+        "headerBtns": [
+          {
+            "text": "",
+            "w": 20,
+            "h": 20
+          },
+          {
+            "text": "",
+            "w": 20,
+            "h": 20
+          },
+          {
+            "text": "复制",
+            "w": 50,
+            "h": 20.5
+          },
+          {
+            "text": "编辑",
+            "w": 50,
+            "h": 20.5
+          }
+        ],
+        "headerWrapped": false,
+        "docScrollWidth": 1280,
+        "innerWidth": 1280
+      },
+      "modalPreparing": {
+        "overlayVisible": true,
+        "modal": {
+          "top": 57.6,
+          "bottom": 902.4,
+          "height": 844.8,
+          "width": 1232
+        },
+        "iframe": null,
+        "iframeInViewport": false,
+        "iframeAboveFooter": null,
+        "iframeHeightAtLeast320": false,
+        "bodyScroll": {
+          "scrollHeight": 719,
+          "clientHeight": 719,
+          "overflowY": "hidden",
+          "scrolls": false
+        },
+        "footer": {
+          "top": 852.4,
+          "bottom": 901.4,
+          "inViewport": true
+        },
+        "closeVisible": true,
+        "terminateVisible": true,
+        "promptText": "页面加载完成，显示缓存中心监控标题",
+        "promptItems": 0,
+        "viewport": {
+          "w": 1280,
+          "h": 960
+        }
+      },
+      "modalReady": {
+        "overlayVisible": true,
+        "modal": {
+          "top": 57.6,
+          "bottom": 902.4,
+          "height": 844.8,
+          "width": 1232
+        },
+        "iframe": {
+          "top": 173.6,
+          "bottom": 841.4,
+          "left": 352,
+          "right": 1238,
+          "width": 886,
+          "height": 667.8
+        },
+        "iframeInViewport": true,
+        "iframeAboveFooter": true,
+        "iframeHeightAtLeast320": true,
+        "bodyScroll": {
+          "scrollHeight": 719,
+          "clientHeight": 719,
+          "overflowY": "hidden",
+          "scrolls": false
+        },
+        "footer": {
+          "top": 852.4,
+          "bottom": 901.4,
+          "inViewport": true
+        },
+        "closeVisible": true,
+        "terminateVisible": true,
+        "promptText": "页面加载完成，显示缓存中心监控标题",
+        "promptItems": 1,
+        "viewport": {
+          "w": 1280,
+          "h": 960
+        }
+      },
+      "modalReadyLater": {
+        "overlayVisible": true,
+        "modal": {
+          "top": 57.6,
+          "bottom": 902.4,
+          "height": 844.8,
+          "width": 1232
+        },
+        "iframe": {
+          "top": 173.6,
+          "bottom": 841.4,
+          "left": 352,
+          "right": 1238,
+          "width": 886,
+          "height": 667.8
+        },
+        "iframeInViewport": true,
+        "iframeAboveFooter": true,
+        "iframeHeightAtLeast320": true,
+        "bodyScroll": {
+          "scrollHeight": 719,
+          "clientHeight": 719,
+          "overflowY": "hidden",
+          "scrolls": false
+        },
+        "footer": {
+          "top": 852.4,
+          "bottom": 901.4,
+          "inViewport": true
+        },
+        "closeVisible": true,
+        "terminateVisible": true,
+        "promptText": "页面加载完成，显示缓存中心监控标题",
+        "promptItems": 1,
+        "viewport": {
+          "w": 1280,
+          "h": 960
+        }
+      },
+      "terminateClosed": true
+    },
+    "1440x900": {
+      "initial": {
+        "pairs": [
+          {
+            "step": "0:0",
+            "bubbleTop": 336.38,
+            "bubbleBottom": 496,
+            "yamlTop": 336.38,
+            "yamlBottom": 496,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:1",
+            "bubbleTop": 508,
+            "bubbleBottom": 766.38,
+            "yamlTop": 508,
+            "yamlBottom": 766.38,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:2",
+            "bubbleTop": 778.38,
+            "bubbleBottom": 1051,
+            "yamlTop": 778.38,
+            "yamlBottom": 1051,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:3",
+            "bubbleTop": 1063,
+            "bubbleBottom": 1321.38,
+            "yamlTop": 1063,
+            "yamlBottom": 1321.38,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          }
+        ],
+        "allBlocks": [
+          {
+            "step": null,
+            "h": 72.5,
+            "top": 186.88
+          },
+          {
+            "step": null,
+            "h": 53,
+            "top": 271.38
+          },
+          {
+            "step": "0:0",
+            "h": 159.63,
+            "top": 336.38
+          },
+          {
+            "step": "0:1",
+            "h": 258.38,
+            "top": 508
+          },
+          {
+            "step": "0:2",
+            "h": 272.63,
+            "top": 778.38
+          },
+          {
+            "step": "0:3",
+            "h": 258.38,
+            "top": 1063
+          }
+        ],
+        "bubbleCount": 4,
+        "yamlBlockCount": 6,
+        "scrollBox": {
+          "scrollHeight": 1159,
+          "clientHeight": 646,
+          "scrollTop": 0,
+          "overflowY": "auto"
+        },
+        "yamlScrollOwnScroll": {
+          "scrollHeight": 1135,
+          "clientHeight": 1135,
+          "overflowY": "visible"
+        },
+        "panelRect": {
+          "top": 131.4,
+          "height": 690.5,
+          "width": 558
+        },
+        "colWidths": {
+          "steps": 273,
+          "yaml": 273,
+          "headerTopDiff": 0
+        },
+        "headerBtns": [
+          {
+            "text": "",
+            "w": 20,
+            "h": 20
+          },
+          {
+            "text": "",
+            "w": 20,
+            "h": 20
+          },
+          {
+            "text": "复制",
+            "w": 50,
+            "h": 20.5
+          },
+          {
+            "text": "编辑",
+            "w": 50,
+            "h": 20.5
+          }
+        ],
+        "headerWrapped": false,
+        "docScrollWidth": 1440,
+        "innerWidth": 1440
+      },
+      "errors": [],
+      "afterScroll": {
+        "pairs": [
+          {
+            "step": "0:0",
+            "bubbleTop": 112.38,
+            "bubbleBottom": 272,
+            "yamlTop": 112.38,
+            "yamlBottom": 272,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:1",
+            "bubbleTop": 284,
+            "bubbleBottom": 542.38,
+            "yamlTop": 284,
+            "yamlBottom": 542.38,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:2",
+            "bubbleTop": 554.38,
+            "bubbleBottom": 827,
+            "yamlTop": 554.38,
+            "yamlBottom": 827,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:3",
+            "bubbleTop": 839,
+            "bubbleBottom": 1097.38,
+            "yamlTop": 839,
+            "yamlBottom": 1097.38,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          }
+        ],
+        "allBlocks": [
+          {
+            "step": null,
+            "h": 72.5,
+            "top": -37.13
+          },
+          {
+            "step": null,
+            "h": 53,
+            "top": 47.38
+          },
+          {
+            "step": "0:0",
+            "h": 159.63,
+            "top": 112.38
+          },
+          {
+            "step": "0:1",
+            "h": 258.38,
+            "top": 284
+          },
+          {
+            "step": "0:2",
+            "h": 272.63,
+            "top": 554.38
+          },
+          {
+            "step": "0:3",
+            "h": 258.38,
+            "top": 839
+          }
+        ],
+        "bubbleCount": 4,
+        "yamlBlockCount": 6,
+        "scrollBox": {
+          "scrollHeight": 1159,
+          "clientHeight": 646,
+          "scrollTop": 180,
+          "overflowY": "auto"
+        },
+        "yamlScrollOwnScroll": {
+          "scrollHeight": 1135,
+          "clientHeight": 1135,
+          "overflowY": "visible"
+        },
+        "panelRect": {
+          "top": 87.4,
+          "height": 690.5,
+          "width": 558
+        },
+        "colWidths": {
+          "steps": 273,
+          "yaml": 273,
+          "headerTopDiff": 0
+        },
+        "headerBtns": [
+          {
+            "text": "",
+            "w": 20,
+            "h": 20
+          },
+          {
+            "text": "",
+            "w": 20,
+            "h": 20
+          },
+          {
+            "text": "复制",
+            "w": 50,
+            "h": 20.5
+          },
+          {
+            "text": "编辑",
+            "w": 50,
+            "h": 20.5
+          }
+        ],
+        "headerWrapped": false,
+        "docScrollWidth": 1440,
+        "innerWidth": 1440
+      },
+      "afterFontChange": {
+        "pairs": [
+          {
+            "step": "0:0",
+            "bubbleTop": 308.63,
+            "bubbleBottom": 468.25,
+            "yamlTop": 308.63,
+            "yamlBottom": 468.25,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:1",
+            "bubbleTop": 480.25,
+            "bubbleBottom": 738.63,
+            "yamlTop": 480.25,
+            "yamlBottom": 738.63,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:2",
+            "bubbleTop": 750.63,
+            "bubbleBottom": 1023.25,
+            "yamlTop": 750.63,
+            "yamlBottom": 1023.25,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:3",
+            "bubbleTop": 1035.25,
+            "bubbleBottom": 1293.63,
+            "yamlTop": 1035.25,
+            "yamlBottom": 1293.63,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          }
+        ],
+        "allBlocks": [
+          {
+            "step": null,
+            "h": 82.25,
+            "top": 142.88
+          },
+          {
+            "step": null,
+            "h": 59.5,
+            "top": 237.13
+          },
+          {
+            "step": "0:0",
+            "h": 159.63,
+            "top": 308.63
+          },
+          {
+            "step": "0:1",
+            "h": 258.38,
+            "top": 480.25
+          },
+          {
+            "step": "0:2",
+            "h": 272.63,
+            "top": 750.63
+          },
+          {
+            "step": "0:3",
+            "h": 258.38,
+            "top": 1035.25
+          }
+        ],
+        "bubbleCount": 4,
+        "yamlBlockCount": 6,
+        "scrollBox": {
+          "scrollHeight": 1175,
+          "clientHeight": 646,
+          "scrollTop": 0,
+          "overflowY": "auto"
+        },
+        "yamlScrollOwnScroll": {
+          "scrollHeight": 1151,
+          "clientHeight": 1151,
+          "overflowY": "visible"
+        },
+        "panelRect": {
+          "top": 87.4,
+          "height": 690.5,
+          "width": 558
+        },
+        "colWidths": {
+          "steps": 273,
+          "yaml": 273,
+          "headerTopDiff": 0
+        },
+        "headerBtns": [
+          {
+            "text": "",
+            "w": 20,
+            "h": 20
+          },
+          {
+            "text": "",
+            "w": 20,
+            "h": 20
+          },
+          {
+            "text": "复制",
+            "w": 50,
+            "h": 20.5
+          },
+          {
+            "text": "编辑",
+            "w": 50,
+            "h": 20.5
+          }
+        ],
+        "headerWrapped": false,
+        "docScrollWidth": 1440,
+        "innerWidth": 1440
+      },
+      "editMode": {
+        "tag": "TEXTAREA",
+        "visible": true,
+        "width": 558,
+        "panelWidth": 558,
+        "monospace": true
+      },
+      "afterEdit": {
+        "pairs": [
+          {
+            "step": "0:0",
+            "bubbleTop": 324.88,
+            "bubbleBottom": 496.88,
+            "yamlTop": 324.88,
+            "yamlBottom": 496.88,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:1",
+            "bubbleTop": 508.88,
+            "bubbleBottom": 767.25,
+            "yamlTop": 508.88,
+            "yamlBottom": 767.25,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:2",
+            "bubbleTop": 779.25,
+            "bubbleBottom": 1051.88,
+            "yamlTop": 779.25,
+            "yamlBottom": 1051.88,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          },
+          {
+            "step": "0:3",
+            "bubbleTop": 1063.88,
+            "bubbleBottom": 1322.25,
+            "yamlTop": 1063.88,
+            "yamlBottom": 1322.25,
+            "topDiff": 0,
+            "bottomDiff": 0,
+            "heightDiff": 0
+          }
+        ],
+        "allBlocks": [
+          {
+            "step": null,
+            "h": 92,
+            "top": 142.88
+          },
+          {
+            "step": null,
+            "h": 66,
+            "top": 246.88
+          },
+          {
+            "step": "0:0",
+            "h": 172,
+            "top": 324.88
+          },
+          {
+            "step": "0:1",
+            "h": 258.38,
+            "top": 508.88
+          },
+          {
+            "step": "0:2",
+            "h": 272.63,
+            "top": 779.25
+          },
+          {
+            "step": "0:3",
+            "h": 258.38,
+            "top": 1063.88
+          }
+        ],
+        "bubbleCount": 4,
+        "yamlBlockCount": 6,
+        "scrollBox": {
+          "scrollHeight": 1203,
+          "clientHeight": 646,
+          "scrollTop": 0,
+          "overflowY": "auto"
+        },
+        "yamlScrollOwnScroll": {
+          "scrollHeight": 1179,
+          "clientHeight": 1179,
+          "overflowY": "visible"
+        },
+        "panelRect": {
+          "top": 87.4,
+          "height": 690.5,
+          "width": 558
+        },
+        "colWidths": {
+          "steps": 273,
+          "yaml": 273,
+          "headerTopDiff": 0
+        },
+        "headerBtns": [
+          {
+            "text": "",
+            "w": 20,
+            "h": 20
+          },
+          {
+            "text": "",
+            "w": 20,
+            "h": 20
+          },
+          {
+            "text": "复制",
+            "w": 50,
+            "h": 20.5
+          },
+          {
+            "text": "编辑",
+            "w": 50,
+            "h": 20.5
+          }
+        ],
+        "headerWrapped": false,
+        "docScrollWidth": 1440,
+        "innerWidth": 1440
+      },
+      "modalPreparing": {
+        "overlayVisible": true,
+        "modal": {
+          "top": 54,
+          "bottom": 846,
+          "height": 792,
+          "width": 1280
+        },
+        "iframe": null,
+        "iframeInViewport": false,
+        "iframeAboveFooter": null,
+        "iframeHeightAtLeast320": false,
+        "bodyScroll": {
+          "scrollHeight": 667,
+          "clientHeight": 667,
+          "overflowY": "hidden",
+          "scrolls": false
+        },
+        "footer": {
+          "top": 796,
+          "bottom": 845,
+          "inViewport": true
+        },
+        "closeVisible": true,
+        "terminateVisible": true,
+        "promptText": "页面加载完成，显示缓存中心监控标题",
+        "promptItems": 0,
+        "viewport": {
+          "w": 1440,
+          "h": 900
+        }
+      },
+      "modalReady": {
+        "overlayVisible": true,
+        "modal": {
+          "top": 54,
+          "bottom": 846,
+          "height": 792,
+          "width": 1280
+        },
+        "iframe": {
+          "top": 170,
+          "bottom": 785,
+          "left": 408,
+          "right": 1342,
+          "width": 934,
+          "height": 615
+        },
+        "iframeInViewport": true,
+        "iframeAboveFooter": true,
+        "iframeHeightAtLeast320": true,
+        "bodyScroll": {
+          "scrollHeight": 667,
+          "clientHeight": 667,
+          "overflowY": "hidden",
+          "scrolls": false
+        },
+        "footer": {
+          "top": 796,
+          "bottom": 845,
+          "inViewport": true
+        },
+        "closeVisible": true,
+        "terminateVisible": true,
+        "promptText": "页面加载完成，显示缓存中心监控标题",
+        "promptItems": 1,
+        "viewport": {
+          "w": 1440,
+          "h": 900
+        }
+      },
+      "modalReadyLater": {
+        "overlayVisible": true,
+        "modal": {
+          "top": 54,
+          "bottom": 846,
+          "height": 792,
+          "width": 1280
+        },
+        "iframe": {
+          "top": 170,
+          "bottom": 785,
+          "left": 408,
+          "right": 1342,
+          "width": 934,
+          "height": 615
+        },
+        "iframeInViewport": true,
+        "iframeAboveFooter": true,
+        "iframeHeightAtLeast320": true,
+        "bodyScroll": {
+          "scrollHeight": 667,
+          "clientHeight": 667,
+          "overflowY": "hidden",
+          "scrolls": false
+        },
+        "footer": {
+          "top": 796,
+          "bottom": 845,
+          "inViewport": true
+        },
+        "closeVisible": true,
+        "terminateVisible": true,
+        "promptText": "页面加载完成，显示缓存中心监控标题",
+        "promptItems": 1,
+        "viewport": {
+          "w": 1440,
+          "h": 900
+        }
+      },
+      "terminateClosed": true
+    }
+  },
+  "note": "web served by Vite dev server (worktree build); API proxied to localhost:8180, QA API localhost:8100",
+  "mobile700": {
+    "rows": [
+      {
+        "step": "0:0",
+        "bubbleBottom": 964,
+        "yamlTop": 972,
+        "gap": 8,
+        "bubbleLeft": 50,
+        "yamlLeft": 50,
+        "stacked": true
+      },
+      {
+        "step": "0:1",
+        "bubbleBottom": 1360.8,
+        "yamlTop": 1368.8,
+        "gap": 8,
+        "bubbleLeft": 50,
+        "yamlLeft": 50,
+        "stacked": true
+      },
+      {
+        "step": "0:2",
+        "bubbleBottom": 1792.9,
+        "yamlTop": 1800.9,
+        "gap": 8,
+        "bubbleLeft": 50,
+        "yamlLeft": 50,
+        "stacked": true
+      },
+      {
+        "step": "0:3",
+        "bubbleBottom": 2228.6,
+        "yamlTop": 2236.6,
+        "gap": 8,
+        "bubbleLeft": 50,
+        "yamlLeft": 50,
+        "stacked": true
+      }
+    ],
+    "allStacked": true,
+    "scrollWidth": 700,
+    "innerWidth": 700
+  }
+}

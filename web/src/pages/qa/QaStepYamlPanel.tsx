@@ -1,5 +1,5 @@
-/** AI 用例草稿页的两列预览：左列步骤气泡、右列等宽 YAML，两列滚动位置按比例同步。 */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+/** AI 用例草稿页的步骤 / YAML 对照视图：按 YAML 节点成对成行，同一行左右等高，共用一个滚动容器。 */
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Bug, Check, Copy, FileCode2, ListChecks, Minus, Plus, SquarePen } from "lucide-react";
 import { toast } from "../../ui/toast";
@@ -153,6 +153,125 @@ interface Props {
   debugDisabled?: boolean;
 }
 
+function StepBubble({
+  step,
+  tone,
+  blockLines,
+  onStepOptionChange,
+  onDebugStep,
+  debugDisabled,
+}: {
+  step: Step;
+  tone: number;
+  blockLines: string[];
+  onStepOptionChange: (step: Step, patch: StepOption) => void;
+  onDebugStep: (step: Step) => void;
+  debugDisabled?: boolean;
+}) {
+  const { t } = useTranslation();
+  const palette = STEP_TONES[tone % STEP_TONES.length];
+  const nodeLabel = NODE_LABELS[step.kind];
+  const label = nodeLabel ? t(nodeLabel[0]) : step.kind;
+  const opt = parseStepOptions(step.kind, blockLines);
+  return (
+    <article
+      data-testid="qa-step-bubble"
+      data-step={`${step.case_index}:${step.index}`}
+      className="min-w-0 rounded-2xl rounded-tl-sm border border-border bg-card px-3 py-2.5 shadow-sm"
+      style={{ borderLeft: `3px solid ${palette.line}` }}
+    >
+      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+        <span className="font-semibold text-foreground">
+          {t("qa.case.aiStepNo", { n: step.index + 1 })}
+        </span>
+        <span
+          className="rounded-full px-1.5 py-0.5 font-mono text-[10.5px] text-foreground/80"
+          style={{ background: `${palette.line}26` }}
+        >
+          {step.kind}
+        </span>
+        <span className="text-muted-foreground">{label}</span>
+        <button
+          type="button"
+          data-testid="qa-step-debug"
+          onClick={() => onDebugStep(step)}
+          disabled={debugDisabled}
+          title={t("qa.case.debugStepTitle")}
+          className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-primary transition-colors hover:border-primary/40 hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <Bug className="size-3" />
+          {t("qa.case.debugStep")}
+        </button>
+      </div>
+      <div className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-foreground">
+        {step.text}
+      </div>
+      <StepOptionsForm
+        kind={step.kind}
+        opt={opt}
+        onChange={(patch) => onStepOptionChange(step, patch)}
+      />
+    </article>
+  );
+}
+
+function YamlBlock({
+  lines,
+  tone,
+  step,
+  fontSize,
+}: {
+  lines: { no: number; text: string }[];
+  tone?: number;
+  step?: Step;
+  fontSize: number;
+}) {
+  const { t } = useTranslation();
+  const palette = tone != null ? STEP_TONES[tone % STEP_TONES.length] : null;
+  return (
+    <div
+      data-testid="qa-yaml-block"
+      data-step={step ? `${step.case_index}:${step.index}` : undefined}
+      className="flex min-w-0 flex-col overflow-hidden rounded-lg border border-border/70"
+      style={
+        palette
+          ? {
+              borderLeft: `3px solid ${palette.line}`,
+              background: `${palette.line}12`,
+            }
+          : undefined
+      }
+    >
+      {step && palette && (
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-border/50 px-2.5 py-1 text-[10.5px]">
+          <span className="font-semibold text-foreground">
+            {t("qa.case.aiStepNo", { n: step.index + 1 })}
+          </span>
+          <span
+            className="rounded-full px-1.5 py-0.5 font-mono text-[10px] text-foreground/80"
+            style={{ background: `${palette.line}26` }}
+          >
+            {step.kind}
+          </span>
+        </div>
+      )}
+      <pre
+        className="thin-scroll m-0 min-w-0 overflow-x-auto px-2.5 py-1.5 font-mono leading-relaxed text-foreground"
+        style={{ fontSize }}
+      >
+        {lines.map((l) => (
+          <div key={l.no} className="flex">
+            <span className="mr-3 w-6 shrink-0 select-none text-right text-muted-foreground/60">
+              {l.no}
+            </span>
+            <span className="whitespace-pre">{l.text || " "}</span>
+          </div>
+        ))}
+      </pre>
+    </div>
+  );
+}
+
 export default function QaStepYamlPanel({
   yaml,
   steps,
@@ -166,61 +285,37 @@ export default function QaStepYamlPanel({
   const [editing, setEditing] = useState(false);
   const [fontSize, setFontSize] = useState(12);
   const [copied, setCopied] = useState(false);
-  const stepsRef = useRef<HTMLDivElement>(null);
-  const yamlRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const scrollLock = useRef<"steps" | "yaml" | null>(null);
-  const lockTimer = useRef<number | null>(null);
 
   /* 每个步骤在 steps 里的下标就是它在 YAML 着色里的 tone 号 */
-  const groups = useMemo(() => {
-    const result: { caseIndex: number; caseName: string; items: { step: Step; tone: number }[] }[] = [];
-    const byCase = new Map<number, (typeof result)[number]>();
-    steps.forEach((step, i) => {
-      let group = byCase.get(step.case_index);
-      if (!group) {
-        group = { caseIndex: step.case_index, caseName: step.case || "", items: [] };
-        byCase.set(step.case_index, group);
-        result.push(group);
-      }
-      group.items.push({ step, tone: i });
-    });
-    return result;
+  const toneByStep = useMemo(() => {
+    const map = new Map<string, number>();
+    steps.forEach((step, i) => map.set(`${step.case_index}:${step.index}`, i));
+    return map;
   }, [steps]);
 
-  const yamlPane = useCallback((): HTMLElement | null => {
-    return editing ? textareaRef.current : yamlRef.current;
-  }, [editing]);
-
-  /** 任一列滚动时，把另一列按可滚动比例同步过去；锁住回写事件避免两边互相抖动。 */
-  const syncScroll = useCallback(
-    (from: "steps" | "yaml") => {
-      const lock = scrollLock.current;
-      if (lock && lock !== from) return;
-      const source = from === "steps" ? stepsRef.current : yamlPane();
-      const target = from === "steps" ? yamlPane() : stepsRef.current;
-      if (!source || !target) return;
-      const sourceMax = source.scrollHeight - source.clientHeight;
-      const targetMax = target.scrollHeight - target.clientHeight;
-      if (sourceMax <= 0 || targetMax <= 0) return;
-      const ratio = Math.max(0, Math.min(1, source.scrollTop / sourceMax));
-      scrollLock.current = from;
-      target.scrollTop = ratio * targetMax;
-      if (lockTimer.current != null) window.clearTimeout(lockTimer.current);
-      lockTimer.current = window.setTimeout(() => {
-        scrollLock.current = null;
-        lockTimer.current = null;
-      }, 80);
-    },
-    [yamlPane],
+  const paired = useMemo(
+    () =>
+      rows.map((row) => {
+        const key = row.step
+          ? `step:${row.step.case_index}:${row.step.index}`
+          : `lines:${row.lines[0]?.no ?? "?"}-${row.lines.length}`;
+        const tone = row.step
+          ? (row.tone ?? toneByStep.get(`${row.step.case_index}:${row.step.index}`) ?? 0)
+          : undefined;
+        return { key, row, tone };
+      }),
+    [rows, toneByStep],
   );
 
-  useEffect(
-    () => () => {
-      if (lockTimer.current != null) window.clearTimeout(lockTimer.current);
-    },
-    [],
-  );
+  /* yamlRows 在步骤数对不上时会退回整块展示；没配上的步骤单独成行，气泡不丢 */
+  const unmatchedSteps = useMemo(() => {
+    const seen = new Set(
+      rows.filter((row) => row.step).map((row) => `${row.step!.case_index}:${row.step!.index}`),
+    );
+    return steps
+      .map((step, tone) => ({ step, tone }))
+      .filter(({ step }) => !seen.has(`${step.case_index}:${step.index}`));
+  }, [rows, steps]);
 
   const copyYaml = async () => {
     try {
@@ -234,118 +329,33 @@ export default function QaStepYamlPanel({
   };
 
   return (
-    <div
-      className="grid gap-3 md:grid-cols-2"
-      data-testid="qa-step-yaml-panel"
-    >
-      {/* 左列：步骤气泡 */}
-      <section
-        className="flex min-w-0 flex-col overflow-hidden rounded-lg border border-border bg-background/40"
-        data-testid="qa-steps-col"
-        aria-label={t("qa.case.stepsColTitle")}
-      >
-        <header className="flex items-center gap-1.5 border-b border-border px-3 py-1.5 text-[11px] text-muted-foreground">
-          <ListChecks className="size-3.5" />
+    <div className="flex flex-col gap-2" data-testid="qa-step-yaml-panel">
+      <div className="grid gap-2 md:grid-cols-2 md:gap-3">
+        <section
+          className="flex min-w-0 items-center gap-1.5 rounded-lg border border-border bg-background/40 px-3 py-1.5 text-[11px] text-muted-foreground"
+          data-testid="qa-steps-col"
+          aria-label={t("qa.case.stepsColTitle")}
+        >
+          <ListChecks className="size-3.5 shrink-0" />
           <span>{t("qa.case.stepsColTitle")}</span>
           <span className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[10.5px]">
             {steps.length}
           </span>
-        </header>
-        <div
-          ref={stepsRef}
-          data-testid="qa-steps-scroll"
-          onScroll={() => syncScroll("steps")}
-          className="thin-scroll h-[460px] space-y-3 overflow-y-auto p-3"
+        </section>
+        <section
+          className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border border-border bg-background/40 px-3 py-1.5 text-[11px] text-muted-foreground"
+          data-testid="qa-yaml-col"
+          aria-label={t("qa.case.yamlColTitle")}
         >
-          {groups.map((group) => (
-            <div key={group.caseIndex} className="space-y-2.5">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-                <span className="truncate">
-                  {t("qa.case.aiCaseTitle", {
-                    n: group.caseIndex + 1,
-                    name: group.caseName || "—",
-                  })}
-                </span>
-              </div>
-              {group.items.map(({ step, tone }) => {
-                const palette = STEP_TONES[tone % STEP_TONES.length];
-                const nodeLabel = NODE_LABELS[step.kind];
-                const label = nodeLabel ? t(nodeLabel[0]) : step.kind;
-                const opt = parseStepOptions(
-                  step.kind,
-                  (rows.find(
-                    (row) =>
-                      row.step &&
-                      row.step.case_index === step.case_index &&
-                      row.step.index === step.index,
-                  )?.lines ?? []).map((l) => l.text),
-                );
-                return (
-                  <article
-                    key={`${step.case_index}:${step.index}`}
-                    data-testid="qa-step-bubble"
-                    data-step={`${step.case_index}:${step.index}`}
-                    className="rounded-2xl rounded-tl-sm border border-border bg-card px-3 py-2.5 shadow-sm"
-                    style={{
-                      borderLeft: `3px solid ${palette.line}`,
-                    }}
-                  >
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      <span className="font-semibold text-foreground">
-                        {t("qa.case.aiStepNo", { n: step.index + 1 })}
-                      </span>
-                      <span
-                        className="rounded-full px-1.5 py-0.5 font-mono text-[10.5px] text-foreground/80"
-                        style={{ background: `${palette.line}26` }}
-                      >
-                        {step.kind}
-                      </span>
-                      <span className="text-muted-foreground">{label}</span>
-                      <button
-                        type="button"
-                        data-testid="qa-step-debug"
-                        onClick={() => onDebugStep(step)}
-                        disabled={debugDisabled}
-                        title={t("qa.case.debugStepTitle")}
-                        className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-primary transition-colors hover:border-primary/40 hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <Bug className="size-3" />
-                        {t("qa.case.debugStep")}
-                      </button>
-                    </div>
-                    <div className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-foreground">
-                      {step.text}
-                    </div>
-                    <StepOptionsForm
-                      kind={step.kind}
-                      opt={opt}
-                      onChange={(patch) => onStepOptionChange(step, patch)}
-                    />
-                  </article>
-                );
-              })}
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* 右列：等宽 YAML */}
-      <section
-        className="flex min-w-0 flex-col overflow-hidden rounded-lg border border-border bg-background/40"
-        data-testid="qa-yaml-col"
-        aria-label={t("qa.case.yamlColTitle")}
-      >
-        <header className="flex items-center gap-1.5 border-b border-border px-3 py-1.5 text-[11px] text-muted-foreground">
-          <FileCode2 className="size-3.5" />
-          <span>{t("qa.case.yamlColTitle")}</span>
-          <span className="font-mono">case.yaml</span>
-          <div className="ml-auto flex items-center gap-1">
+          <FileCode2 className="size-3.5 shrink-0" />
+          <span className="shrink-0 whitespace-nowrap">{t("qa.case.yamlColTitle")}</span>
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
             <button
               type="button"
               onClick={() => setFontSize((n) => Math.max(10, n - 1))}
               title={t("qa.case.yamlFontSmaller")}
               aria-label={t("qa.case.yamlFontSmaller")}
-              className="grid size-5 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+              className="grid size-5 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground whitespace-nowrap shrink-0"
             >
               <Minus className="size-3" />
             </button>
@@ -355,7 +365,7 @@ export default function QaStepYamlPanel({
               onClick={() => setFontSize((n) => Math.min(18, n + 1))}
               title={t("qa.case.yamlFontLarger")}
               aria-label={t("qa.case.yamlFontLarger")}
-              className="grid size-5 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+              className="grid size-5 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground whitespace-nowrap shrink-0"
             >
               <Plus className="size-3" />
             </button>
@@ -363,7 +373,7 @@ export default function QaStepYamlPanel({
               type="button"
               onClick={() => void copyYaml()}
               title={t("qa.case.yamlCopy")}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-muted hover:text-foreground whitespace-nowrap shrink-0"
             >
               {copied ? <Check className="size-3 text-success" /> : <Copy className="size-3" />}
               {t("qa.case.yamlCopy")}
@@ -372,7 +382,7 @@ export default function QaStepYamlPanel({
               type="button"
               onClick={() => setEditing((v) => !v)}
               title={editing ? t("qa.case.yamlDone") : t("qa.case.yamlEdit")}
-              className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-muted hover:text-foreground ${
+              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 hover:bg-muted hover:text-foreground ${
                 editing ? "bg-primary/10 text-primary" : ""
               }`}
             >
@@ -380,64 +390,88 @@ export default function QaStepYamlPanel({
               {editing ? t("qa.case.yamlDone") : t("qa.case.yamlEdit")}
             </button>
           </div>
-        </header>
-        {editing ? (
-          <textarea
-            ref={textareaRef}
-            aria-label="case.yaml"
-            data-testid="qa-yaml-editor"
-            value={yaml}
-            onChange={(e) => onYamlChange(e.target.value)}
-            onScroll={() => syncScroll("yaml")}
-            spellCheck={false}
-            className="thin-scroll h-[460px] w-full resize-none border-0 bg-background px-3 py-2.5 font-mono leading-relaxed text-foreground outline-none"
-            style={{ fontSize }}
-          />
-        ) : (
-          <div
-            ref={yamlRef}
-            data-testid="qa-yaml-scroll"
-            onScroll={() => syncScroll("yaml")}
-            className="thin-scroll h-[460px] space-y-1.5 overflow-auto p-2"
-          >
-            {rows.map((row, i) => {
-              const palette = row.tone != null ? STEP_TONES[row.tone % STEP_TONES.length] : null;
-              return (
-                <div
-                  key={i}
-                  data-testid="qa-yaml-block"
-                  data-step={
-                    row.step ? `${row.step.case_index}:${row.step.index}` : undefined
-                  }
-                  className="overflow-x-auto rounded-lg border border-border/70"
-                  style={
-                    palette
-                      ? {
-                          borderLeft: `3px solid ${palette.line}`,
-                          background: `${palette.line}12`,
-                        }
-                      : undefined
-                  }
-                >
-                  <pre
-                    className="m-0 px-2.5 py-1.5 font-mono leading-relaxed text-foreground"
-                    style={{ fontSize }}
-                  >
-                    {row.lines.map((l) => (
-                      <div key={l.no} className="flex">
-                        <span className="mr-3 w-6 shrink-0 select-none text-right text-muted-foreground/60">
-                          {l.no}
-                        </span>
-                        <span className="whitespace-pre">{l.text || " "}</span>
-                      </div>
-                    ))}
-                  </pre>
+        </section>
+      </div>
+
+      {editing ? (
+        <textarea
+          aria-label="case.yaml"
+          data-testid="qa-yaml-editor"
+          value={yaml}
+          onChange={(e) => onYamlChange(e.target.value)}
+          spellCheck={false}
+          className="thin-scroll block h-[min(60vh,560px)] w-full resize-y rounded-lg border border-border bg-background px-3 py-2.5 font-mono leading-relaxed text-foreground outline-none"
+          style={{ fontSize }}
+        />
+      ) : (
+        /* 单滚动容器：左右行天然同步，不再按比例对齐两列 */
+        <div
+          data-testid="qa-steps-scroll"
+          className="thin-scroll max-h-[min(72vh,720px)] overflow-y-auto rounded-lg border border-border bg-background/40 p-3"
+        >
+          <div data-testid="qa-yaml-scroll" className="space-y-3">
+            {paired.map(({ key, row, tone }) => (
+              <div
+                key={key}
+                className="grid items-stretch gap-2 md:grid-cols-2 md:gap-3"
+              >
+                {row.step ? (
+                  <StepBubble
+                    step={row.step}
+                    tone={tone ?? 0}
+                    blockLines={row.lines.map((l) => l.text)}
+                    onStepOptionChange={onStepOptionChange}
+                    onDebugStep={onDebugStep}
+                    debugDisabled={debugDisabled}
+                  />
+                ) : (
+                  <div className="flex min-w-0 flex-col justify-center gap-0.5 rounded-lg border border-dashed border-border/70 px-3 py-2 text-[11px] text-muted-foreground">
+                    {row.caseName ? (
+                      <span className="truncate font-medium text-foreground/80">
+                        {t("qa.case.aiCaseTitle", {
+                          n: (row.caseIndex ?? 0) + 1,
+                          name: row.caseName,
+                        })}
+                      </span>
+                    ) : (
+                      <span className="font-mono text-[10.5px]">
+                        {t("qa.case.yamlColTitle")} · L{row.lines[0]?.no ?? "?"}
+                        {row.lines.length > 1
+                          ? `–${row.lines[row.lines.length - 1]?.no ?? "?"}`
+                          : ""}
+                      </span>
+                    )}
+                  </div>
+                )}
+                <YamlBlock
+                  lines={row.lines}
+                  tone={tone}
+                  step={row.step}
+                  fontSize={fontSize}
+                />
+              </div>
+            ))}
+            {unmatchedSteps.map(({ step, tone }) => (
+              <div
+                key={`unmatched:${step.case_index}:${step.index}`}
+                className="grid items-stretch gap-2 md:grid-cols-2 md:gap-3"
+              >
+                <StepBubble
+                  step={step}
+                  tone={tone}
+                  blockLines={[]}
+                  onStepOptionChange={onStepOptionChange}
+                  onDebugStep={onDebugStep}
+                  debugDisabled={debugDisabled}
+                />
+                <div className="flex min-h-[60px] min-w-0 items-center rounded-lg border border-dashed border-border/70 px-3 text-[11px] text-muted-foreground">
+                  {t("qa.case.yamlStepUnmatched")}
                 </div>
-              );
-            })}
+              </div>
+            ))}
           </div>
-        )}
-      </section>
+        </div>
+      )}
     </div>
   );
 }

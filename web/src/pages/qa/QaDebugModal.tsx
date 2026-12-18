@@ -380,9 +380,9 @@ export default function QaDebugModal({
         aria-modal="true"
         aria-label={t("qa.case.debugTitle")}
         data-testid="qa-debug-modal"
-        className="flex h-[82vh] max-h-[880px] min-h-[420px] w-full max-w-[1200px] flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl"
+        className="flex h-[min(88vh,900px)] min-h-[420px] w-full max-w-[1280px] flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl"
       >
-        <header className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-3">
+        <header className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
           <Bug className="size-4 text-primary" />
           <h2 className="m-0 text-[14px] font-semibold text-foreground">
             {t("qa.case.debugTitle")}
@@ -398,194 +398,203 @@ export default function QaDebugModal({
           </button>
         </header>
 
-        <div className="flex shrink-0 flex-col gap-1 border-b border-border px-4 py-2.5 text-[12px] text-muted-foreground">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span>
-              {t("qa.case.debugFeature")}：<span className="text-foreground">{featureName || "—"}</span>
-            </span>
-            <span>
-              {t("qa.case.aiNameLabel")}：<span className="text-foreground">{caseTitle || "—"}</span>
-            </span>
-            <span>
-              {t("qa.case.debugCase")}：<span className="text-foreground">{caseName || "—"}</span>
-            </span>
-            <span>
-              {t("qa.case.debugStepNo", { n: stepNo })}
-            </span>
-            <span className="truncate">
-              {t("qa.case.debugPage")}：<span className="font-mono text-foreground">{pageUrl || "—"}</span>
-            </span>
-          </div>
-          <div className="text-[12.5px] text-foreground" data-testid="qa-debug-prompt">
-            {prompt}
-          </div>
+        {/* 元信息压成一行，给下方调试浏览器留足高度 */}
+        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 border-b border-border px-4 py-1.5 text-[11px] text-muted-foreground">
+          <span className="max-w-[240px] truncate" title={featureName}>
+            {t("qa.case.debugFeature")}：
+            <span className="text-foreground">{featureName || "—"}</span>
+          </span>
+          <span className="max-w-[240px] truncate" title={caseTitle}>
+            {t("qa.case.aiNameLabel")}：
+            <span className="text-foreground">{caseTitle || "—"}</span>
+          </span>
+          <span className="max-w-[220px] truncate" title={caseName}>
+            {t("qa.case.debugCase")}：
+            <span className="text-foreground">{caseName || "—"}</span>
+          </span>
+          <span>{t("qa.case.debugStepNo", { n: stepNo })}</span>
+          <span className="min-w-0 truncate" title={pageUrl}>
+            {t("qa.case.debugPage")}：
+            <span className="font-mono text-foreground">{pageUrl || "—"}</span>
+          </span>
         </div>
 
-        {error && (
-          <div
-            role="alert"
-            className="mx-4 mt-3 flex shrink-0 items-start gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2.5 text-[12px] text-danger"
-          >
-            <XCircle className="mt-0.5 size-4 shrink-0" />
-            <div className="min-w-0 flex-1">
-              <div className="font-medium">{t("qa.case.debugFailedTitle")}</div>
-              <div className="mt-0.5 break-words">{error}</div>
-            </div>
-            <button
-              type="button"
-              onClick={() => void releaseMine()}
-              className="shrink-0 rounded-md border border-danger/40 bg-card px-2 py-1 text-[11px] text-danger hover:bg-danger/10"
-            >
-              {t("qa.case.debugReleaseMine")}
-            </button>
-          </div>
-        )}
-        {statusError && (
-          <div
-            role="alert"
-            className="mx-4 mt-3 flex shrink-0 items-center gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-[12px] text-danger"
-          >
-            <XCircle className="size-4 shrink-0" />
-            <span className="min-w-0 flex-1 break-words">
-              {t("qa.case.debugFailedTitle")}：{statusError}
-            </span>
-          </div>
-        )}
-
-        <div className="thin-scroll min-h-0 flex-1 overflow-auto px-4 py-3">
-          {creating && !session && (
-            <div className="flex items-center gap-2 text-[12px] text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" />
-              {t("qa.case.debugPreparing")}
-            </div>
-          )}
-          {preparing && !error && (
-            <div className="mb-2 flex items-center gap-2 rounded-lg bg-muted/50 px-3 py-2 text-[12px] text-muted-foreground">
-              <Loader2 className="size-4 animate-spin" />
-              {t("qa.case.debugPreparing")}
-            </div>
-          )}
-          {failed && !error && (
-            <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-[12px] text-danger">
-              <XCircle className="size-4 shrink-0" />
-              <span className="min-w-0 flex-1">
-                {status?.error || t("qa.case.debugSessionGone")}
-              </span>
-              <button
-                type="button"
-                onClick={() => void createSession(prefix)}
-                className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-foreground hover:border-primary/40"
+        <div className="thin-scroll flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-4 py-2.5 md:flex-row md:overflow-hidden">
+          <aside className="flex min-h-0 min-w-0 flex-col gap-2 md:w-[300px] md:shrink-0">
+            {error && (
+              <div
+                role="alert"
+                className="flex shrink-0 items-start gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-[12px] text-danger"
               >
-                <RotateCw className="size-3" />
-                {t("qa.case.debugRetry")}
-              </button>
-            </div>
-          )}
-          {prefixError && (
-            <div
-              role="alert"
-              className="mb-2 flex items-center gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-[12px] text-danger"
-            >
-              <XCircle className="size-4 shrink-0" />
-              <span className="min-w-0 flex-1 break-words">{prefixError}</span>
-            </div>
-          )}
+                <XCircle className="mt-0.5 size-4 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium">{t("qa.case.debugFailedTitle")}</div>
+                  <div className="mt-0.5 break-words">{error}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void releaseMine()}
+                  className="shrink-0 rounded-md border border-danger/40 bg-card px-2 py-1 text-[11px] text-danger hover:bg-danger/10"
+                >
+                  {t("qa.case.debugReleaseMine")}
+                </button>
+              </div>
+            )}
+            {statusError && (
+              <div
+                role="alert"
+                className="flex shrink-0 items-center gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-[12px] text-danger"
+              >
+                <XCircle className="size-4 shrink-0" />
+                <span className="min-w-0 flex-1 break-words">
+                  {t("qa.case.debugFailedTitle")}：{statusError}
+                </span>
+              </div>
+            )}
+            {creating && !session && (
+              <div className="flex shrink-0 items-center gap-2 rounded-lg bg-muted/50 px-3 py-2 text-[12px] text-muted-foreground">
+                <Loader2 className="size-4 shrink-0 animate-spin" />
+                {t("qa.case.debugPreparing")}
+              </div>
+            )}
+            {preparing && !error && (
+              <div className="flex shrink-0 items-center gap-2 rounded-lg bg-muted/50 px-3 py-2 text-[12px] text-muted-foreground">
+                <Loader2 className="size-4 shrink-0 animate-spin" />
+                {t("qa.case.debugPreparing")}
+              </div>
+            )}
+            {failed && !error && (
+              <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-[12px] text-danger">
+                <XCircle className="size-4 shrink-0" />
+                <span className="min-w-0 flex-1">
+                  {status?.error || t("qa.case.debugSessionGone")}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void createSession(prefix)}
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-foreground hover:border-primary/40"
+                >
+                  <RotateCw className="size-3" />
+                  {t("qa.case.debugRetry")}
+                </button>
+              </div>
+            )}
+            {prefixError && (
+              <div
+                role="alert"
+                className="flex shrink-0 items-center gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-[12px] text-danger"
+              >
+                <XCircle className="size-4 shrink-0" />
+                <span className="min-w-0 flex-1 break-words">{prefixError}</span>
+              </div>
+            )}
 
-          {prompts.length > 0 && (
-            <section className="mb-3 rounded-lg border border-border bg-background/40">
-              <header className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-[11px] text-muted-foreground">
-                <span>{t("qa.case.debugReplay", { n: prompts.length })}</span>
-                {replayRunning && (
-                  <button
-                    type="button"
-                    onClick={stopReplay}
-                    disabled={stopping}
-                    className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-danger hover:bg-danger/10 disabled:opacity-50"
-                  >
-                    <Square className="size-3" />
-                    {t("qa.case.debugStopReplay")}
-                  </button>
-                )}
-                {prefixStopped && resumeFrom !== null && !replayRunning && (
-                  <button
-                    type="button"
-                    onClick={resumeReplay}
-                    className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-primary hover:bg-primary/10"
-                  >
-                    <RotateCw className="size-3" />
-                    {t("qa.case.debugResumeReplay")}
-                  </button>
-                )}
-              </header>
-              <ul className="thin-scroll m-0 max-h-[150px] list-none space-y-0.5 overflow-y-auto p-2">
-                {prompts.map((item, index) => {
-                  const progress = promptProgress[index];
-                  const st = progress?.status;
-                  return (
-                    <li
-                      key={index}
-                      data-testid="qa-debug-prompt-item"
-                      className="flex items-start gap-2 rounded px-1.5 py-1 text-[12px]"
+            <div className="shrink-0 rounded-lg border border-border bg-background/40 px-3 py-2">
+              <div
+                data-testid="qa-debug-prompt"
+                className="thin-scroll max-h-[110px] overflow-y-auto break-words text-[12px] leading-snug text-foreground"
+              >
+                {prompt}
+              </div>
+            </div>
+
+            {prompts.length > 0 && (
+              <section className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-background/40 md:flex-1">
+                <header className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-[11px] text-muted-foreground">
+                  <span>{t("qa.case.debugReplay", { n: prompts.length })}</span>
+                  {replayRunning && (
+                    <button
+                      type="button"
+                      onClick={stopReplay}
+                      disabled={stopping}
+                      className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-danger hover:bg-danger/10 disabled:opacity-50"
                     >
-                      <span className="mt-0.5 w-5 shrink-0 text-right font-mono text-[11px] text-muted-foreground">
-                        {index + 1}
-                      </span>
-                      {st === "start" ? (
-                        <Loader2 className="mt-0.5 size-3.5 shrink-0 animate-spin text-primary" />
-                      ) : st === "ok" ? (
-                        <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-success" />
-                      ) : st === "fail" ? (
-                        <XCircle className="mt-0.5 size-3.5 shrink-0 text-danger" />
-                      ) : st === "skip" || st === "stopped" ? (
-                        <MinusCircle className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-                      ) : (
-                        <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-muted-foreground/40" />
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">
-                            {item.node || item.type}
-                          </span>
-                          <span className="break-words text-foreground">
-                            {item.prompt || item.reason || item.type}
-                          </span>
-                        </div>
-                        {st && (
-                          <div
-                            className={`mt-0.5 text-[11px] ${
-                              st === "fail"
-                                ? "text-danger"
-                                : st === "ok"
-                                  ? "text-success"
-                                  : "text-muted-foreground"
-                            }`}
-                          >
-                            {statusText[st]}
-                            {progress?.error ? ` — ${progress.error}` : ""}
-                          </div>
+                      <Square className="size-3" />
+                      {t("qa.case.debugStopReplay")}
+                    </button>
+                  )}
+                  {prefixStopped && resumeFrom !== null && !replayRunning && (
+                    <button
+                      type="button"
+                      onClick={resumeReplay}
+                      className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-primary hover:bg-primary/10"
+                    >
+                      <RotateCw className="size-3" />
+                      {t("qa.case.debugResumeReplay")}
+                    </button>
+                  )}
+                </header>
+                <ul className="thin-scroll m-0 max-h-[200px] list-none space-y-0.5 overflow-y-auto p-2 md:max-h-none md:min-h-0 md:flex-1">
+                  {prompts.map((item, index) => {
+                    const progress = promptProgress[index];
+                    const st = progress?.status;
+                    return (
+                      <li
+                        key={index}
+                        data-testid="qa-debug-prompt-item"
+                        className="flex items-start gap-2 rounded px-1.5 py-1 text-[12px]"
+                      >
+                        <span className="mt-0.5 w-5 shrink-0 text-right font-mono text-[11px] text-muted-foreground">
+                          {index + 1}
+                        </span>
+                        {st === "start" ? (
+                          <Loader2 className="mt-0.5 size-3.5 shrink-0 animate-spin text-primary" />
+                        ) : st === "ok" ? (
+                          <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-success" />
+                        ) : st === "fail" ? (
+                          <XCircle className="mt-0.5 size-3.5 shrink-0 text-danger" />
+                        ) : st === "skip" || st === "stopped" ? (
+                          <MinusCircle className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                        ) : (
+                          <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-muted-foreground/40" />
                         )}
-                      </div>
-                      {st === "fail" && (
-                        <button
-                          type="button"
-                          onClick={() => retryStep(index)}
-                          title={t("qa.case.debugRetryStep")}
-                          className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                        >
-                          <RotateCw className="size-3" />
-                        </button>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
-          )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+                              {item.node || item.type}
+                            </span>
+                            <span className="break-words text-foreground">
+                              {item.prompt || item.reason || item.type}
+                            </span>
+                          </div>
+                          {st && (
+                            <div
+                              className={`mt-0.5 text-[11px] ${
+                                st === "fail"
+                                  ? "text-danger"
+                                  : st === "ok"
+                                    ? "text-success"
+                                    : "text-muted-foreground"
+                              }`}
+                            >
+                              {statusText[st]}
+                              {progress?.error ? ` — ${progress.error}` : ""}
+                            </div>
+                          )}
+                        </div>
+                        {st === "fail" && (
+                          <button
+                            type="button"
+                            onClick={() => retryStep(index)}
+                            title={t("qa.case.debugRetryStep")}
+                            className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                          >
+                            <RotateCw className="size-3" />
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            )}
+          </aside>
 
-          {ready && session && frameSrc && (
-            <div className="overflow-hidden rounded-lg border border-border bg-background">
-              <div className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-[11px] text-muted-foreground">
-                <span>{t("qa.case.debugPane")}</span>
+          {/* 右侧调试浏览器铺满剩余高度；只有回放列表内部滚动 */}
+          <main className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border bg-background md:flex-1">
+            <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-[11px] text-muted-foreground">
+              <span>{t("qa.case.debugPane")}</span>
+              {ready && session && frameSrc && (
                 <a
                   href={frameSrc}
                   target="_blank"
@@ -595,20 +604,41 @@ export default function QaDebugModal({
                   <ExternalLink className="size-3" />
                   {t("qa.playground.openWindow")}
                 </a>
-              </div>
+              )}
+            </div>
+            {ready && session && frameSrc ? (
               <iframe
                 key={frameKey}
                 ref={iframeRef}
                 title={t("qa.case.debugTitle")}
                 src={frameSrc}
                 data-testid="qa-debug-iframe"
-                className="h-[52vh] min-h-[300px] w-full border-0 bg-white"
+                className="block min-h-[320px] w-full flex-1 border-0 bg-white"
               />
-            </div>
-          )}
+            ) : (
+              <div className="flex min-h-[320px] flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-[12px] text-muted-foreground">
+                {failed ? (
+                  <>
+                    <XCircle className="size-5 text-danger" />
+                    <span>{status?.error || t("qa.case.debugSessionGone")}</span>
+                  </>
+                ) : error ? (
+                  <>
+                    <XCircle className="size-5 text-danger" />
+                    <span>{t("qa.case.debugFailedTitle")}</span>
+                  </>
+                ) : (
+                  <>
+                    <Loader2 className="size-5 animate-spin" />
+                    <span>{t("qa.case.debugPreparing")}</span>
+                  </>
+                )}
+              </div>
+            )}
+          </main>
         </div>
 
-        <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-2.5">
+        <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-2">
           <span className="mr-auto text-[11px] text-muted-foreground">
             {t("qa.case.debugHideNote")}
           </span>

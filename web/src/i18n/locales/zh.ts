@@ -1445,6 +1445,7 @@ export const zh = {
       yamlCopyFailed: "复制失败",
       yamlEdit: "编辑",
       yamlDone: "完成",
+      yamlStepUnmatched: "YAML 中未定位到对应步骤",
       aiContinue: "续写后续步骤",
       aiContinuePrompt: "继续补充后续步骤，不要修改已有步骤",
       aiLocked: "模型改动了已经验证过的步骤，本次结果已丢弃",
