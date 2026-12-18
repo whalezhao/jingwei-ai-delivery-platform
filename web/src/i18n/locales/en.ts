@@ -986,6 +986,8 @@ export const en = {
     dockExpand: "Expand the document panel",
     tabReq: "Requirement",
     tabPlan: "Plan",
+    noMessages: "No messages yet",
+    reqReadonlyNote: "Requirement discussion is finalized and read-only. Switch to Plan to continue chatting.",
     clearConfirm: "Clear the current session?",
     clearDesc: "The chat history will be cleared and the next message starts a new session. Docs and plans are unaffected.",
     clear: "Clear",

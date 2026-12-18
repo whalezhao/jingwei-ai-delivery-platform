@@ -1425,7 +1425,6 @@ const MsgList = memo(function MsgList({
   onAdopt,
   onAdoptDoc,
   me,
-  showMode,
 }: {
   msgs: Msg[];
   askId?: number;
@@ -1434,19 +1433,11 @@ const MsgList = memo(function MsgList({
   onAdopt?: (md: string) => Promise<void>;
   onAdoptDoc?: (md: string) => Promise<void>;
   me: { name: string; avatar: string | null } | null;
-  /** 只读历史把需求/方案两段消息合并展示时，在 mode 变化处插入分组标题 */
-  showMode?: boolean;
 }) {
-  const { t } = useTranslation();
   return (
     <>
-      {msgs.map((m, i) => (
+      {msgs.map((m) => (
         <Fragment key={m.id}>
-          {showMode && m.mode && m.mode !== msgs[i - 1]?.mode && (
-            <div className="rc-mode-divider">
-              {m.mode === "requirement" ? t("reqChat.tabReq") : t("reqChat.tabPlan")}
-            </div>
-          )}
           <MsgRow
             m={m}
             canPick={canPick && m.id === askId}
@@ -1517,6 +1508,8 @@ export default function RequirementChat() {
   } | null>(null);
   const [preview, setPreview] = useState<Preview>(null);
   const [previewFull, setPreviewFull] = useState(false);
+  // 手动切到需求/方案哪个会话（null = 跟随当前阶段）
+  const [viewMode, setViewMode] = useState<"requirement" | "plan" | null>(null);
   // 气泡头像与顶栏同源：vega_me → /api/people
   const [me, setMe] = useState<{ name: string; avatar: string | null } | null>(null);
   const [err, setErr] = useState("");
@@ -1596,14 +1589,62 @@ export default function RequirementChat() {
   const planBodyRef = useRef<HTMLDivElement>(null);
   const busyRef = useRef(false);
 
-  // 阶段由文档/方案是否定稿决定；提到 SSE effect 之前，effect 才能依赖它按模式重连
-  const chatMode: "requirement" | "plan" | null =
+  // 切换会话/模式时清掉旧会话的消息与流式/直播态，避免旧内容残留到新会话
+  const clearChatState = () => {
+    setMsgs([]);
+    resetStream();
+    setLiveEvts([]);
+    setSubs([]);
+    setThinkTokens(0);
+    setErr("");
+    setAsk(null);
+    setCtxUsage(null);
+    setSlash(null);
+    setBusy(false);
+    busyRef.current = false;
+  };
+
+  // 当前阶段后端允许发送的模式（未认领/已定稿为 null）：Bug 直接聊方案；
+  // 普通需求文档定稿前只能聊需求，定稿后进入方案讨论
+  const sendMode: "requirement" | "plan" | null =
     req && req.status === "claimed"
       ? req.req_type === "bug" || docs.some((d) => d.is_final)
         ? "plan"
         : "requirement"
       : null;
   const finalized = !!req && FINAL_STATUSES.includes(req.status);
+  // 需求会话与方案会话相互独立：定稿后可切回需求会话只读回看；
+  // 开发阶段（定稿/归档/上线）两段历史都只读可见
+  const availableModes: ("requirement" | "plan")[] = !req
+    ? []
+    : req.req_type === "bug"
+      ? req.status === "claimed" || finalized
+        ? ["plan"]
+        : []
+      : finalized
+        ? ["requirement", "plan"]
+        : req.status === "claimed"
+          ? docs.some((d) => d.is_final)
+            ? ["requirement", "plan"]
+            : ["requirement"]
+          : [];
+  // 当前展示的会话：默认跟随当前阶段，手动切换只在本需求可用模式内生效；
+  // 提到 SSE effect 之前，effect 才能依赖它按 mode 重连
+  const chatMode: "requirement" | "plan" | null =
+    viewMode && availableModes.includes(viewMode)
+      ? viewMode
+      : sendMode ?? availableModes[availableModes.length - 1] ?? null;
+  // 只有当前阶段允许发送的会话才有输入框；切回只读历史会话时不能继续发消息
+  const writable = !!sendMode && chatMode === sendMode;
+  // 手动切换需求/方案会话：先同步清掉旧会话内容，再由 effect 按新 mode 拉取/连流
+  const switchMode = (mode: "requirement" | "plan") => {
+    if (mode === chatMode || !availableModes.includes(mode)) return;
+    clearChatState();
+    setViewMode(mode);
+  };
+  // 只有当前阶段可写时才连 SSE；定稿/开发阶段（sendMode 为 null）走只读拉取。
+  // 单独作为依赖：方案定稿时 chatMode 仍是 plan，但必须断开旧流。
+  const streamMode = sendMode ? chatMode : null;
 
   const reload = async () => {
     // 被他人认领后详情只对认领人开放：后端 403 就停在这里给出提示，
@@ -1630,6 +1671,7 @@ export default function RequirementChat() {
     reload();
     setPreview(null);
     setPreviewFull(false);
+    setViewMode(null);
     setAsk(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reqId]);
@@ -1778,19 +1820,11 @@ export default function RequirementChat() {
   }, [msgs.length, streaming, liveEvts.length, busy]);
 
   useEffect(() => {
-    if (!chatMode) return;
-    // 切换讨论模式：旧模式的流式/直播态全部清掉，历史由新连接的 ready 回放重建
-    setMsgs([]);
-    resetStream();
-    setLiveEvts([]);
-    setSubs([]);
-    setThinkTokens(0);
-    setErr("");
-    setAsk(null);
-    setCtxUsage(null);
-    setSlash(null);
-    setBusy(false);
-    busyRef.current = false;
+    // 定稿/开发阶段没有 SSE（走下面的只读拉取）；在途需求按当前会话 mode 连流
+    if (!streamMode) return;
+    // 切换会话：旧会话的消息与流式/直播态全部清掉，历史由新连接的 ready 回放重建
+    clearChatState();
+    const mode = streamMode;
     // SSE：连接 → 历史回放（ready 前的 message 全量重建）→ 实时事件。
     // 断线自动重连：连接被掐时 fetch/read 立刻报错；反代吞掉上游断开时
     // 由 openStream 的心跳看门狗判死。重连后的全量回放会补上断线期间
@@ -1807,6 +1841,7 @@ export default function RequirementChat() {
             reqId,
             ac.signal,
             (evt) => {
+              if (ac.signal.aborted) return; // 已切走/卸载：旧流的尾帧不再写进新会话
               failures = 0;
               if (evt.type === "message") replay.push(evt);
               else if (evt.type === "ready") {
@@ -1930,7 +1965,7 @@ export default function RequirementChat() {
                 }
               }
             },
-            chatMode,
+            mode,
           );
         } catch {
           if (ac.signal.aborted) return; // 组件卸载，安静退出
@@ -1948,14 +1983,14 @@ export default function RequirementChat() {
       if (streamTimer.current != null) window.clearTimeout(streamTimer.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reqId, chatMode, streamNonce]);
+  }, [reqId, streamMode, streamNonce]);
 
-  // 定稿/开发阶段没有 SSE，只读拉取需求+方案两段历史（后端已拒收新消息）
+  // 定稿/开发阶段没有 SSE，按当前会话 mode 只读拉取历史（后端已拒收新消息）
   useEffect(() => {
-    if (!finalized) return;
+    if (!finalized || !chatMode) return;
     let cancelled = false;
-    setMsgs([]);
-    api<Msg[]>(`/api/requirements/${reqId}/plan/messages`)
+    clearChatState();
+    api<Msg[]>(`/api/requirements/${reqId}/plan/messages?mode=${chatMode}`)
       .then((list) => {
         if (!cancelled) setMsgs(list);
       })
@@ -1963,7 +1998,7 @@ export default function RequirementChat() {
     return () => {
       cancelled = true;
     };
-  }, [reqId, finalized]);
+  }, [reqId, finalized, chatMode]);
 
   // 进入这个页面默认在等用户发话；后续由 SSE 状态接管
   useEffect(() => {
@@ -2044,7 +2079,7 @@ export default function RequirementChat() {
     setAsk(null); // 直接发言视为「继续聊」，收起选择框
     setSlash(null);
     // 托管第二段：回答第一段的提问时，这条消息直接交给 egm-draft（显式指定的技能优先）
-    const hosting = hostAsk && !egm && chatMode === "plan";
+    const hosting = hostAsk && !egm && writable && chatMode === "plan";
     // 托管态用掉即结束；显式点了别的 EGM 动作也算改主意
     if (hostAsk) setHostAsk(false);
     setLiveEvts([]);
@@ -2079,7 +2114,7 @@ export default function RequirementChat() {
         body: JSON.stringify({
           content: text,
           attachment_ids: attachmentIds,
-          mode: chatMode,
+          mode: sendMode,
           permission_mode: permMode,
           effort: effortMode === "follow" ? null : effortMode,
           team_id: teamId,
@@ -2104,14 +2139,14 @@ export default function RequirementChat() {
 
   /** EGM 托管第一步：只让它出待确认问题，人回答后由 send() 自动接手出稿。 */
   const startHost = () => {
-    if (busy || chatMode !== "plan") return;
+    if (busy || !writable || chatMode !== "plan") return;
     // 第一步真正发出去了才进入托管态；没发出去就别让下一条消息被当成回答
     void send(t("reqChat.hostPrompt"), "brainstorm").then((ok) => ok && setHostAsk(true));
   };
 
   /** 清除会话（类似 /clear）：清空当前模式聊天记录并换新 claude session；文档与方案不动。 */
   const clearSession = async () => {
-    if (!chatMode) return;
+    if (!chatMode || !writable) return;
     try {
       await api(`/api/requirements/${reqId}/plan/clear`, {
         method: "POST",
@@ -2182,6 +2217,8 @@ export default function RequirementChat() {
         nav("/reqs");
         return;
       }
+      // 定稿后默认切到方案会话（不被之前手动切回的需求会话粘住）
+      setViewMode(null);
       await reload();
       setPreview({ type: "doc", data: { ...doc, is_final: true } });
     } catch (e: any) {
@@ -2194,6 +2231,8 @@ export default function RequirementChat() {
     try {
       await api(`/api/requirements/${reqId}/docs/${doc.id}/unfinalize`, { method: "POST" });
       toast.success(t("reqChat.docUnfinalized", { version: doc.version }));
+      // 撤回定稿回到需求讨论，清掉手动模式选择
+      setViewMode(null);
       await reload();
       setPreview({ type: "doc", data: { ...doc, is_final: false } });
     } catch (e: any) {
@@ -2490,7 +2529,7 @@ export default function RequirementChat() {
       run: () => latestDoneReview && send(t("reqChat.revisePrompt"), "resolve", latestDoneReview.id),
     },
   ];
-  const slashReady = chatMode === "plan" && chatable && !busy && !streaming && !reviewRunning;
+  const slashReady = writable && chatMode === "plan" && !busy && !streaming && !reviewRunning;
   const slashItems =
     slashReady && slash !== null
       ? slashDefs
@@ -2514,8 +2553,8 @@ export default function RequirementChat() {
     : 0;
   const ctxPct = ctxUsage?.window ? Math.min(100, Math.round((ctxUsed / ctxUsage.window) * 100)) : 0;
   // 采用回调按当前阶段固定引用；流式/实时事件期间不变，历史消息的 memo 才不失效
-  const msgOnAdopt = chatMode === "plan" ? adoptPlanStable : undefined;
-  const msgOnAdoptDoc = chatMode === "requirement" ? adoptDocStable : undefined;
+  const msgOnAdopt = writable && chatMode === "plan" ? adoptPlanStable : undefined;
+  const msgOnAdoptDoc = writable && chatMode === "requirement" ? adoptDocStable : undefined;
 
   const showAgentBoard =
     chatable &&
@@ -2648,8 +2687,8 @@ export default function RequirementChat() {
               <Bot size={15} className="text-primary" />
               {t("reqChat.aiChat")}
             </span>
-            {chatMode && (
-              // 阶段由文档/方案是否定稿决定，另一侧不可用即当前阶段；Bug 没有需求阶段，不显示需求讨论
+            {availableModes.length > 0 && (
+              // 需求/方案是两个独立会话，可切换回看；当前阶段不允许的模式置灰
               <div className="rc-mode-seg">
                 {(req.req_type === "bug"
                   ? [["plan", t("reqChat.tabPlan")] as const]
@@ -2662,7 +2701,8 @@ export default function RequirementChat() {
                     key={value}
                     type="button"
                     className={chatMode === value ? "on" : ""}
-                    disabled={chatMode !== value}
+                    disabled={!availableModes.includes(value)}
+                    onClick={() => switchMode(value)}
                   >
                     {value === "plan" ? <ClipboardCheck size={12} /> : <PenLine size={12} />}
                     {label}
@@ -2671,7 +2711,7 @@ export default function RequirementChat() {
               </div>
             )}
             {(busy || streaming) && <i className="sess-live" />}
-            {chatMode && (
+            {writable && (
               <Button
                 size="icon"
                 variant="ghost"
@@ -2749,29 +2789,35 @@ export default function RequirementChat() {
           ) : chatable ? (
             <>
               {msgs.length === 0 && !busy && !streaming && (
-                <div className="rc-examples">
-                  <div className="rc-examples-title">{t("reqChat.tryThese")}</div>
-                  <div className="rc-example-grid">
-                    {examples.map((e, i) => {
-                      const Icon = [Target, ListChecks, FileText][i] ?? Lightbulb;
-                      return (
-                        <button key={i} type="button" className="rc-example" onClick={() => send(e)}>
-                          <span className="rc-example-icon">
-                            <Icon size={14} />
-                          </span>
-                          <span className="rc-example-row">{e}</span>
-                        </button>
-                      );
-                    })}
+                writable ? (
+                  <div className="rc-examples">
+                    <div className="rc-examples-title">{t("reqChat.tryThese")}</div>
+                    <div className="rc-example-grid">
+                      {examples.map((e, i) => {
+                        const Icon = [Target, ListChecks, FileText][i] ?? Lightbulb;
+                        return (
+                          <button key={i} type="button" className="rc-example" onClick={() => send(e)}>
+                            <span className="rc-example-icon">
+                              <Icon size={14} />
+                            </span>
+                            <span className="rc-example-row">{e}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="chat-empty">
+                    <div className="muted">{t("reqChat.noMessages")}</div>
+                  </div>
+                )
               )}
               {(msgs.length > 0 || busy || streaming) && (
                 <div className="rc-msgs" ref={msgsRef} onScroll={onMsgsScroll}>
                   <MsgList
                     msgs={msgs}
                     askId={lastAskId}
-                    canPick={chatable && !busy && !streaming}
+                    canPick={writable && !busy && !streaming}
                     onPick={pickStable}
                     onAdopt={msgOnAdopt}
                     onAdoptDoc={msgOnAdoptDoc}
@@ -2830,6 +2876,7 @@ export default function RequirementChat() {
                   ))}
                 </div>
               )}
+              {writable ? (
 <div className="rc-composer">
               {slash !== null && slashItems.length > 0 && (
                 <div className="rc-slash">
@@ -2863,7 +2910,7 @@ export default function RequirementChat() {
                   ))}
                 </div>
               )}
-              {hostAsk && chatMode === "plan" && (
+              {hostAsk && writable && chatMode === "plan" && (
                 <div className="rc-host-tip">
                   <EgmMark size={12} />
                   <span>{t("reqChat.hostPhase2")}</span>
@@ -3141,6 +3188,12 @@ export default function RequirementChat() {
                 )}
               </div>
             </div>
+              ) : (
+                // 已定稿后的需求会话只读回看：保留历史，不提供输入框
+                <div className="rc-readonly-banner">
+                  <div className="muted">{t("reqChat.reqReadonlyNote")}</div>
+                </div>
+              )}
             </>
           ) : (
             <>
@@ -3148,16 +3201,21 @@ export default function RequirementChat() {
                 <div className="rc-empty-title">{t("reqChat.finalizedBanner")}</div>
                 <div className="muted">{t("reqChat.finalizedBannerDesc")}</div>
               </div>
-              {msgs.length > 0 && (
+              {msgs.length > 0 ? (
                 <div className="rc-msgs" ref={msgsRef} onScroll={onMsgsScroll}>
                   <MsgList
                     msgs={msgs}
                     canPick={false}
                     onPick={pickStable}
                     me={me}
-                    showMode
                   />
                 </div>
+              ) : (
+                chatMode && (
+                  <div className="chat-empty">
+                    <div className="muted">{t("reqChat.noMessages")}</div>
+                  </div>
+                )
               )}
             </>
           )}
@@ -3252,36 +3310,38 @@ export default function RequirementChat() {
                       <Badge className="ml-2">v{previewDoc.version}</Badge>
                       {previewDoc.is_final && <Badge tone="success">{t("reqChat.finalTag")}</Badge>}
                     </span>
-                    {!previewDoc.is_final && !planFinal && (
-                      <Button size="sm" className="rounded-lg" onClick={() => finalizeDoc(previewDoc)}>
-                        {t("reqChat.setFinal")}
-                      </Button>
-                    )}
-                    {previewDoc.is_final && !planFinal && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="rounded-lg"
-                        onClick={async () => {
-                          const ok = await confirm({
-                            title: t("reqChat.unfinalizeConfirm"),
-                            confirmText: t("reqChat.unfinalize"),
-                          });
-                          if (ok) unfinalizeDoc(previewDoc);
-                        }}
+                    <div className="rc-preview-actions">
+                      {!previewDoc.is_final && !planFinal && (
+                        <Button size="sm" className="rounded-lg" onClick={() => finalizeDoc(previewDoc)}>
+                          {t("reqChat.setFinal")}
+                        </Button>
+                      )}
+                      {previewDoc.is_final && !planFinal && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="rounded-lg"
+                          onClick={async () => {
+                            const ok = await confirm({
+                              title: t("reqChat.unfinalizeConfirm"),
+                              confirmText: t("reqChat.unfinalize"),
+                            });
+                            if (ok) unfinalizeDoc(previewDoc);
+                          }}
+                        >
+                          {t("reqChat.unfinalize")}
+                        </Button>
+                      )}
+                      <button
+                        type="button"
+                        className="rc-preview-full"
+                        title={previewFull ? t("reqChat.previewExitFull") : t("reqChat.previewFull")}
+                        onClick={() => setPreviewFull(!previewFull)}
                       >
-                        {t("reqChat.unfinalize")}
-                      </Button>
-                    )}
+                        {previewFull ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                      </button>
+                    </div>
                   </div>
-                    <button
-                      type="button"
-                      className="rc-preview-full"
-                      title={previewFull ? t("reqChat.previewExitFull") : t("reqChat.previewFull")}
-                      onClick={() => setPreviewFull(!previewFull)}
-                    >
-                      {previewFull ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-                    </button>
                   <div className="rc-preview-body">
                     <DocPreview reqId={reqId} doc={previewDoc} />
                   </div>
@@ -3294,15 +3354,25 @@ export default function RequirementChat() {
                       <Badge className="ml-2">v{previewPlan.version}</Badge>
                       {previewPlan.is_final && <Badge tone="success">{t("reqChat.finalTag")}</Badge>}
                     </span>
-                    {chatMode === "plan" && !previewPlan.is_final && (
-                      <Button size="sm" className="rounded-lg" onClick={() => finalizePlan(previewPlan)}>
-                        {t("reqChat.finalizePlanBtn")}
-                      </Button>
-                    )}
+                    <div className="rc-preview-actions">
+                      {sendMode === "plan" && !previewPlan.is_final && (
+                        <Button size="sm" className="rounded-lg" onClick={() => finalizePlan(previewPlan)}>
+                          {t("reqChat.finalizePlanBtn")}
+                        </Button>
+                      )}
+                      <button
+                        type="button"
+                        className="rc-preview-full"
+                        title={previewFull ? t("reqChat.previewExitFull") : t("reqChat.previewFull")}
+                        onClick={() => setPreviewFull(!previewFull)}
+                      >
+                        {previewFull ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                      </button>
+                    </div>
                   </div>
                   {(planAnchors.length > 0 ||
                     uncovered.length > 0 ||
-                    (chatMode === "plan" && !previewPlan.is_final)) && (
+                    (sendMode === "plan" && !previewPlan.is_final)) && (
                     // 仓锚点：方案二级标题即仓章节，点了滚到对应段落
                     <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-3 py-2">
                       {planAnchors.map((h, i) => (
@@ -3323,21 +3393,13 @@ export default function RequirementChat() {
                           {s.name} · {t("reqChat.planNotCovered")}
                         </Badge>
                       ))}
-                      {chatMode === "plan" && !previewPlan.is_final && (
+                      {sendMode === "plan" && !previewPlan.is_final && (
                         <span className="ml-auto text-[11.5px] text-muted-foreground">
                           {t("reqChat.tasksToCreate", { n: reqSystems.length })}
                         </span>
                       )}
                     </div>
                   )}
-                    <button
-                      type="button"
-                      className="rc-preview-full"
-                      title={previewFull ? t("reqChat.previewExitFull") : t("reqChat.previewFull")}
-                      onClick={() => setPreviewFull(!previewFull)}
-                    >
-                      {previewFull ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-                    </button>
                   <div className="rc-preview-body" ref={planBodyRef} onScroll={() => setAnnoOpen(null)}>
                     {planAnno && (
                       <div className="rc-anno-bar">

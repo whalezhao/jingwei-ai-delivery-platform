@@ -1528,7 +1528,6 @@ a.wb-chip:hover {
 .rc-preview-head {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 8px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--line);
@@ -1538,13 +1537,21 @@ a.wb-chip:hover {
 .rc-preview-title {
   display: inline-flex;
   align-items: center;
-  margin-right: auto;
+  flex: 1 1 auto;
   font-size: 13px;
   font-weight: 600;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* 标题右侧操作区（定稿按钮 + 全屏）：不换行、固定在标题行右上角 */
+.rc-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  margin-left: auto;
 }
 .rc-preview-full {
   display: inline-flex;
@@ -2970,8 +2977,10 @@ button.rc-fchip:hover { border-color: var(--accent); color: var(--accent); }
   background: none;
   font-size: 12px;
   color: var(--muted);
-  cursor: default;
+  cursor: pointer;
 }
+.rc-mode-seg button:not(:disabled):not(.on):hover { color: var(--ink); }
+.rc-mode-seg button:disabled { cursor: default; }
 .rc-mode-seg button.on { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }
 .rc-mode-seg button:disabled:not(.on) { opacity: 0.5; }
 .rc-error {
