@@ -2,10 +2,23 @@
 
 from __future__ import annotations
 
+import uuid
+from datetime import timedelta
+
 from conftest import login_as
 
 from vega.jobs import MR_CLOSED_MARK
-from vega.models import DevTask, MrReview, PlanMessage, PlanVersion, SystemOwner, RequirementDoc
+from vega.models import (
+    DeployEvent,
+    DevTask,
+    MrReview,
+    PlanMessage,
+    PlanVersion,
+    Requirement,
+    RequirementDoc,
+    SystemOwner,
+    utcnow,
+)
 from vega.routers.workbench import requirement_graduation, task_outcome
 
 
@@ -129,3 +142,83 @@ async def test_workbench_project_gates(client, db, seeded):
     assert row["tasks"][0]["mr"]["created_at"].endswith("+00:00")
     assert row["review_on"] is True and row["merge_on"] is True
     assert row["owners"] == [seeded["person"].name]
+
+
+async def test_workbench_deploy_scoped_to_requirement(client, db, seeded):
+    """部署状态按需求作用域：未上线/合并前的部署事件不能污染当前需求。"""
+    token, _ = await login_as(client, db, seeded["person"].gitlab_username)
+    client.headers["Authorization"] = f"Bearer {token}"
+    proj = seeded["project"]
+    proj.deploy_env_map = [{"gitlab": "test", "qa": "测试环境"}]
+    now = utcnow()
+    person_id = seeded["person"].id
+
+    def add_req(tag: str, status: str) -> Requirement:
+        req = Requirement(
+            system_id=proj.id,
+            code=f"REQ-{tag}-{uuid.uuid4().hex[:6]}",
+            title=f"部署作用域 {tag}",
+            status=status,
+            req_type="requirement",
+            claimant_id=person_id,
+        )
+        db.add(req)
+        return req
+
+    # r1：两个任务都在评审中，系统里有昨天的部署事件 → 不能显示 deploy
+    r1 = add_req("WIP", "confirmed")
+    # r2：已上线且部署晚于最后一次合入 → 显示最新部署
+    r2 = add_req("DEPLOYED", "online")
+    # r3：已上线但合入晚于部署 → 不显示（等下一次部署）
+    r3 = add_req("LATE", "online")
+    await db.flush()
+    for req in (r1, r2, r3):
+        db.add(RequirementDoc(requirement_id=req.id, filename="需求.md", version=1, is_final=True, content=b"x"))
+    db.add_all(
+        [
+            DevTask(requirement_id=r1.id, code=f"T-{uuid.uuid4().hex[:6]}", status="mr_created", mr_iid=1, creator_id=person_id),
+            DevTask(requirement_id=r1.id, code=f"T-{uuid.uuid4().hex[:6]}", status="mr_created", mr_iid=2, creator_id=person_id),
+            DevTask(
+                requirement_id=r2.id,
+                code=f"T-{uuid.uuid4().hex[:6]}",
+                status="done",
+                creator_id=person_id,
+                merged_at=now - timedelta(hours=1),
+            ),
+            DevTask(requirement_id=r2.id, code=f"T-{uuid.uuid4().hex[:6]}", status="running", creator_id=person_id),
+            DevTask(
+                requirement_id=r3.id,
+                code=f"T-{uuid.uuid4().hex[:6]}",
+                status="done",
+                creator_id=person_id,
+                merged_at=now - timedelta(minutes=10),
+            ),
+            DevTask(requirement_id=r3.id, code=f"T-{uuid.uuid4().hex[:6]}", status="running", creator_id=person_id),
+            DeployEvent(
+                system_id=proj.id,
+                gitlab_project_id=proj.gitlab_project_id,
+                environment="old",
+                sha="oldsha",
+                status="success",
+                deployed_at=now - timedelta(days=1),
+            ),
+            DeployEvent(
+                system_id=proj.id,
+                gitlab_project_id=proj.gitlab_project_id,
+                environment="test",
+                sha="newsha",
+                status="success",
+                deployed_at=now - timedelta(minutes=30),
+            ),
+        ]
+    )
+    await db.commit()
+
+    rows = {
+        r["id"]: r
+        for r in (await client.get("/api/workbench", params={"system_id": proj.id})).json()["requirements"]
+    }
+    assert rows[r1.id]["deploy"] is None
+    assert rows[r2.id]["deploy"]["environment"] == "test"
+    assert rows[r2.id]["deploy"]["sha"] == "newsha"
+    assert rows[r3.id]["deploy"] is None

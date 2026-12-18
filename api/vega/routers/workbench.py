@@ -282,19 +282,44 @@ async def workbench(
         for m in rows:
             mrs[(m.system_id, m.mr_iid)] = m
 
-    # 部署触发测试：每个系统最近一次部署（泳道节点数据）
+    # 部署触发测试：按需求作用域取部署事件（不能拿系统最近一次部署污染同系统其它需求）
     deploy_systems = {p.id for p in projects.values() if p.deploy_env_map}
-    deploys: dict[int, DeployEvent] = {}
+    deploys: dict[int, list[DeployEvent]] = {}
     if deploy_systems:
         rows = (
             await db.scalars(
                 select(DeployEvent)
-                .where(DeployEvent.system_id.in_(deploy_systems))
+                .where(
+                    DeployEvent.system_id.in_(deploy_systems),
+                    DeployEvent.status == "success",
+                )
                 .order_by(DeployEvent.deployed_at.desc())
             )
         ).all()
         for ev in rows:
-            deploys.setdefault(ev.system_id, ev)
+            deploys.setdefault(ev.system_id, []).append(ev)
+
+    def requirement_deploy(r: Requirement, r_tasks: list[DevTask], r_outcomes: list[str | None]) -> DeployEvent | None:
+        """本需求的部署事件：需求已上线，且部署发生在它最后一次合入之后（主仓或任务关联仓）。"""
+        if r.status != "online":
+            return None
+        merged_times = [
+            t.merged_at or t.updated_at
+            for t, outcome in zip(r_tasks, r_outcomes)
+            if outcome == "merged"
+        ]
+        if not merged_times:
+            return None
+        last_merge = max(merged_times)
+        systems = {r.system_id} | {t.system_id for t in r_tasks if t.system_id}
+        latest: DeployEvent | None = None
+        for sid in systems:
+            for ev in deploys.get(sid, []):
+                if ev.deployed_at < last_merge:
+                    break  # 每个系统按部署时间倒序，后面只会更早
+                if latest is None or ev.deployed_at > latest.deployed_at:
+                    latest = ev
+        return latest
 
     out = []
     for r in reqs:
@@ -303,7 +328,8 @@ async def workbench(
         req_open = _can_open(r, _me)
         task_items = []
         outcomes = []
-        for t in by_req.get(r.id, []):
+        r_tasks = by_req.get(r.id, [])
+        for t in r_tasks:
             tp_id = t.system_id or r.system_id
             tp = projects.get(tp_id) or p
             m = mrs.get((tp_id, t.mr_iid)) if t.mr_iid else None
@@ -344,6 +370,7 @@ async def workbench(
             )
         if requirement_graduation(outcomes):
             continue  # 已收尾的需求退场，页面只留实时工作的
+        dep = requirement_deploy(r, r_tasks, outcomes)
         out.append(
             {
                 "id": r.id,
@@ -368,7 +395,7 @@ async def workbench(
                 "owners": owners.get(p.id, []),
                 "doc_agent": expert(r, p, "requirement"),  # 协助写需求的专家
                 "plan_agent": expert(r, p, "plan"),  # 共同编写方案的专家
-                # 部署/测试泳道：系统配了映射才画；deploy 是最近一次部署事件
+                # 部署/测试泳道：系统配了映射才画；deploy 是命中本需求作用域的部署事件
                 "deploy_on": bool(p.deploy_env_map),
                 # 方案返工回路：非空时流程图在「方案」「评审」之间画一个返工节点
                 "rework": (
@@ -378,11 +405,11 @@ async def workbench(
                 ),
                 "deploy": (
                     {
-                        "environment": deploys[p.id].environment,
-                        "sha": deploys[p.id].sha,
-                        "at": _iso(deploys[p.id].deployed_at),
+                        "environment": dep.environment,
+                        "sha": dep.sha,
+                        "at": _iso(dep.deployed_at),
                     }
-                    if p.id in deploys
+                    if dep
                     else None
                 ),
                 "tasks": task_items,

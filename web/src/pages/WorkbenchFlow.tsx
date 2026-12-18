@@ -19,6 +19,21 @@ import i18n, { type MsgKey } from "../i18n";
 import EgmMark from "../components/EgmMark";
 import Badge, { type BadgeTone } from "../ui/Badge";
 import { toast } from "../ui/toast";
+import {
+  flowCls,
+  reqStages,
+  stageCards,
+  stageCut,
+  stageLinks,
+  taskStage,
+  type NodeKey,
+  type Req,
+  type StageLink,
+  type St,
+  type Task,
+} from "./workbenchFlowModel";
+
+export type { Mr, Req, Task } from "./workbenchFlowModel";
 
 /**
  * 工作台流程图：G6 5 画布 + React 节点。
@@ -26,69 +41,6 @@ import { toast } from "../ui/toast";
  * 阶段按节点状态给连线上色、流动。位置由本文件手算（按行、贴底对齐），
  * 高度先离屏量一次真实 DOM，避免卡片被裁；5s 轮询只换数据，视图不跳。
  */
-
-export interface Mr {
-  verdict: string;
-  gate: string;
-  pipeline_url: string | null;
-  flow_state: string;
-  target_branch: string;
-  summary: string | null;
-  issues: number;
-  error: string | null;
-  created_at: string | null;
-  updated_at: string | null;
-}
-export interface Task {
-  id: number;
-  code: string;
-  title: string | null;
-  scope: string | null;
-  status: string;
-  branch: string | null;
-  runner_name: string | null;
-  mr_iid: number | null;
-  mr_url: string | null;
-  error: string | null;
-  outcome: string | null;
-  created_at: string | null;
-  updated_at: string | null;
-  agents: { sub: number; events: number } | null;
-  mr: Mr | null;
-  can_open: boolean;
-  // 0 = 首轮；>0 = 返工后重新派发的任务
-  rework_round?: number;
-}
-export interface Req {
-  id: number;
-  code: string;
-  title: string;
-  req_type: "requirement" | "bug";
-  status: string;
-  can_open: boolean;
-  claimant_name: string | null;
-  created_at: string | null;
-  system_id: number;
-  system_name: string;
-  group_id: number;
-  doc_final: boolean;
-  plan_final: boolean;
-  doc: { version: number; filename: string; time: string | null } | null;
-  plan: { version: number; time: string | null } | null;
-  plan_egm: boolean;
-  review_on: boolean;
-  merge_on: boolean;
-  owners: string[];
-  doc_agent: { id: string; name: string } | null;
-  plan_agent: { id: string; name: string } | null;
-  // 部署/测试泳道：系统配了环境映射才画 deploy
-  deploy_on: boolean;
-  deploy: { environment: string; sha: string; at: string | null } | null;
-  test?: { status: string; pass_rate: number | null } | null;
-  // 方案返工回路：非空表示正在由方案专家修订 / 等复审
-  rework?: { round: number; state: string } | null;
-  tasks: Task[];
-}
 
 const fmtT = (s?: string | null) => (s ? dayjs(s).format("MM-DD HH:mm") : null);
 const fullT = (s?: string | null) => (s ? dayjs(s).format("YYYY-MM-DD HH:mm:ss") : "—");
@@ -112,20 +64,6 @@ const TASK_STATUS: Record<string, MsgKey> = {
   done: "workbench.taskStatus.done",
   failed: "workbench.taskStatus.failed",
 };
-
-/** 连线与圆点的动效档位：bad 红闪 / ok 绿实线 / live 蓝虚线流动 / idle 灰静态 */
-export function flowCls(task: Task): string {
-  if (
-    task.status === "failed" ||
-    task.mr?.verdict === "failed" ||
-    ["ci:failed", "ci:canceled"].includes(task.mr?.gate || "") ||
-    task.mr?.flow_state === "conflict_notified"
-  )
-    return "bad";
-  if (task.mr?.flow_state === "merged" || task.status === "done") return "ok";
-  if (["queued", "running", "pushed", "reviewing", "cicd", "mr_created"].includes(task.status)) return "live";
-  return "idle";
-}
 
 function ciChip(task: Task) {
   const m = task.mr;
@@ -161,26 +99,6 @@ function taskPhase(task: Task, r: Req): [BadgeTone, MsgKey] {
   return ["info", "workbench.phase.developing"];
 }
 
-type NodeKey =
-  | "doc"
-  | "plan"
-  | "dev"
-  | "review"
-  | "ci"
-  | "merge"
-  | "deploy"
-  | "test"
-  | "notify";
-type St = "ok" | "live" | "idle" | "bad";
-
-/** 测试批次状态 → 泳道节点状态 */
-function testState(s?: string | null): St {
-  if (s === "completed") return "ok";
-  if (s === "completed_with_failures" || s === "failed" || s === "cancelled") return "bad";
-  if (s === "queued" || s === "running") return "live";
-  return "idle";
-}
-
 const NODE_LABEL: Record<NodeKey, MsgKey> = {
   doc: "workbench.node.doc",
   plan: "workbench.node.plan",
@@ -193,69 +111,9 @@ const NODE_LABEL: Record<NodeKey, MsgKey> = {
   notify: "workbench.node.notify",
 };
 
-/** 项目配置决定轨道长度：评审/CI 看 audit_prefixes，自动合并看 auto_approve_prefixes；
- *  缺哪段就在 MR 建好后交给负责人（octo 通知），不再画空节点。 */
-function nodeKeys(r: Req): NodeKey[] {
-  // Bug 没有需求文档阶段，轨道从方案开始
-  const keys: NodeKey[] = r.req_type === "bug" ? ["plan", "dev"] : ["doc", "plan", "dev"];
-  if (r.review_on) keys.push("review", "ci");
-  if (r.review_on && r.merge_on) keys.push("merge");
-  // 部署泳道只给配了环境映射的系统画；测试只在需求上线后才有意义
-  if (r.deploy_on) keys.push("deploy");
-  if (r.status === "online") keys.push("test");
-  keys.push("notify");
-  return keys;
-}
-
-function taskBad(task: Task): boolean {
-  return (
-    task.status === "failed" ||
-    task.outcome === "failed" ||
-    task.mr?.verdict === "failed" ||
-    ["ci:failed", "ci:canceled"].includes(task.mr?.gate || "") ||
-    task.mr?.flow_state === "conflict_notified"
-  );
-}
-
-/** 任务当前所处阶段；终态任务停在收尾（合入/通知）或它失败的那一段 */
-function taskStage(task: Task, r: Req): NodeKey {
-  const last: NodeKey = r.review_on && r.merge_on ? "merge" : "notify";
-  if (task.outcome === "merged" || task.outcome === "closed") return last;
-  if (task.outcome === "failed" || task.status === "failed") {
-    if (task.mr?.gate?.startsWith("ci:")) return "ci";
-    if (!task.mr_iid) return "dev";
-    return r.review_on ? "review" : "notify";
-  }
-  if (!task.mr_iid && task.status !== "pushed") return "dev";
-  if (!r.review_on) return "notify"; // 项目没配 AI 评审：MR 建好就交给负责人
-  const m = task.mr;
-  if (!m || ["pending", "modify", "failed"].includes(m.verdict)) return "review";
-  if (m.gate) return "ci";
-  return r.merge_on ? "merge" : "notify";
-}
-
-/**
- * 需求轨道以「最落后的未终态任务」为当前节点：之前的都已完成、之后都未开始，
- * 避免 MR 已建但评审未过时多个节点同时亮。
- */
+/** 需求轨道节点（带展示标签）；状态计算见 workbenchFlowModel.reqStages */
 function reqNodes(r: Req): { key: NodeKey; label: MsgKey; state: St }[] {
-  const keys = nodeKeys(r);
-  const state: Record<string, St> = { plan: r.plan_final ? "ok" : "live" };
-  if (r.req_type !== "bug") state.doc = "ok";
-  const open = r.tasks.filter((task) => !task.outcome && task.status !== "failed");
-  if (r.plan_final && open.length) {
-    const at = (task: Task) => keys.indexOf(taskStage(task, r));
-    const cur = Math.max(keys.indexOf("dev"), Math.min(...open.map(at)));
-    const bad = open.some((task) => at(task) === cur && taskBad(task));
-    keys.forEach((k, i) => {
-      state[k] = i < cur ? "ok" : i === cur ? (bad ? "bad" : "live") : "idle";
-    });
-  }
-  // 部署/测试是需求级状态，不看单个任务：部署过 = ok，测试批次状态各自映射
-  if (r.deploy_on) state.deploy = r.deploy ? "ok" : "idle";
-  if (keys.includes("test")) state.test = testState(r.test?.status);
-  // 方案返工期间把「方案」节点点亮：CRG 判不可通过 → 专家修订 → 复审 → 重新派发
-  return keys.map((k) => ({ key: k, label: NODE_LABEL[k], state: state[k] || "idle" }));
+  return reqStages(r).map((n) => ({ key: n.key, label: NODE_LABEL[n.key], state: n.state }));
 }
 
 const VERDICT: Record<string, MsgKey> = {
@@ -341,6 +199,8 @@ type FlowStage = {
   cards: Task[];
   expert: string | null;
   info: ReturnType<typeof nodeInfo>;
+  /** 每个任务卡中心在本节点内的归一化 y（0..1），用来挂一一对应的连线端口 */
+  cardPorts?: Record<number, number>;
 };
 type FlowDatum =
   | { kind: "req"; req: Req }
@@ -358,7 +218,7 @@ function TaskCard({ task, r, onOpen }: { task: Task; r: Req; onOpen: () => void 
   const notified = taskStage(task, r) === "notify";
   const status = TASK_STATUS[task.status];
   return (
-    <div className={`wb-card wb-task ${cls}`}>
+    <div className={`wb-card wb-task ${cls}`} data-card-id={task.id}>
       <div className="wb-task-head">
         <i className={`wb-dot ${cls}`} />
         <span
@@ -561,7 +421,6 @@ function buildRows(
   stageW: number,
 ): Draft[][] {
   return reqs.flatMap((r) => {
-    const keys = nodeKeys(r);
     const round = r.rework?.round ?? 0;
     // 返工是一次新的执行：上一轮的卡片不复用，两轮画成两行
     const pass0 = round ? r.tasks.filter((t) => (t.rework_round ?? 0) === 0) : r.tasks;
@@ -575,19 +434,16 @@ function buildRows(
     };
 
     const stageRow = (tasks: Task[], tag: string, reworkPlan: boolean): Draft[] => {
-      const cardsByNode: Record<string, Task[]> = {};
-      tasks.forEach((task) => {
-        const k = taskStage(task, r);
-        (cardsByNode[k] ||= []).push(task);
-      });
-      const lastCard = Math.max(-1, ...tasks.map((task) => keys.indexOf(taskStage(task, r))));
+      const cardsByNode = stageCards(tasks, r);
+      const nodes = reqNodes(r);
+      const cut = stageCut(r, tasks, nodes);
       const out: Draft[] = [];
       // 每轮只看本轮的任务：卡片数、状态文案都按这一行自己的任务算
       const view = tasks === r.tasks ? r : { ...r, tasks };
-      reqNodes(r).forEach((n, i) => {
+      nodes.forEach((n, i) => {
         // 返工件本身可能在还没派发新任务时就该显示，不跟随后面的空阶段一起裁掉
         const keepReworkPlan = reworkPlan && n.key === "plan";
-        if (n.state === "idle" && i > lastCard && !keepReworkPlan) return;
+        if (i > cut && !keepReworkPlan) return;
         if (n.key === "plan" && reworkPlan) {
           out.push({ id: `req-${r.id}-rework`, w: stageW, datum: { kind: "rework", req: r } });
           return;
@@ -664,6 +520,7 @@ function layout(
   rows: Draft[][],
   heights: Record<string, number>,
   stageW: number,
+  cardYs: Record<string, Record<number, number>>,
 ): { data: GraphData; width: number; height: number } {
   const nodes: any[] = [];
   const edges: any[] = [];
@@ -688,21 +545,49 @@ function layout(
       if ((d.datum as any).kind === "rework") return; // 单独定位，不按泳道排
       const h = hs[i];
       const w = i === 0 ? REQ_W : stageW;
-      const nx = i === 0 ? PAD : colX[(d.datum as FlowStage).key];
+      const datum = d.datum as FlowDatum;
+      const nx = i === 0 ? PAD : colX[(datum as FlowStage).key];
+      let nodeData: FlowDatum = datum;
+      if (datum.kind === "stage" && datum.cards.length) {
+        const ys = cardYs[d.id] || {};
+        const cardPorts: Record<number, number> = {};
+        datum.cards.forEach((task) => {
+          const measured = ys[task.id];
+          cardPorts[task.id] =
+            typeof measured === "number" ? Math.max(0.02, Math.min(0.98, measured)) : 1 - PORT_UP / h;
+        });
+        nodeData = { ...datum, cardPorts };
+      }
       nodes.push({
         id: d.id,
-        data: d.datum,
+        data: nodeData,
         style: { x: nx + w / 2, y: top + rowH - h / 2, size: [w, h] },
       });
       if (i > 0) {
-        const state = (d.datum as FlowStage).state;
-        edges.push({
-          // 状态进 id：状态一变就重建边，蚂蚁线动画才会重启
-          id: `e-${d.id}-${state}`,
-          source: row[i - 1].id,
-          target: d.id,
-          data: { state },
-          style: { sourcePort: "out", targetPort: "in" },
+        const prev = row[i - 1];
+        const prevDatum = prev.datum as FlowDatum;
+        const links: StageLink[] =
+          prevDatum.kind === "stage" && datum.kind === "stage"
+            ? stageLinks(prevDatum, datum)
+            : [
+                {
+                  state: datum.kind === "stage" ? datum.state : "idle",
+                  fromCard: false,
+                  toCard: false,
+                },
+              ];
+        links.forEach((link) => {
+          edges.push({
+            // 任务/状态进 id：对应关系或状态一变就重建边，蚂蚁线动画才会重启
+            id: `e-${prev.id}-${d.id}-${link.taskId ?? "stage"}-${link.state}`,
+            source: prev.id,
+            target: d.id,
+            data: { state: link.state },
+            style: {
+              sourcePort: link.fromCard ? `out-${link.taskId}` : "out",
+              targetPort: link.toCard ? `in-${link.taskId}` : "in",
+            },
+          });
         });
       }
     });
@@ -838,24 +723,35 @@ export default function WorkbenchFlow({
     [reqs, projects, agentNames, stageW, i18n.language],
   );
   const [heights, setHeights] = useState<Record<string, number>>({});
+  const [cardYs, setCardYs] = useState<Record<string, Record<number, number>>>({});
   const [viewH, setViewH] = useState(0);
 
-  // 先量真实 DOM 高度再排版，避免按估算尺寸把卡片裁掉（只在节点内容变化时量，别每次渲染强制同步布局）
+  // 先量真实 DOM 高度与任务卡中线再排版，避免按估算尺寸把卡片裁掉（只在节点内容变化时量）
   useLayoutEffect(() => {
     const host = measureRef.current;
     if (!host) return;
     const next: Record<string, number> = {};
+    const nextYs: Record<string, Record<number, number>> = {};
     host.querySelectorAll<HTMLElement>("[data-wb-id]").forEach((el) => {
-      next[el.dataset.wbId!] = Math.ceil(el.getBoundingClientRect().height);
+      const id = el.dataset.wbId!;
+      const rect = el.getBoundingClientRect();
+      next[id] = Math.ceil(rect.height);
+      if (!rect.height) return;
+      el.querySelectorAll<HTMLElement>("[data-card-id]").forEach((cardEl) => {
+        const cr = cardEl.getBoundingClientRect();
+        (nextYs[id] ||= {})[Number(cardEl.dataset.cardId)] =
+          (cr.top + cr.height / 2 - rect.top) / rect.height;
+      });
     });
     setHeights((prev) => {
       const ids = Object.keys(next);
       if (ids.length === Object.keys(prev).length && ids.every((id) => prev[id] === next[id])) return prev;
       return next;
     });
+    setCardYs((prev) => (JSON.stringify(prev) === JSON.stringify(nextYs) ? prev : nextYs));
   }, [rows]);
 
-  const built = useMemo(() => layout(rows, heights, stageW), [rows, heights, stageW]);
+  const built = useMemo(() => layout(rows, heights, stageW, cardYs), [rows, heights, stageW, cardYs]);
   builtRef.current = built;
 
   /** 上次真正 setData/render 时的数据签名：每 5s 轮询数据没变就跳过 G6 全量重绘 */
@@ -980,6 +876,13 @@ export default function WorkbenchFlow({
                 // 返工回返箭头专用：从卡片底边下、顶边上，避开 bbox 取交点的偏移
                 { key: "down", placement: [0.5, 1] },
                 { key: "up", placement: [0.5, 0] },
+                // 每个任务卡在列内的中线端口：多卡时按 task.id 一一对接连线
+                ...Object.entries(
+                  (d.data?.cardPorts as Record<string, number> | undefined) || {},
+                ).flatMap(([tid, y]) => [
+                  { key: `in-${tid}`, placement: [0, y] as [number, number] },
+                  { key: `out-${tid}`, placement: [1, y] as [number, number] },
+                ]),
               ],
             };
           },
