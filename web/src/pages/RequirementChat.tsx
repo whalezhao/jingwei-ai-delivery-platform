@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import Page from "../Page";
 import {
@@ -90,6 +90,8 @@ type EgmItem = {
 interface Msg {
   id: number;
   role: string;
+  /** 所属讨论阶段（定稿后合并拉取两段历史时用于分组标注） */
+  mode?: "requirement" | "plan" | null;
   content: string;
   /** 该轮用户选的团队/专家（仅 user 消息有；刷新后输入框按它恢复） */
   team_id?: string | null;
@@ -123,6 +125,9 @@ const STATUS: Record<string, [BadgeTone, MsgKey]> = {
   archived: ["neutral", "requirements.status.archived"],
   online: ["violet", "requirements.status.online"],
 };
+
+/** 已定稿/开发阶段：不再能对话，只读回看历史 */
+const FINAL_STATUSES = ["confirmed", "archived", "online"];
 
 
 /** 需求卡里的执行记录状态：与 QaExecution 的 run 标签保持一致 */
@@ -1420,6 +1425,7 @@ const MsgList = memo(function MsgList({
   onAdopt,
   onAdoptDoc,
   me,
+  showMode,
 }: {
   msgs: Msg[];
   askId?: number;
@@ -1428,19 +1434,28 @@ const MsgList = memo(function MsgList({
   onAdopt?: (md: string) => Promise<void>;
   onAdoptDoc?: (md: string) => Promise<void>;
   me: { name: string; avatar: string | null } | null;
+  /** 只读历史把需求/方案两段消息合并展示时，在 mode 变化处插入分组标题 */
+  showMode?: boolean;
 }) {
+  const { t } = useTranslation();
   return (
     <>
-      {msgs.map((m) => (
-        <MsgRow
-          key={m.id}
-          m={m}
-          canPick={canPick && m.id === askId}
-          onPick={onPick}
-          onAdopt={onAdopt}
-          onAdoptDoc={onAdoptDoc}
-          me={me}
-        />
+      {msgs.map((m, i) => (
+        <Fragment key={m.id}>
+          {showMode && m.mode && m.mode !== msgs[i - 1]?.mode && (
+            <div className="rc-mode-divider">
+              {m.mode === "requirement" ? t("reqChat.tabReq") : t("reqChat.tabPlan")}
+            </div>
+          )}
+          <MsgRow
+            m={m}
+            canPick={canPick && m.id === askId}
+            onPick={onPick}
+            onAdopt={onAdopt}
+            onAdoptDoc={onAdoptDoc}
+            me={me}
+          />
+        </Fragment>
       ))}
     </>
   );
@@ -1588,6 +1603,7 @@ export default function RequirementChat() {
         ? "plan"
         : "requirement"
       : null;
+  const finalized = !!req && FINAL_STATUSES.includes(req.status);
 
   const reload = async () => {
     // 被他人认领后详情只对认领人开放：后端 403 就停在这里给出提示，
@@ -1933,6 +1949,21 @@ export default function RequirementChat() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reqId, chatMode, streamNonce]);
+
+  // 定稿/开发阶段没有 SSE，只读拉取需求+方案两段历史（后端已拒收新消息）
+  useEffect(() => {
+    if (!finalized) return;
+    let cancelled = false;
+    setMsgs([]);
+    api<Msg[]>(`/api/requirements/${reqId}/plan/messages`)
+      .then((list) => {
+        if (!cancelled) setMsgs(list);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [reqId, finalized]);
 
   // 进入这个页面默认在等用户发话；后续由 SSE 状态接管
   useEffect(() => {
@@ -2348,7 +2379,7 @@ export default function RequirementChat() {
   const st = STATUS[req.status];
   const chatable = req.status === "claimed";
   // 阶段：需求文档未定稿 → 需求讨论（AI 可改文档）；已定稿 → 方案讨论；方案定稿 → 开发阶段
-  const planFinal = ["confirmed", "archived", "online"].includes(req.status);
+  const planFinal = FINAL_STATUSES.includes(req.status);
   // 多仓：后端未上线时退回主系统一条；plan_coverage 缺失就不提示未覆盖
   const reqSystems: { id: number; name: string; role?: string }[] =
     req.systems && req.systems.length
@@ -3112,10 +3143,23 @@ export default function RequirementChat() {
             </div>
             </>
           ) : (
-            <div className="chat-empty">
-              <h5 className="rc-empty-title">{t("reqChat.finalizedBanner")}</h5>
-              <div className="muted">{t("reqChat.finalizedBannerDesc")}</div>
-            </div>
+            <>
+              <div className="rc-readonly-banner">
+                <div className="rc-empty-title">{t("reqChat.finalizedBanner")}</div>
+                <div className="muted">{t("reqChat.finalizedBannerDesc")}</div>
+              </div>
+              {msgs.length > 0 && (
+                <div className="rc-msgs" ref={msgsRef} onScroll={onMsgsScroll}>
+                  <MsgList
+                    msgs={msgs}
+                    canPick={false}
+                    onPick={pickStable}
+                    me={me}
+                    showMode
+                  />
+                </div>
+              )}
+            </>
           )}
         </div>
             </div>
