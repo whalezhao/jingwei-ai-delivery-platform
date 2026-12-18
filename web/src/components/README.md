@@ -31,7 +31,7 @@
 - `DocPreview` 通过 `api()` 取文档，下载走带 Bearer 的 `fetch`；docx 动态导入 `mammoth/mammoth.browser` 并以 `dangerouslySetInnerHTML` 插入结果 — [DocPreview.tsx:api], [DocPreview.tsx:mammoth]
 - `EgmReportsDrawer` 调用 `/api/systems/{id}/egm-reports` 与 `/egm-jobs`（GET/POST/DELETE） — [EgmReportsDrawer.tsx:load], [EgmReportsDrawer.tsx:run]
 - `GrokBall` 向 `document.head` 注入 `/grok-ball.js`，注册 window pointer/key/blur/focus 监听与 5s 空闲定时器 — [GrokBall.tsx:loadEngine], [GrokBall.tsx:listeners]
-- `ProfileModal` PUT `/api/people/{id}`、POST `/api/auth/password`，成功后派发 `vega-me-updated` — [ProfileModal.tsx:save], [ProfileModal.tsx:changePw]
+- `ProfileModal` PUT `/api/people/{id}`、POST `/api/auth/password`，成功后派发 `vega-me-updated`；「连接测试」POST `/api/llm/test` 只读表单当前值，不落库 — [ProfileModal.tsx:save], [ProfileModal.tsx:changePw], [ProfileModal.tsx:testLlm]
 - `StatusBar` 每 15s GET `/api/status` — [StatusBar.tsx:load]
 - `LangSwitch` 调用 `setLang` 修改全局 i18n 语言 — [LangSwitch.tsx:onClick]
 

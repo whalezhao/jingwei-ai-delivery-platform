@@ -106,6 +106,21 @@ class PersonOut(BaseModel):
     roles: list[str] = Field(default_factory=list)
 
 
+class LLMTestIn(BaseModel):
+    """连接测试的表单覆盖值；留空/未传的字段回落当前用户已保存配置。"""
+
+    llm_base_url: str | None = None
+    llm_model: str | None = None
+    llm_api_key: str | None = None
+
+
+class LLMTestOut(BaseModel):
+    ok: bool
+    latency_ms: int
+    model: str | None = None
+    error: str | None = None
+
+
 class GroupIn(BaseModel):
     name: str
     project_id: int | None = None

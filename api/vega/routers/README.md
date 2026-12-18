@@ -28,6 +28,7 @@ FastAPI `APIRouter` 模块集合，由 `api/vega/main.py` 的 `create_app` 遍�
 | `setup.py` | `/api/setup` | `GET ""` 初始化 checklist（GitLab/系统/AM/runner/人员）`[setup.py:18]` |
 | `status.py` | `/api/status` | `GET ""` 在线节点数、队列计数、AM 开关 `[status.py:23]` |
 | `people.py` | `/api/people` | CRUD；`/{id}/gitlab-accounts` 增删查（token 现场 whoami 校验）`[people.py:49-223]` |
+| `llm.py` | `/api/llm` | `GET /options` 模型/上下文窗口选项；`POST /test` 当前登录人 LLM 连通性试连（表单值优先、留空回落已保存配置，不写库）`[llm.py:20,30]` |
 | `projects.py` | `/api/projects` | 项目 CRUD，删除前要求解绑研发组 `[projects.py:30-95]` |
 | `nodes.py` | `/api/runner-nodes` | 节点列表/创建（token 只返回一次）/删除 `[nodes.py:32,61,75]` |
 | `groups.py` | `/api/groups` | 研发组 CRUD；`code-report`、`octo-test`、成员/账号、octo/GitLab 对配、`scan` `[groups.py:172-653]` |

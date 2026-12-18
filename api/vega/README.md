@@ -20,7 +20,7 @@ MQ；所有 LLM 流量经 agent-memory proxy。`routers/` 只做 HTTP 适配与�
 - 任务派发：`[queue.py:enqueue]`、`[queue.py:claim_next]`、`[queue.py:requeue_dead_nodes]`、
   `[queue.py:stale_threshold]`。
 - LLM 与执行器：`[llm.py:resolve_llm]`、`[llm.py:build_claude_env]`、`[llm.py:am_user_key]`、
-  `[llm_client.py:ask_llm]`；`[claude.py:run_claude]` 及参数构造函数 `plan_args`、`dev_args`、
+  `[llm_client.py:ask_llm]`、`[llm_client.py:probe_llm]`；`[claude.py:run_claude]` 及参数构造函数 `plan_args`、`dev_args`、
   `egm_plan_args`、`egm_review_args`、`light_review_args`、`egm_job_args`、`review_args`。
 - runner 节点：`[runner.py:Runner]`（`execute` 按 `plan_turn` / `dev_task` / `mr_review` /
   `egm_review` / `egm_job` 分派；`bootstrap` 安装 node/jq/ast-grep/uv/CRG/serena/LSP/claude）。

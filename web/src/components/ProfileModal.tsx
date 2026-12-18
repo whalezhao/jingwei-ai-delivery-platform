@@ -67,6 +67,11 @@ export default function ProfileModal({
   const [pw, setPw] = useState(emptyPw);
   const [pwErr, setPwErr] = useState("");
   const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!open || !me) return;
@@ -83,6 +88,7 @@ export default function ProfileModal({
     });
     setPw(emptyPw);
     setPwErr("");
+    setTestResult(null);
     // form 的 reset 引用稳定，不随渲染变化
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, me]);
@@ -119,6 +125,51 @@ export default function ProfileModal({
       toast.error(e.message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  // 连接测试只读表单当前值，不落库；留空字段由后端回落到已保存配置
+  const testLlm = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const res = await api<{
+        ok: boolean;
+        latency_ms: number;
+        model: string | null;
+        error: string | null;
+      }>("/api/llm/test", {
+        method: "POST",
+        body: JSON.stringify({
+          llm_base_url: form.values.llm_base_url || null,
+          llm_model: form.values.llm_model || null,
+          llm_api_key: form.values.llm_api_key || null,
+        }),
+        timeoutMs: 60000,
+      });
+      setTestResult(
+        res.ok
+          ? {
+              ok: true,
+              text: t("profileModal.testOk", {
+                ms: res.latency_ms,
+                model: res.model || form.values.llm_model || "default",
+              }),
+            }
+          : {
+              ok: false,
+              text: t("profileModal.testFailed", {
+                error: res.error || t("profileModal.testUnknown"),
+              }),
+            },
+      );
+    } catch (e: any) {
+      setTestResult({
+        ok: false,
+        text: t("profileModal.testFailed", { error: e.message }),
+      });
+    } finally {
+      setTesting(false);
     }
   };
 
@@ -246,6 +297,28 @@ export default function ProfileModal({
                   onChange={(v) => form.set("llm_auto_compact", v)}
                 />
               </Field>
+              <div className="flex flex-wrap items-center gap-3">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={testLlm}
+                  disabled={testing || !me}
+                >
+                  {testing
+                    ? t("profileModal.testing")
+                    : t("profileModal.testConn")}
+                </Button>
+                {testResult && (
+                  <span
+                    role="status"
+                    className={`text-[13px] ${
+                      testResult.ok ? "text-emerald-600" : "text-destructive"
+                    }`}
+                  >
+                    {testResult.text}
+                  </span>
+                )}
+              </div>
               {amOn && (
                 <Input
                   label={t("profileModal.amKeyLabel")}
