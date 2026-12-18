@@ -262,6 +262,9 @@ async def _enqueue_mr_review_if_needed(group_id: int, gitlab_project_id, payload
                     "changed_files": hits,
                 },
                 secrets={"git_token": token, "claude_env": env},
+                # 平台 MR 关联到开发任务：评审 modify 时据此触发方案返工；外部 MR 无任务则留空
+                requirement_id=row.DevTask.requirement_id if row else None,
+                dev_task_id=row.DevTask.id if row else None,
             )
     except Exception:  # noqa: BLE001 初审入队失败不影响 webhook；下个 update 事件还会再试
         log.exception("enqueue mr_review failed")

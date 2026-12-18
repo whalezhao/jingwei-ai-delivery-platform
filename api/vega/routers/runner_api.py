@@ -824,15 +824,29 @@ async def _finish_mr_review(db: AsyncSession, task: RunnerTask, body: TaskResult
         log.warning("mr_review gate/comment failed for !%s", review.mr_iid, exc_info=True)
 
     # CRG 判「需修改」→ 启动方案返工（failed 多半是执行器问题，不动方案）
-    if review.verdict == "modify" and task.requirement_id:
-        findings = (review.summary or "").strip()
-        issues = "\n".join(
-            f"- {item.get('title') or item.get('file') or ''}：{item.get('description') or item.get('note') or ''}"
-            for item in (review.issues or [])[:10]
-        )
-        try:
-            from ..rework import start_rework
+    if review.verdict == "modify":
+        req_id = task.requirement_id
+        if not req_id:
+            # 旧入队路径的 mr_review 任务没带 requirement_id：按 (系统, MR) 反查任务归属
+            req_id = await db.scalar(
+                select(DevTask.requirement_id)
+                .join(Requirement, DevTask.requirement_id == Requirement.id)
+                .where(
+                    func.coalesce(DevTask.system_id, Requirement.system_id) == project.id,
+                    DevTask.mr_iid == review.mr_iid,
+                )
+                .order_by(DevTask.id.desc())
+                .limit(1)
+            )
+        if req_id:
+            findings = (review.summary or "").strip()
+            issues = "\n".join(
+                f"- {item.get('title') or item.get('file') or ''}：{item.get('description') or item.get('note') or ''}"
+                for item in (review.issues or [])[:10]
+            )
+            try:
+                from ..rework import start_rework
 
-            await start_rework(db, task.requirement_id, (findings + "\n" + issues).strip())
-        except Exception:  # noqa: BLE001 返工投递失败不影响初审结果落库
-            log.warning("start_rework failed for !%s", review.mr_iid, exc_info=True)
+                await start_rework(db, req_id, (findings + "\n" + issues).strip())
+            except Exception:  # noqa: BLE001 返工投递失败不影响初审结果落库
+                log.warning("start_rework failed for !%s", review.mr_iid, exc_info=True)
