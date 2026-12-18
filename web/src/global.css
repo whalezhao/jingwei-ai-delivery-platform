@@ -1378,9 +1378,16 @@ a.wb-chip:hover {
   overflow: auto;
   margin: 0;
 }
-.docx-body p { margin: 6px 0; }
-.docx-body table { border-collapse: collapse; }
-.docx-body td, .docx-body th { border: 1px solid rgba(0, 0, 0, 0.15); padding: 3px 8px; }
+/* docx-preview 默认是灰底固定页宽；改成白底连续页，窄容器缩放由 DocxRenderer 用 zoom 计算 */
+.docx-body .docx-wrapper {
+  background: transparent;
+  padding: 0;
+  display: block;
+}
+.docx-body .docx-wrapper > section.docx {
+  margin: 0 auto 12px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
+}
 
 /* 文档/方案版本 chips */
 .ver-final {
@@ -1565,6 +1572,10 @@ a.wb-chip:hover {
   max-height: none;
   min-height: 0;
   box-shadow: 0 24px 64px rgba(20, 23, 28, 0.28);
+}
+/* .rc-dock 是 sticky（自带 stacking context），不抬高层级时固定的全屏预览会压在顶栏(z-40)下面 */
+.rc-dock.rc-docdock:has(.rc-preview.full) {
+  z-index: 60;
 }
 .rc-preview-body {
   flex: 1;

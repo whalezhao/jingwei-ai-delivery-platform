@@ -17,7 +17,7 @@ Vite + React 19 SPA 的应用根层：挂载入口、路由与认证守卫、全
 - `ball.ts`：`setBallBase()`、`flashBall()`、`ballForAgentEvent()`、`getBallEmotion()`、`useBallEmotion()` — [ball.ts:setBallBase], [ball.ts:flashBall], [ball.ts:ballForAgentEvent]
 - `eventNodes.tsx`：`ChainNode` 类型与 `rawNode(ev, key)`，把 claude `raw` 事件转成思考链节点；注释声明归一化事件（thinking/tool_use/tool_result）不在此处理 — [eventNodes.tsx:ChainNode], [eventNodes.tsx:rawNode]
 - `global.css`：未迁移的旧样式（纸色/墨色变量、登录页、侧栏织纹等）；注释要求新组件改用 `styles/theme.css` 的 token — [global.css:1]
-- `mammoth-browser.d.ts`、`vite-env.d.ts`：`mammoth/mammoth.browser` 的最小类型声明与 Vite 客户端类型引用 — [mammoth-browser.d.ts:1], [vite-env.d.ts:1]
+- `vite-env.d.ts`：Vite 客户端类型引用 — [vite-env.d.ts:1]
 - 子目录约定：[components](./components/README.md)（应用级部件）、[ui](./ui/README.md)（基础控件与 toast/confirm/form）、[pages](./pages/README.md)（路由页面）、[lib](./lib/README.md)（动效/手势工具）、[i18n](./i18n/README.md)（文案与 `MsgKey`）、[styles](./styles/README.md)（Tailwind token 层）
 
 ## Invariants

@@ -6,7 +6,8 @@
 ## Interface
 - `AmSelect`：`kind`（team/agent）、`teamId`、`value`、`onChange`、`onLabelChange`、`size` 等；正常渲染 `SearchSelect`，失败时降级为普通 `Input` — [AmSelect.tsx:AmSelect]
 - `AvatarPicker`：受控 `value`/`onChange`，渲染 `PRESET_AVATARS` 预设 — [AvatarPicker.tsx:AvatarPicker]
-- `DocPreview`：`{reqId, doc}`；按扩展名分派 Markdown/纯文本/docx——`DocMeta` 同时导出 — [DocPreview.tsx:DocPreview], [DocPreview.tsx:DocMeta]
+- `DocPreview`：`{reqId, doc}`；按扩展名分派 Markdown/纯文本/docx（懒加载 `DocxRenderer`），其余格式提示下载——`DocMeta` 同时导出 — [DocPreview.tsx:DocPreview], [DocPreview.tsx:DocMeta]
+- `DocxRenderer`：`{url}`；带 Bearer 下载 docx 字节，用 `docx-preview` 按页面宽度连续排版，窄容器按 `ResizeObserver` 等比 `zoom` — [DocxRenderer.tsx:DocxRenderer]
 - `EgmMark`：纯装饰 SVG，`aria-hidden="true"` — [EgmMark.tsx:EgmMark]
 - `EgmReportsDrawer`：`{system, onClose}`；`EgmSystem` 为 `{id, path}` — [EgmReportsDrawer.tsx:EgmReportsDrawer], [EgmReportsDrawer.tsx:EgmSystem]
 - `GrokBall`：无 props，宿主尺寸随侧栏折叠在 36/112 间切换 — [GrokBall.tsx:GrokBall]
@@ -19,7 +20,7 @@
 ## Invariants
 - `AmSelect` 的 `kind="agent"` 且无 `teamId` 时提示先选团队，不发请求；任何请求失败都降级为 Input，后续成功再恢复下拉 — [AmSelect.tsx:onOpen], [AmSelect.tsx:fallback]
 - `AvatarPicker` 完全受控，从不保存自身值 — [AvatarPicker.tsx:onClick]
-- `DocPreview` 在 effect 开始时清空旧内容，并用 `alive` 丢弃迟到结果；docx 预览为尽力而为 — [DocPreview.tsx:useEffect]
+- `DocPreview` 在 effect 开始时清空旧内容，并用 `alive` 丢弃迟到结果；docx 由 `DocxRenderer` 渲染，卸载或换文档时清空容器 — [DocPreview.tsx:useEffect], [DocxRenderer.tsx:useEffect]
 - `EgmReportsDrawer` 仅在存在 `running` 报告时每 8s 静默轮询；删除/清空需 `confirm` 确认，运行中的单条不可删 — [EgmReportsDrawer.tsx:useEffect], [EgmReportsDrawer.tsx:removeOne]
 - `GrokBall` 情绪优先级 hover > 失焦休眠 > 空闲 > 当前情绪；脚本只加载一次，失败后清缓存以便重试 — [GrokBall.tsx:shown], [GrokBall.tsx:loadEngine]
 - `PersonAvatar` 只对白名单 avatar key 渲染图片，否则回退首字母，缺名显示 `?` — [PersonAvatar.tsx:avatarSrc]
@@ -28,7 +29,7 @@
 
 ## Side Effects
 - `AmSelect` 请求 `/api/am/teams` 或 `/api/am/agents?team_id=...`，失败弹 toast — [AmSelect.tsx:fetchOptions]
-- `DocPreview` 通过 `api()` 取文档，下载走带 Bearer 的 `fetch`；docx 动态导入 `mammoth/mammoth.browser` 并以 `dangerouslySetInnerHTML` 插入结果 — [DocPreview.tsx:api], [DocPreview.tsx:mammoth]
+- `DocPreview` 通过 `api()` 取 md/txt 内容；docx 由 `DocxRenderer` 走带 Bearer 的 `fetch` 下载原字节，动态导入 `docx-preview` 渲染 — [DocPreview.tsx:api], [DocxRenderer.tsx:renderAsync]
 - `EgmReportsDrawer` 调用 `/api/systems/{id}/egm-reports` 与 `/egm-jobs`（GET/POST/DELETE） — [EgmReportsDrawer.tsx:load], [EgmReportsDrawer.tsx:run]
 - `GrokBall` 向 `document.head` 注入 `/grok-ball.js`，注册 window pointer/key/blur/focus 监听与 5s 空闲定时器 — [GrokBall.tsx:loadEngine], [GrokBall.tsx:listeners]
 - `ProfileModal` PUT `/api/people/{id}`、POST `/api/auth/password`，成功后派发 `vega-me-updated` — [ProfileModal.tsx:save], [ProfileModal.tsx:changePw]

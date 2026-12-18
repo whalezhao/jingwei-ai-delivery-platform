@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react";
+import { Suspense, lazy, memo, useEffect, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Loader } from "./motion/loader";
@@ -6,8 +6,8 @@ import { api } from "../api";
 import i18n from "../i18n";
 
 /**
- * 需求文档预览：md 渲染 / txt 原文 / docx 前端转 html（mammoth）。
- * docx 预览是尽力而为——复杂排版以下载后的原文件为准。
+ * 需求文档预览：按扩展名分派 Markdown / 纯文本 / docx（docx-preview）。
+ * docx 预览保留页面排版，复杂排版以下载后的原文件为准。
  */
 
 export interface DocMeta {
@@ -16,38 +16,37 @@ export interface DocMeta {
   version?: number;
 }
 
+type PreviewKind = "markdown" | "text" | "docx" | "unsupported";
+
+// 扩展点：pptx / pdf 等新格式在此登记后，在下方渲染分派里接对应渲染器（pdf 可用浏览器原生预览）。
+const PREVIEW_KIND: Record<string, PreviewKind> = {
+  md: "markdown",
+  markdown: "markdown",
+  txt: "text",
+  docx: "docx",
+};
+
+function previewKind(filename: string): PreviewKind {
+  const ext = filename.toLowerCase().split(".").pop() || "";
+  return PREVIEW_KIND[ext] || "unsupported";
+}
+
+const DocxRenderer = lazy(() => import("./DocxRenderer"));
+
 function DocPreview({ reqId, doc }: { reqId: number; doc: DocMeta }) {
-  const [md, setMd] = useState<string | null>(null);
-  const [html, setHtml] = useState<string | null>(null);
-  const [text, setText] = useState<string | null>(null);
+  const kind = previewKind(doc.filename);
+  const [content, setContent] = useState<{ kind: "markdown" | "text"; text: string } | null>(null);
   const [err, setErr] = useState("");
 
   useEffect(() => {
     let alive = true;
-    setMd(null);
-    setHtml(null);
-    setText(null);
+    setContent(null);
     setErr("");
+    if (kind !== "markdown" && kind !== "text") return;
     (async () => {
       try {
-        if (/\.(md|markdown)$/i.test(doc.filename)) {
-          const c = await api<{ content: string }>(`/api/requirements/${reqId}/docs/${doc.id}`);
-          if (alive) setMd(c.content || i18n.t("docPreview.emptyFile"));
-        } else if (/\.txt$/i.test(doc.filename)) {
-          const c = await api<{ content: string }>(`/api/requirements/${reqId}/docs/${doc.id}`);
-          if (alive) setText(c.content || i18n.t("docPreview.emptyFile"));
-        } else {
-          // docx：取原始字节 → mammoth 转 html
-          const token = localStorage.getItem("vega_token") || "";
-          const r = await fetch(`/api/requirements/${reqId}/docs/${doc.id}/download`, {
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          if (!r.ok) throw new Error(i18n.t("docPreview.downloadFailed", { status: r.status }));
-          const buf = await r.arrayBuffer();
-          const mammoth = await import("mammoth/mammoth.browser");
-          const out = await mammoth.convertToHtml({ arrayBuffer: buf });
-          if (alive) setHtml(out.value || i18n.t("docPreview.docxNoText"));
-        }
+        const c = await api<{ content: string }>(`/api/requirements/${reqId}/docs/${doc.id}`);
+        if (alive) setContent({ kind, text: c.content || i18n.t("docPreview.emptyFile") });
       } catch (e: any) {
         if (alive) setErr(e.message || i18n.t("docPreview.previewFailed"));
       }
@@ -55,24 +54,39 @@ function DocPreview({ reqId, doc }: { reqId: number; doc: DocMeta }) {
     return () => {
       alive = false;
     };
-  }, [reqId, doc.id, doc.filename]);
+  }, [reqId, doc.id, doc.filename, kind]);
 
+  if (kind === "docx") {
+    return (
+      <Suspense
+        fallback={
+          <div className="p-6">
+            <Loader size={24} />
+          </div>
+        }
+      >
+        <DocxRenderer
+          key={`${reqId}:${doc.id}:${doc.filename}`}
+          url={`/api/requirements/${reqId}/docs/${doc.id}/download`}
+        />
+      </Suspense>
+    );
+  }
+  if (kind === "unsupported") return <div className="md-body">{i18n.t("docPreview.unsupported")}</div>;
   if (err) return <div className="md-body">{err}</div>;
-  if (md === null && html === null && text === null)
+  if (content === null)
     return (
       <div className="p-6">
         <Loader size={24} />
       </div>
     );
-  if (md !== null) return (
-    <div className="md-body">
-      <Markdown remarkPlugins={[remarkGfm]}>{md}</Markdown>
-    </div>
-  );
-  if (html !== null) return <div className="md-body docx-body" dangerouslySetInnerHTML={{ __html: html }} />;
-  return (
-    <pre className="txt-body">{text}</pre>
-  );
+  if (content.kind === "markdown")
+    return (
+      <div className="md-body">
+        <Markdown remarkPlugins={[remarkGfm]}>{content.text}</Markdown>
+      </div>
+    );
+  return <pre className="txt-body">{content.text}</pre>;
 }
 
 /** 请求文档内容一次、渲染一版：props 不变时父页面的流式刷新不再重渲（避免 Markdown 重解析）。 */

@@ -810,6 +810,7 @@ export const zh = {
     downloadFailed: "下载失败（{{status}}）",
     docxNoText: "（docx 无文本内容）",
     previewFailed: "预览失败",
+    unsupported: "该格式暂不支持在线预览，请下载原文件查看",
   },
   profileModal: {
     title: "个人设置",

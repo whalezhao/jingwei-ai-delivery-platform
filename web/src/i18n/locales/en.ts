@@ -818,6 +818,7 @@ export const en = {
     downloadFailed: "Download failed ({{status}})",
     docxNoText: "(no text content in this docx)",
     previewFailed: "Preview failed",
+    unsupported: "Preview is not supported for this format. Please download the file.",
   },
   profileModal: {
     title: "Profile settings",
