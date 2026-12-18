@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+import re
+from datetime import datetime, timedelta, timezone
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Response
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import current_person, require_admin
@@ -18,7 +19,10 @@ from ..models import (
     DevGroup,
     EgmReport,
     Person,
+    PlanVersion,
     Requirement,
+    RequirementDoc,
+    RequirementSystem,
     System,
     SystemOwner,
     SystemPM,
@@ -447,6 +451,222 @@ async def clear_egm_reports(
     await db.commit()
     return {"deleted": len(rows)}
 
+
+
+# ---------- 系统定稿时间线 ----------
+
+_PLAN_H1 = re.compile(r"^#\s+(.+?)\s*#*$")
+
+
+def _timeline_iso(dt: datetime | None) -> str | None:
+    """SQLite 读回的是 naive UTC；补上 UTC 再序列化，前端可按本地时区展示。"""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.isoformat()
+
+
+def _timeline_sort_dt(dt: datetime | None) -> datetime:
+    if dt is None:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+_PLAN_MARKER_LINE = re.compile(r"<!--\s*vega:plan:(?:begin|end)\s*-->")
+
+
+def _plan_display_content(content: str | None) -> str:
+    """方案正文去掉 vega:plan 标记行，时间线只读预览不显示标记。"""
+    return _PLAN_MARKER_LINE.sub("", content or "").strip()
+
+
+def _plan_name(content: str | None, req: Requirement, version: int) -> str:
+    """方案节点名取定稿方案正文的 H1；没有 H1 时退回「需求名 + 技术方案」。"""
+    for line in (content or "").splitlines():
+        m = _PLAN_H1.match(line.strip())
+        if m:
+            name = re.sub(r"[*_`]+", "", m.group(1)).strip()
+            if name:
+                return name
+    return f"{req.title} 技术方案" if req.title else f"方案 v{version}"
+
+
+async def _timeline_req_ids(db: AsyncSession, system_id: int) -> set[int]:
+    """系统下（主仓或关联仓）的需求 id。"""
+    rows = await db.scalars(
+        select(Requirement.id).where(
+            or_(
+                Requirement.system_id == system_id,
+                Requirement.id.in_(
+                    select(RequirementSystem.requirement_id).where(
+                        RequirementSystem.system_id == system_id
+                    )
+                ),
+            )
+        )
+    )
+    return set(rows.all())
+
+
+async def _timeline_doc(db: AsyncSession, system_id: int, doc_id: int) -> RequirementDoc:
+    project = await db.get(System, system_id)
+    if not project:
+        raise HTTPException(404, "系统不存在")
+    doc = await db.get(RequirementDoc, doc_id)
+    # 只开放该系统下已定稿的需求文档，不能借系统视角绕过需求详情权限读草稿
+    if not doc or not doc.is_final:
+        raise HTTPException(404, "文档不存在")
+    if doc.requirement_id not in await _timeline_req_ids(db, system_id):
+        raise HTTPException(404, "文档不存在")
+    return doc
+
+
+@router.get("/{system_id}/timeline")
+async def system_timeline(
+    system_id: int,
+    db: AsyncSession = Depends(get_db),
+    me: Person = Depends(current_person),
+) -> dict:
+    """系统详情时间线：定稿需求文档与定稿方案各一个节点，按时间倒序。"""
+    project = await db.get(System, system_id)
+    if not project:
+        raise HTTPException(404, "系统不存在")
+    req_ids = await _timeline_req_ids(db, system_id)
+    reqs = (
+        {
+            r.id: r
+            for r in (
+                await db.scalars(select(Requirement).where(Requirement.id.in_(req_ids)))
+            ).all()
+        }
+        if req_ids
+        else {}
+    )
+    events: list[dict] = []
+    if req_ids:
+        docs = (
+            await db.scalars(
+                select(RequirementDoc).where(
+                    RequirementDoc.requirement_id.in_(req_ids),
+                    RequirementDoc.is_final.is_(True),
+                )
+            )
+        ).all()
+        for d in docs:
+            req = reqs.get(d.requirement_id)
+            if not req:
+                continue
+            events.append(
+                {
+                    "_dt": d.created_at,
+                    "id": f"doc-{d.id}",
+                    "kind": "requirement",
+                    "ref_id": d.id,
+                    "name": req.title,
+                    "version": d.version,
+                    "time": _timeline_iso(d.created_at),
+                    "requirement_id": req.id,
+                    "requirement_code": req.code,
+                    "requirement_title": req.title,
+                    "filename": d.filename,
+                }
+            )
+        plans = (
+            await db.scalars(
+                select(PlanVersion).where(
+                    PlanVersion.requirement_id.in_(req_ids),
+                    PlanVersion.is_final.is_(True),
+                )
+            )
+        ).all()
+        for v in plans:
+            req = reqs.get(v.requirement_id)
+            if not req:
+                continue
+            events.append(
+                {
+                    "_dt": v.created_at,
+                    "id": f"plan-{v.id}",
+                    "kind": "plan",
+                    "ref_id": v.id,
+                    "name": _plan_name(v.content, req, v.version),
+                    "version": v.version,
+                    "time": _timeline_iso(v.created_at),
+                    "requirement_id": req.id,
+                    "requirement_code": req.code,
+                    "requirement_title": req.title,
+                    "filename": None,
+                }
+            )
+    events.sort(key=lambda e: (_timeline_sort_dt(e["_dt"]), e["id"]), reverse=True)
+    for e in events:
+        e.pop("_dt", None)
+    return {
+        "system": {
+            "id": project.id,
+            "name": project.name,
+            "path": project.path,
+            "code_prefix": project.code_prefix,
+        },
+        "events": events,
+    }
+
+
+@router.get("/{system_id}/timeline/doc/{doc_id}")
+async def timeline_doc(
+    system_id: int,
+    doc_id: int,
+    db: AsyncSession = Depends(get_db),
+    me: Person = Depends(current_person),
+) -> dict:
+    """系统时间线里打开定稿需求文档（只读）：文本格式回正文，docx 走 /download。"""
+    doc = await _timeline_doc(db, system_id, doc_id)
+    if doc.filename.lower().endswith((".md", ".markdown", ".txt")):
+        content = doc.content.decode("utf-8", errors="replace")
+    else:
+        content = ""
+    return {"id": doc.id, "filename": doc.filename, "version": doc.version, "content": content}
+
+
+@router.get("/{system_id}/timeline/doc/{doc_id}/download")
+async def timeline_doc_download(
+    system_id: int,
+    doc_id: int,
+    db: AsyncSession = Depends(get_db),
+    me: Person = Depends(current_person),
+) -> Response:
+    doc = await _timeline_doc(db, system_id, doc_id)
+    from urllib.parse import quote
+
+    return Response(
+        doc.content,
+        media_type="application/octet-stream",
+        headers={"content-disposition": f"attachment; filename*=UTF-8''{quote(doc.filename)}"},
+    )
+
+
+@router.get("/{system_id}/timeline/plan/{version_id}")
+async def timeline_plan(
+    system_id: int,
+    version_id: int,
+    db: AsyncSession = Depends(get_db),
+    me: Person = Depends(current_person),
+) -> dict:
+    """系统时间线里打开定稿方案文档（只读）。"""
+    project = await db.get(System, system_id)
+    if not project:
+        raise HTTPException(404, "系统不存在")
+    version = await db.get(PlanVersion, version_id)
+    if (
+        not version
+        or not version.is_final
+        or version.requirement_id not in await _timeline_req_ids(db, system_id)
+    ):
+        raise HTTPException(404, "方案版本不存在")
+    return {"id": version.id, "version": version.version, "content": _plan_display_content(version.content)}
 
 @router.delete("/{system_id}")
 async def delete_project(

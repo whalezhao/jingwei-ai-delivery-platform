@@ -1,0 +1,58 @@
+{
+  "base": "http://localhost:5174",
+  "checks": {
+    "loginRedirect": "/reqs",
+    "systemsEntryVisible": true,
+    "nodeCount": 6,
+    "nodes": [
+      "方案定稿 V1 REQ-ALERT-2612-002 值班排班表导出 技术方案 2026-12-18 11:05 点击查看文档",
+      "需求定稿 V1 REQ-ALERT-2612-002 值班排班表导出 2026-12-18 10:40 值班排班表导出.txt 点击查看文档",
+      "方案定稿 V2 REQ-GW-2612-001 REQ-GW-2612-001《网关限流规则下发》技术方案 2026-12-18 09:20 点击查看文档",
+      "方案定稿 V3 REQ-ALERT-2612-001 REQ-ALERT-2612-001《告警收敛与静默策略升级》技术方案 2026-12-17 23:20 点击查看文档",
+      "需求定稿 V1 REQ-GW-2612-001 网关限流规则下发 2026-12-17 17:10 网关限流规则下发.md 点击查看文档",
+      "需求定稿 V2 REQ-ALERT-2612-001 告警收敛与静默策略升级 2026-12-16 18:30 需求说明书 V2.md 点击查看文档"
+    ],
+    "hasReqNode": true,
+    "hasPlanNode": true,
+    "hasRelatedRepoNode": true,
+    "hasPlanFallbackName": true,
+    "draftHidden": true,
+    "title": "告警中心 – 经纬",
+    "reqDrawer": {
+      "hasBadge": true,
+      "hasVersion": true,
+      "hasFilename": true,
+      "hasBody": true
+    },
+    "planDrawer": {
+      "hasBadge": true,
+      "hasVersion": true,
+      "hasBody": true,
+      "noPlanMarker": true
+    },
+    "relatedReqDrawer": true,
+    "mobileOverflow": 0
+  },
+  "apiCalls": [
+    "POST /api/auth/login -> 200",
+    "GET /api/llm/options -> 200",
+    "GET /api/integrations/ai-ball -> 200",
+    "GET /api/people -> 200",
+    "GET /api/am/status -> 200",
+    "GET /api/status -> 200",
+    "GET /api/projects -> 200",
+    "GET /api/groups -> 200",
+    "GET /api/systems -> 200",
+    "GET /api/people -> 200",
+    "GET /api/groups -> 200",
+    "GET /api/systems -> 200",
+    "GET http://127.0.0.1:18000/api/systems/feature-case-counts -> 200",
+    "GET /api/systems/1/timeline -> 200",
+    "GET /api/systems/1/timeline/doc/2 -> 200",
+    "GET /api/systems/1/timeline/plan/2 -> 200",
+    "GET /api/systems/1/timeline/doc/3 -> 200"
+  ],
+  "failed": [],
+  "consoleErrors": [],
+  "pass": true
+}

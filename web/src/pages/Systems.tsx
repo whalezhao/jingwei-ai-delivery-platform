@@ -390,6 +390,13 @@ export default function Systems() {
           >
             {t("qa.entry")}
           </button>
+          <button
+            type="button"
+            className={linkClass}
+            onClick={() => nav(`/systems/${r.id}`)}
+          >
+            {t("systemDetail.timeline")}
+          </button>
           <button type="button" className={linkClass} onClick={() => open(r)}>
             {t("common.edit")}
           </button>

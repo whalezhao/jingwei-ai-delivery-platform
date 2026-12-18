@@ -55,6 +55,7 @@ const People = lazy(() => import("./pages/People"));
 const Groups = lazy(() => import("./pages/Groups"));
 const Projects = lazy(() => import("./pages/Projects"));
 const Systems = lazy(() => import("./pages/Systems"));
+const SystemDetail = lazy(() => import("./pages/SystemDetail"));
 const Requirements = lazy(() => import("./pages/Requirements"));
 const RequirementChat = lazy(() => import("./pages/RequirementChat"));
 const Tasks = lazy(() => import("./pages/Tasks"));
@@ -625,6 +626,7 @@ function Shell() {
             <Route path="/groups" element={<Groups />} />
             <Route path="/projects" element={<Projects />} />
             <Route path="/systems" element={<Systems />} />
+          <Route path="/systems/:id" element={<SystemDetail />} />
             <Route path="/systems/:id/qa" element={<QaSystem />} />
             <Route
               path="/systems/:id/qa/features/:fid"
