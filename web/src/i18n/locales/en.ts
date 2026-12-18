@@ -662,9 +662,7 @@ export const en = {
     openHint: "Click to view document",
     reqDoc: "Requirement document",
     emptyFile: "(Empty file)",
-    docxNoText: "(No extractable text in document)",
     docFailed: "Failed to open document",
-    downloadFailed: "Download failed ({{status}})",
   },
   projects: {
     desc: "A project is the team-split unit: it owns several R&D groups; its octo group holds only R&D group leads for management reporting",

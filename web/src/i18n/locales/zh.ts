@@ -655,9 +655,7 @@ export const zh = {
     openHint: "点击查看文档",
     reqDoc: "需求文档",
     emptyFile: "（空文件）",
-    docxNoText: "（文档没有可提取的文本）",
     docFailed: "文档打开失败",
-    downloadFailed: "下载失败（{{status}}）",
   },
   projects: {
     desc: "项目是团队分割粒度：下挂多个研发组；项目 octo 群只放研发组负责人，用于管理阶段汇报",

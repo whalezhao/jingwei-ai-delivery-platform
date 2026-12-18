@@ -5,12 +5,13 @@ import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowLeft, ChevronRight, X } from "lucide-react";
 import dayjs from "dayjs";
-import { api, token } from "../api";
+import { api } from "../api";
 import Badge from "../ui/Badge";
 import ErrorState from "../ui/ErrorState";
 import Page from "../ui/Page";
 import { Loader } from "../components/motion/loader";
 import { Drawer } from "../components/motion/drawer";
+import DocxRenderer from "../components/DocxRenderer";
 
 interface TimelineEvent {
   id: string;
@@ -30,7 +31,7 @@ interface TimelineData {
   events: TimelineEvent[];
 }
 
-type DocView = { kind: "md" | "txt" | "html"; value: string };
+type DocView = { kind: "md" | "txt" | "docx"; value: string };
 
 /** 系统详情：把系统下已定稿的需求文档与方案按时间倒序排成时间线，点击只读打开。 */
 export default function SystemDetail() {
@@ -84,25 +85,11 @@ export default function SystemDetail() {
             );
             if (alive)
               setDoc({ kind: "txt", value: c.content || t("systemDetail.emptyFile") });
-          } else {
-            // docx：取原始字节 → mammoth 转 html（与需求详情 DocPreview 同款）
-            const r = await fetch(
-              `/api/systems/${id}/timeline/doc/${selected.ref_id}/download`,
-              { headers: { Authorization: `Bearer ${token.get()}` } },
-            );
-            if (!r.ok)
-              throw new Error(
-                t("systemDetail.downloadFailed", { status: r.status }),
-              );
-            const mammoth = await import("mammoth/mammoth.browser");
-            const out = await mammoth.convertToHtml({
-              arrayBuffer: await r.arrayBuffer(),
+          } else if (alive) {
+            setDoc({
+              kind: "docx",
+              value: `/api/systems/${id}/timeline/doc/${selected.ref_id}/download`,
             });
-            if (alive)
-              setDoc({
-                kind: "html",
-                value: out.value || t("systemDetail.docxNoText"),
-              });
           }
         }
       } catch (e: any) {
@@ -263,11 +250,8 @@ export default function SystemDetail() {
                   <div className="md-body">
                     <Markdown remarkPlugins={[remarkGfm]}>{doc.value}</Markdown>
                   </div>
-                ) : doc.kind === "html" ? (
-                  <div
-                    className="md-body docx-body"
-                    dangerouslySetInnerHTML={{ __html: doc.value }}
-                  />
+                ) : doc.kind === "docx" ? (
+                  <DocxRenderer url={doc.value} />
                 ) : (
                   <pre className="txt-body">{doc.value}</pre>
                 )
