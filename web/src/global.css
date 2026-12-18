@@ -2668,6 +2668,8 @@ button.rc-fchip:hover { border-color: var(--accent); color: var(--accent); }
   border-radius: 0;
   padding: 0;
   gap: 12px;
+  /* 测试卡内容多时（多条执行记录+失败分析）预览会被 flex 压成标题栏；保底高度并让栏内滚动 */
+  overflow-y: auto;
 }
 .rc-docdock .rc-files {
   flex: none;
@@ -2676,8 +2678,8 @@ button.rc-fchip:hover { border-color: var(--accent); color: var(--accent); }
   overflow-y: auto;
 }
 .rc-docdock .rc-preview {
-  flex: 1;
-  min-height: 0;
+  flex: 1 0 320px;
+  min-height: 320px;
   max-height: none;
 }
 /* 测试卡固定在右下角，预览吃掉剩余高度 */
