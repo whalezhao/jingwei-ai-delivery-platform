@@ -10,7 +10,9 @@ import { Input } from "../../components/motion/input";
 import { Button } from "../../components/motion/button/index";
 import { toast } from "../../ui/toast";
 import { confirm } from "../../ui/confirm";
-import { dur, pct, qa, type QaBatchDetail, type QaRunItem } from "../../qa";
+import { dur, pct, qa, qaBase, type QaBatchDetail, type QaRunItem } from "../../qa";
+import { QaReportView } from "../QaReport";
+import { loadBatchReport, type ReportSource } from "./reportSource";
 import {
   BatchStatus,
   Card,
@@ -78,6 +80,11 @@ export default function QaBatchReport() {
       bid
         ? qa<Signoff>(`/api/batches/${bid}/report-signoff`).catch(() => null)
         : Promise.resolve(null),
+    [bid],
+    { initial: null },
+  );
+  const report = useQaData<ReportSource | null>(
+    () => (bid ? loadBatchReport(bid, qa, qaBase) : Promise.resolve(null)),
     [bid],
     { initial: null },
   );
@@ -239,6 +246,7 @@ export default function QaBatchReport() {
               batch.reload();
               ai.reload();
               signoff.reload();
+              report.reload();
             }}
           >
             <RefreshCw className="size-4" />
@@ -353,6 +361,12 @@ export default function QaBatchReport() {
           emptyText={t("common.noData")}
         />
       </Card>
+
+      {report.data && (
+        <Card title={t("qa.report.secPlayback")} className="mb-4">
+          <QaReportView report={report.data.report} assetUrl={report.data.assetUrl} />
+        </Card>
+      )}
 
       <Card title={t("qa.report.secFailures")} className="mb-4">
         {ai.data?.status === "done" ? (

@@ -311,13 +311,13 @@ function Attempts({ attempts }: { attempts: QaReportAttempt[] }) {
 /** 回放：大画面 + 步骤章节 + 胶片条。测试人员确认执行过程的主入口。 */
 function Playback({
   frames,
-  rid,
+  assetUrl,
   index,
   onIndex,
   onZoom,
 }: {
   frames: PlayFrame[];
-  rid: string;
+  assetUrl: (relative: string) => string;
   index: number;
   onIndex: (next: number) => void;
   onZoom: (index: number) => void;
@@ -386,7 +386,7 @@ function Playback({
       >
         <img
           key={current.frame.id}
-          src={`${qaBase}/reports/${rid}/markdown/${current.frame.url}`}
+          src={assetUrl(current.frame.url)}
           alt={clean(current.frame.label)}
           className="mx-auto h-[clamp(220px,42vh,440px)] w-full object-contain"
         />
@@ -516,7 +516,7 @@ function Playback({
                 }`}
               >
                 <img
-                  src={`${qaBase}/reports/${rid}/markdown/${item.frame.url}`}
+                  src={assetUrl(item.frame.url)}
                   alt=""
                   loading="lazy"
                   className="aspect-video w-24 object-cover"
@@ -533,13 +533,13 @@ function Playback({
 /** 回放视图里的用例：标题 + 播放器 */
 function PlaybackCase({
   item,
-  rid,
+  assetUrl,
   index,
   onIndex,
   onZoom,
 }: {
   item: QaReportCase;
-  rid: string;
+  assetUrl: (relative: string) => string;
   index: number;
   onIndex: (next: number) => void;
   onZoom: (index: number) => void;
@@ -568,7 +568,7 @@ function PlaybackCase({
       ) : (
         <Playback
           frames={frames}
-          rid={rid}
+          assetUrl={assetUrl}
           index={Math.min(index, frames.length - 1)}
           onIndex={onIndex}
           onZoom={onZoom}
@@ -625,13 +625,13 @@ function CaseBlock({
 function Lightbox({
   frames,
   index,
-  rid,
+  assetUrl,
   onIndex,
   onClose,
 }: {
   frames: QaReportKeyframe[];
   index: number;
-  rid: string;
+  assetUrl: (relative: string) => string;
   onIndex: (next: number) => void;
   onClose: () => void;
 }) {
@@ -661,7 +661,7 @@ function Lightbox({
         onClick={(event) => event.stopPropagation()}
       >
         <img
-          src={`${qaBase}/reports/${rid}/markdown/${frame.url}`}
+          src={assetUrl(frame.url)}
           alt={clean(frame.label)}
           className="max-h-[84vh] w-auto max-w-full rounded-lg border border-white/10 object-contain"
         />
@@ -801,6 +801,194 @@ function UsageDetails({ stats }: { stats: QaReportData["stats"] }) {
   );
 }
 
+export function QaReportView({
+  report,
+  assetUrl,
+}: {
+  report: QaReportData;
+  assetUrl: (relative: string) => string;
+}) {
+  const { t } = useTranslation();
+  const [zoom, setZoom] = useState<{ frames: QaReportKeyframe[]; index: number } | null>(null);
+  // 没有关键帧就没什么可回放的，直接落到明细
+  const [view, setView] = useState<"play" | "detail">(() =>
+    report.stats.keyframes === 0 ? "detail" : "play",
+  );
+  const [playCase, setPlayCase] = useState("");
+  const [playIndex, setPlayIndex] = useState(0);
+
+  const onZoom = useCallback(
+    (frames: QaReportKeyframe[], index: number) => setZoom({ frames, index }),
+    [],
+  );
+  const closeZoom = useCallback(() => setZoom(null), []);
+
+  const cases: { item: QaReportCase; project: QaReportProject }[] =
+    report.projects.flatMap((project) =>
+      project.cases.map((item) => ({ item, project })),
+    );
+
+  // 默认看失败用例：出报告时最常问的就是「哪条挂了」
+  const selected =
+    cases.find(({ item }) => caseKey(item) === playCase) ??
+    cases.find(({ item }) => item.status === "failed") ??
+    cases[0];
+  const selectedFrames = selected ? playFrames(selected.item) : [];
+
+  const seek = (key: string, stepId?: string) => {
+    const hit = cases.find(({ item }) => caseKey(item) === key);
+    if (!hit) return;
+    const frames = playFrames(hit.item);
+    const at = stepId ? Math.max(frames.findIndex((f) => f.step.id === stepId), 0) : 0;
+    setPlayCase(key);
+    setPlayIndex(at);
+    setView("play");
+    window.setTimeout(
+      () => document.getElementById("qa-playback")?.scrollIntoView({ behavior: "smooth", block: "start" }),
+      0,
+    );
+  };
+
+  return (
+    <>
+      <Summary stats={report.stats} />
+
+          <div
+            role="tablist"
+            aria-label={t("qa.report.title")}
+            className="mb-3 inline-flex rounded-lg border border-border bg-card p-0.5"
+          >
+            {(
+              [
+                ["play", "qa.report.viewPlay"],
+                ["detail", "qa.report.viewDetail"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={view === key}
+                onClick={() => setView(key)}
+                className={`rounded-md px-3 py-1 text-[12px] transition-colors ${
+                  view === key
+                    ? "bg-primary/10 text-primary"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {t(label)}
+              </button>
+            ))}
+          </div>
+
+          {view === "play" ? (
+            <>
+              {cases.length > 1 && (
+                <nav className="mb-3 flex flex-wrap gap-1.5">
+                  {cases.map(({ item }) => {
+                    const key = caseKey(item);
+                    const active = selected && caseKey(selected.item) === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => {
+                          setPlayCase(key);
+                          setPlayIndex(0);
+                        }}
+                        aria-current={active ? "true" : undefined}
+                        className={`inline-flex max-w-64 items-center gap-1.5 truncate rounded-full border px-2.5 py-1 text-[11.5px] transition-colors ${
+                          active
+                            ? "border-primary/40 bg-primary/10 text-foreground"
+                            : "border-border bg-card text-muted-foreground hover:text-foreground"
+                        }`}
+                        title={clean(item.name)}
+                      >
+                        <span
+                          className={`size-1.5 shrink-0 rounded-full ${
+                            DOT[item.status] || "bg-muted-foreground/40"
+                          }`}
+                        />
+                        <span className="truncate">{clean(item.name)}</span>
+                      </button>
+                    );
+                  })}
+                </nav>
+              )}
+              {selected ? (
+                <PlaybackCase
+                  item={selected.item}
+                  assetUrl={assetUrl}
+                  index={Math.min(playIndex, Math.max(selectedFrames.length - 1, 0))}
+                  onIndex={setPlayIndex}
+                  onZoom={(i) => {
+                    const frames = selectedFrames.map((f) => f.frame);
+                    if (frames[i]) onZoom(frames, i);
+                  }}
+                />
+              ) : (
+                <div className="rounded-xl border border-border bg-card px-4 py-10 text-center text-[12.5px] text-muted-foreground">
+                  {t("common.noData")}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {cases.length > 1 && (
+                <nav className="mb-3 flex flex-wrap gap-1.5">
+                  {cases.map(({ item }) => (
+                    <button
+                      key={caseKey(item)}
+                      type="button"
+                      onClick={() =>
+                        document
+                          .getElementById(`case-${caseKey(item)}`)
+                          ?.scrollIntoView({ behavior: "smooth", block: "start" })
+                      }
+                      className="max-w-64 truncate rounded-full border border-border bg-card px-2.5 py-1 text-[11.5px] text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+                      title={clean(item.name)}
+                    >
+                      {clean(item.name)}
+                    </button>
+                  ))}
+                </nav>
+              )}
+
+              <div className="space-y-4">
+                {cases.map(({ item, project }) => (
+                  <CaseBlock
+                    key={caseKey(item)}
+                    item={item}
+                    project={project}
+                    onSeek={(stepId) => seek(caseKey(item), stepId)}
+                  />
+                ))}
+              </div>
+            </>
+          )}
+
+          <UsageDetails stats={report.stats} />
+
+      <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+        <span>{t("qa.report.generatedAt")} {stamp(report.generatedAt)}</span>
+        {report.group.sdkVersion && <span>SDK {report.group.sdkVersion}</span>}
+        {report.group.deviceType && <span>{report.group.deviceType}</span>}
+        {report.legacy && <span className="text-warning">{t("qa.report.legacy")}</span>}
+      </div>
+
+      {zoom && (
+        <Lightbox
+          frames={zoom.frames}
+          index={zoom.index}
+          assetUrl={assetUrl}
+          onIndex={(next) => setZoom((prev) => (prev ? { ...prev, index: next } : prev))}
+          onClose={closeZoom}
+        />
+      )}
+    </>
+  );
+}
+
 export default function QaReport() {
   const { t } = useTranslation();
   const { rid } = useParams();
@@ -808,10 +996,6 @@ export default function QaReport() {
   const [report, setReport] = useState<QaReportData | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "empty" | "error">("loading");
   const [error, setError] = useState("");
-  const [zoom, setZoom] = useState<{ frames: QaReportKeyframe[]; index: number } | null>(null);
-  const [view, setView] = useState<"play" | "detail">("play");
-  const [playCase, setPlayCase] = useState("");
-  const [playIndex, setPlayIndex] = useState(0);
 
   const load = useCallback(async (id: string, silent = false) => {
     if (!silent) setState("loading");
@@ -826,8 +1010,6 @@ export default function QaReport() {
       if (structured.available && structured.data) {
         setReport(structured.data);
         setState("ready");
-        // 没有关键帧就没什么可回放的，直接落到明细
-        if (structured.data.stats.keyframes === 0) setView("detail");
       } else {
         setReport(null);
         setState("empty");
@@ -857,38 +1039,6 @@ export default function QaReport() {
     } catch (e: any) {
       toast.error(e.message);
     }
-  };
-
-  const onZoom = useCallback(
-    (frames: QaReportKeyframe[], index: number) => setZoom({ frames, index }),
-    [],
-  );
-  const closeZoom = useCallback(() => setZoom(null), []);
-
-  const cases: { item: QaReportCase; project: QaReportProject }[] =
-    report?.projects.flatMap((project) =>
-      project.cases.map((item) => ({ item, project })),
-    ) ?? [];
-
-  // 默认看失败用例：出报告时最常问的就是「哪条挂了」
-  const selected =
-    cases.find(({ item }) => caseKey(item) === playCase) ??
-    cases.find(({ item }) => item.status === "failed") ??
-    cases[0];
-  const selectedFrames = selected ? playFrames(selected.item) : [];
-
-  const seek = (key: string, stepId?: string) => {
-    const hit = cases.find(({ item }) => caseKey(item) === key);
-    if (!hit) return;
-    const frames = playFrames(hit.item);
-    const at = stepId ? Math.max(frames.findIndex((f) => f.step.id === stepId), 0) : 0;
-    setPlayCase(key);
-    setPlayIndex(at);
-    setView("play");
-    window.setTimeout(
-      () => document.getElementById("qa-playback")?.scrollIntoView({ behavior: "smooth", block: "start" }),
-      0,
-    );
   };
 
   return (
@@ -967,141 +1117,9 @@ export default function QaReport() {
       )}
 
       {state === "ready" && report && (
-        <>
-          <Summary stats={report.stats} />
-
-          <div
-            role="tablist"
-            aria-label={t("qa.report.title")}
-            className="mb-3 inline-flex rounded-lg border border-border bg-card p-0.5"
-          >
-            {(
-              [
-                ["play", "qa.report.viewPlay"],
-                ["detail", "qa.report.viewDetail"],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={view === key}
-                onClick={() => setView(key)}
-                className={`rounded-md px-3 py-1 text-[12px] transition-colors ${
-                  view === key
-                    ? "bg-primary/10 text-primary"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {t(label)}
-              </button>
-            ))}
-          </div>
-
-          {view === "play" ? (
-            <>
-              {cases.length > 1 && (
-                <nav className="mb-3 flex flex-wrap gap-1.5">
-                  {cases.map(({ item }) => {
-                    const key = caseKey(item);
-                    const active = selected && caseKey(selected.item) === key;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => {
-                          setPlayCase(key);
-                          setPlayIndex(0);
-                        }}
-                        aria-current={active ? "true" : undefined}
-                        className={`inline-flex max-w-64 items-center gap-1.5 truncate rounded-full border px-2.5 py-1 text-[11.5px] transition-colors ${
-                          active
-                            ? "border-primary/40 bg-primary/10 text-foreground"
-                            : "border-border bg-card text-muted-foreground hover:text-foreground"
-                        }`}
-                        title={clean(item.name)}
-                      >
-                        <span
-                          className={`size-1.5 shrink-0 rounded-full ${
-                            DOT[item.status] || "bg-muted-foreground/40"
-                          }`}
-                        />
-                        <span className="truncate">{clean(item.name)}</span>
-                      </button>
-                    );
-                  })}
-                </nav>
-              )}
-              {selected ? (
-                <PlaybackCase
-                  item={selected.item}
-                  rid={rid || ""}
-                  index={Math.min(playIndex, Math.max(selectedFrames.length - 1, 0))}
-                  onIndex={setPlayIndex}
-                  onZoom={(i) => {
-                    const frames = selectedFrames.map((f) => f.frame);
-                    if (frames[i]) onZoom(frames, i);
-                  }}
-                />
-              ) : (
-                <div className="rounded-xl border border-border bg-card px-4 py-10 text-center text-[12.5px] text-muted-foreground">
-                  {t("common.noData")}
-                </div>
-              )}
-            </>
-          ) : (
-            <>
-              {cases.length > 1 && (
-                <nav className="mb-3 flex flex-wrap gap-1.5">
-                  {cases.map(({ item }) => (
-                    <button
-                      key={caseKey(item)}
-                      type="button"
-                      onClick={() =>
-                        document
-                          .getElementById(`case-${caseKey(item)}`)
-                          ?.scrollIntoView({ behavior: "smooth", block: "start" })
-                      }
-                      className="max-w-64 truncate rounded-full border border-border bg-card px-2.5 py-1 text-[11.5px] text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
-                      title={clean(item.name)}
-                    >
-                      {clean(item.name)}
-                    </button>
-                  ))}
-                </nav>
-              )}
-
-              <div className="space-y-4">
-                {cases.map(({ item, project }) => (
-                  <CaseBlock
-                    key={caseKey(item)}
-                    item={item}
-                    project={project}
-                    onSeek={(stepId) => seek(caseKey(item), stepId)}
-                  />
-                ))}
-              </div>
-            </>
-          )}
-
-          <UsageDetails stats={report.stats} />
-
-          <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-            <span>{t("qa.report.generatedAt")} {stamp(report.generatedAt)}</span>
-            {report.group.sdkVersion && <span>SDK {report.group.sdkVersion}</span>}
-            {report.group.deviceType && <span>{report.group.deviceType}</span>}
-            {report.legacy && <span className="text-warning">{t("qa.report.legacy")}</span>}
-          </div>
-        </>
-      )}
-
-      {zoom && rid && (
-        <Lightbox
-          frames={zoom.frames}
-          index={zoom.index}
-          rid={rid}
-          onIndex={(next) => setZoom((prev) => (prev ? { ...prev, index: next } : prev))}
-          onClose={closeZoom}
+        <QaReportView
+          report={report}
+          assetUrl={(url) => `${qaBase}/reports/${rid}/markdown/${url}`}
         />
       )}
     </Page>

@@ -1656,6 +1656,7 @@ export const zh = {
       secOverview: "一、执行概况",
       secScope: "二、测试范围与功能结果",
       secRuns: "三、执行明细",
+      secPlayback: "关键帧回放与 AI 执行细节",
       secFailures: "四、失败详情与 AI 诊断",
       secSignoff: "五、报告签章",
       time: "时间",

@@ -1664,6 +1664,7 @@ export const en = {
       secOverview: "1. Overview",
       secScope: "2. Scope & feature results",
       secRuns: "3. Run details",
+      secPlayback: "Keyframe playback & AI execution details",
       secFailures: "4. Failure details & AI diagnosis",
       secSignoff: "5. Report sign-off",
       time: "Time",

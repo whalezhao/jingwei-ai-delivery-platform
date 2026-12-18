@@ -309,14 +309,15 @@ def stage(
     )
 
 
-def runner_relative_run_dir(staged: StagedRun, runner_root: Path) -> str:
-    """MIDSCENE_RUN_DIR 必须是**相对 cwd** 的路径。
+def midscene_run_dir(staged: StagedRun) -> str:
+    """MIDSCENE_RUN_DIR 用绝对路径。
 
-    实测 midscene 1.15.4 用 `path.resolve(process.cwd(), getMidsceneRunDir())` 解析它，
-    给绝对路径反而解析不到，所有 log 会落到 runner 根目录下的默认 midscene_run/ 里，
-    多次执行的 token 统计就会混在一起。
+    midscene 1.18 起 projectRoot 是 config 文件所在目录（即 <work_dir>），相对路径会
+    拼在 projectRoot 下：原来的 `.runs/<run_id>/midscene_run` 变成双重嵌套，报告落不到
+    staged.report_dir。绝对路径在 1.18 的 path.resolve(projectRoot, ...) 和 cwd 解析下
+    都指向同一个目录（旧版 1.15.4 的「绝对路径不行」已不适用，package.json 锁 1.18.2）。
     """
-    return str(staged.run_dir.relative_to(runner_root))
+    return str(staged.run_dir)
 
 
 def shared_cache_dir(runner_root: Path, system_id: int | None = None) -> Path:
@@ -370,31 +371,33 @@ def relocate_report(
 ) -> Path | None:
     """把 midscene 最终的 HTML 报告搬进 run 私有目录，返回 index.html 路径。
 
-    实测 log 与 report 的目录解析不一致：MIDSCENE_RUN_DIR 对 log/playwright 中间产物
-    生效，但最后那份 `midscene-e2e-<runId>/index.html` 固定落在
-    `<runner_root>/midscene_run/report/`。搬进来之后一个 run 的产物完全自包含，
-    托管和按需清理都简单。
+    1.18 起报告直接落在 MIDSCENE_RUN_DIR/report（即 staged.report_dir），单 run 无需搬运；
+    旧版本固定落在 `<runner_root>/midscene_run/report/`。两处都找，搬进之后一个 run 的
+    产物完全自包含，托管和按需清理都简单。
     """
     if not midscene_run_id:
         return None
-    report_root = runner_root / "midscene_run" / "report"
     name = f"midscene-e2e-{midscene_run_id}"
-    source_dir = report_root / name
-    source_file = report_root / f"{name}.html"
     destination = staged.report_dir / name
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.exists():
-        shutil.rmtree(destination)
-
-    if source_dir.is_dir():
-        shutil.move(str(source_dir), str(destination))
-        index = destination / "index.html"
-        return index if index.exists() else None
-    if source_file.is_file():
-        # 执行器 1.17 起报告是单文件 HTML（截图内联）。仍然摆成 <run>/index.html，
-        # 下游的托管路由、Markdown 转录都按这个约定走。
-        destination.mkdir(parents=True, exist_ok=True)
-        index = destination / "index.html"
-        shutil.move(str(source_file), str(index))
-        return index
+    for report_root in (staged.report_dir, runner_root / "midscene_run" / "report"):
+        source_dir = report_root / name
+        source_file = report_root / f"{name}.html"
+        if source_dir.is_dir():
+            if source_dir.resolve() == destination.resolve():
+                index = destination / "index.html"
+                return index if index.exists() else None
+            if destination.exists():
+                shutil.rmtree(destination)
+            shutil.move(str(source_dir), str(destination))
+            index = destination / "index.html"
+            return index if index.exists() else None
+        if source_file.is_file():
+            # 执行器 1.17 起报告是单文件 HTML（截图内联）。仍然摆成 <run>/index.html，
+            # 下游的托管路由、Markdown 转录都按这个约定走。
+            if destination.exists():
+                shutil.rmtree(destination)
+            destination.mkdir(parents=True, exist_ok=True)
+            index = destination / "index.html"
+            shutil.move(str(source_file), str(index))
+            return index
     return None

@@ -133,7 +133,7 @@ def _build_env(
     env.update(secret_env or {})
     # 每个 run 一个独立的 MIDSCENE_RUN_DIR —— log 因此天然只含本次执行，
     # token 统计不需要记 offset、也不用按时间窗猜归属
-    env["MIDSCENE_RUN_DIR"] = staging.runner_relative_run_dir(staged, runner_root)
+    env["MIDSCENE_RUN_DIR"] = staging.midscene_run_dir(staged)
     # 缓存目录不能跟着 MIDSCENE_RUN_DIR 走，否则每次执行都是冷缓存。
     # 调试试跑可以按次关掉：读不到就既不读旧结果，也不会写坏共享缓存。
     if cache:
@@ -616,7 +616,11 @@ def _report_html(staged: staging.StagedRun) -> Path | None:
     优先 midscene 的 e2e 报告（自带截图时间线）；被 kill 掉、没生成 e2e 报告时
     退而用 playwright 的实时报告。
     """
-    for pattern in ("midscene-e2e-*/index.html", "playwright-*.html"):
+    for pattern in (
+        "midscene-e2e-*/index.html",
+        "midscene-e2e-*.html",
+        "playwright-*.html",
+    ):
         matches = sorted(
             staged.report_dir.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True
         )

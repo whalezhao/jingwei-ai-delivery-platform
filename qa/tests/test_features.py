@@ -188,6 +188,61 @@ def test_relocate_report_handles_single_file(tmp_path):
     assert not (report_root / "midscene-e2e-abc123.html").exists()
 
 
+def test_relocate_report_finds_report_in_run_dir(tmp_path):
+    """midscene 1.18 起报告直接用 MIDSCENE_RUN_DIR 落盘，就在 staged.report_dir 里。"""
+    staged = staging.stage(
+        runner_root=tmp_path,
+        run_id=uuid.uuid4(),
+        cases=[],
+        base_url=None,
+        retry=0,
+        timeout_ms=1000,
+    )
+    staged.report_dir.mkdir(parents=True)
+    (staged.report_dir / "midscene-e2e-abc123.html").write_text("<html>1.18</html>", encoding="utf-8")
+
+    index = staging.relocate_report(tmp_path, staged, "abc123")
+
+    assert index == staged.report_dir / "midscene-e2e-abc123" / "index.html"
+    assert index.read_text(encoding="utf-8") == "<html>1.18</html>"
+    assert not (staged.report_dir / "midscene-e2e-abc123.html").exists()
+
+
+def test_relocate_report_keeps_already_relocated_dir(tmp_path):
+    """源就在目标位置（index.html 已就位）时不能把目标当旧产物删掉。"""
+    staged = staging.stage(
+        runner_root=tmp_path,
+        run_id=uuid.uuid4(),
+        cases=[],
+        base_url=None,
+        retry=0,
+        timeout_ms=1000,
+    )
+    existing = staged.report_dir / "midscene-e2e-abc123"
+    existing.mkdir(parents=True)
+    (existing / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+
+    index = staging.relocate_report(tmp_path, staged, "abc123")
+
+    assert index == existing / "index.html"
+    assert index.read_text(encoding="utf-8") == "<html>ok</html>"
+
+
+def test_midscene_run_dir_is_absolute(tmp_path):
+    """1.18 用 projectRoot（config 所在目录）解析相对 MIDSCENE_RUN_DIR，绝对路径才落对位置。"""
+    staged = staging.stage(
+        runner_root=tmp_path,
+        run_id=uuid.uuid4(),
+        cases=[],
+        base_url=None,
+        retry=0,
+        timeout_ms=1000,
+    )
+
+    assert staging.midscene_run_dir(staged) == str(staged.run_dir)
+    assert staged.run_dir.is_absolute()
+
+
 def test_collection_errors_fail_the_run(tmp_path):
     summary_dir = tmp_path / "run-1"
     error_dir = summary_dir / "project-0" / "collection-errors"
