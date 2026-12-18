@@ -12,7 +12,6 @@ from ..ai_fix import propose_case_fix
 from ..case_versions import diff_text, rollback_case, snapshot_case
 from ..db import SessionLocal
 from ..deps import CurrentPerson, DbSession, require_case_access, require_feature_access
-from ..environments import environment_for_system
 from ..modelconfig import missing_fields
 from ..models import (
     CaseResult,
@@ -24,7 +23,6 @@ from ..models import (
     TestCaseVersion,
 )
 from ..quota import ensure_quota, record_usage
-from ..runner.parsers import read_case_evidence
 from ..schemas import (
     AiFixIn,
     AiFixOut,
@@ -35,8 +33,6 @@ from ..schemas import (
     TestCaseCreate,
     TestCaseOut,
     TestCaseUpdate,
-    TrialRunIn,
-    TrialRunOut,
     YamlValidateIn,
     YamlValidateOut,
 )
@@ -47,28 +43,8 @@ router = APIRouter(tags=["cases"])
 
 
 def _fit_name(name: str, limit: int = 128) -> str:
-    """拆出来的名字可能超出列宽；截断保后缀，避免入库时才炸。"""
+    """拆出来的名字可能超出库表列宽；截断保后缀，避免入库时才炸。"""
     return name if len(name) <= limit else name[: limit - 1] + "…"
-
-
-async def _trial_context(db, feature, run_id):
-    """把一次调试试跑的结果变成续写依据：失败步骤证据 + 最近一张截图。
-
-    只接受本系统的调试试跑 —— 别的 run 既没有可读产物，也不该被喂进模型。
-    """
-    if run_id is None:
-        return None, None
-    run = await db.get(Run, run_id)
-    if run is None or not run.is_debug or run.system_id != feature.system_id:
-        return None, None
-    from .runs import _resolve_data_path
-
-    result_dir = _resolve_data_path(run.result_dir)
-    if result_dir is None:
-        return None, None
-    evidence = read_case_evidence(result_dir, limit=20)
-    text = json.dumps(evidence, ensure_ascii=False)[:12_000] if evidence else None
-    return text, ai_case.latest_screenshot_data_url(result_dir)
 
 
 async def _draft_ready(feature_id, user, db):
@@ -99,7 +75,6 @@ async def draft_case_with_ai(
     仍然只有一个答案。系统没配好时同样拦住，并说清缺什么。
     """
     feature, config = await _draft_ready(feature_id, user, db)
-    evidence, image = await _trial_context(db, feature, body.run_id)
 
     try:
         result = await ai_case.draft(
@@ -109,8 +84,6 @@ async def draft_case_with_ai(
             current_yaml=body.current_yaml,
             feature_name=feature.name,
             mode=body.mode,
-            evidence=evidence,
-            image=image,
         )
     except httpx.HTTPStatusError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, _describe_http_error(exc)) from exc
@@ -146,8 +119,6 @@ async def draft_case_with_ai_stream(
     事件：delta（增量文本）/ done（结构化结果，形状同 CaseDraftOut）/ error。
     """
     feature, config = await _draft_ready(feature_id, user, db)
-    # 在响应开始前取好：流式生成期间依赖注入的会话不保证还活着
-    evidence, image = await _trial_context(db, feature, body.run_id)
 
     async def events():
         async for item in ai_case.draft_stream(
@@ -156,8 +127,6 @@ async def draft_case_with_ai_stream(
             current_yaml=body.current_yaml,
             feature_name=feature.name,
             mode=body.mode,
-            evidence=evidence,
-            image=image,
         ):
             if item["event"] == "done":
                 tokens = int((item["data"].get("usage") or {}).get("total_tokens") or 0)
@@ -186,53 +155,6 @@ async def draft_case_with_ai_stream(
             # nginx 之类的反代会缓冲 SSE，显式关掉
             "X-Accel-Buffering": "no",
         },
-    )
-
-
-@router.post("/api/features/{feature_id}/ai/trial-run", response_model=TrialRunOut)
-async def trial_run(
-    feature_id: uuid.UUID, body: TrialRunIn, user: CurrentPerson, db: DbSession
-) -> TrialRunOut:
-    """把当前 YAML 的前 N 步真正跑一遍，拿步骤级结果。
-
-    不落 TestCase、不进批次、不计入统计（Run.is_debug）—— 这是调试通道，
-    不是一次正式执行。
-    """
-    feature, _config = await _draft_ready(feature_id, user, db)
-    errors, _ = validate_yaml(body.yaml_content)
-    if errors:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "；".join(errors))
-    try:
-        text = ai_case.truncate_steps(
-            body.yaml_content, body.step_limit, body.case_index
-        )
-    except ValueError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
-    if body.step_options:
-        text = ai_case.apply_step_options(
-            text, [o.model_dump(exclude_unset=True) for o in body.step_options]
-        )
-    # 返回的是这次真正会跑的范围（前面的 case + 目标 case 的前 N 步）
-    _, case_count = validate_yaml(text)
-    env = await environment_for_system(
-        db, feature.system_id, environment_name=body.environment_name
-    )
-    run = Run(
-        system_id=feature.system_id,
-        status="queued",
-        is_debug=True,
-        debug_yaml=text,
-        debug_step_limit=body.step_limit,
-        debug_cache=body.cache,
-        environment_id=env.id if env else None,
-        environment_name=env.name if env else None,
-        environment_base_url=env.base_url if env else None,
-        created_by=user.id,
-    )
-    db.add(run)
-    await db.commit()
-    return TrialRunOut(
-        run_id=run.id, steps=len(ai_case.steps_of(text)), case_count=case_count
     )
 
 

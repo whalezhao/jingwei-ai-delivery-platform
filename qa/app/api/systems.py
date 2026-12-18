@@ -16,6 +16,7 @@ from ..deps import CurrentPerson, DbSession, require_system_access
 from ..model_health import describe_model_error
 from ..modelconfig import missing_fields, model_api_key
 from ..models import (
+    DevGroup,
     Feature,
     System,
     SystemModelConfig,
@@ -45,10 +46,12 @@ def _system_out(
     system: System,
     config: SystemModelConfig | None,
     health: SystemModelHealth | None,
+    project_id: int | None = None,
 ) -> SystemOut:
     return SystemOut(
         id=system.id,
         group_id=system.group_id,
+        project_id=project_id,
         name=system.name,
         path=system.path,
         has_model_config=not missing_fields(config),
@@ -83,8 +86,19 @@ async def list_systems(user: CurrentPerson, db: DbSession) -> list[SystemOut]:
             )
         ).scalars()
     }
+    project_ids = {
+        row.id: row.project_id
+        for row in (
+            await db.execute(select(DevGroup).where(DevGroup.id.in_({s.group_id for s in systems})))
+        ).scalars()
+    }
     return [
-        _system_out(system, configs.get(system.id), health.get(system.id))
+        _system_out(
+            system,
+            configs.get(system.id),
+            health.get(system.id),
+            project_ids.get(system.group_id),
+        )
         for system in systems
     ]
 
@@ -130,10 +144,12 @@ async def get_system(
 ) -> SystemOut:
     await require_system_access(db, system_id, user)
     system = await _system_or_404(db, system_id)
+    group = await db.get(DevGroup, system.group_id)
     return _system_out(
         system,
         await db.get(SystemModelConfig, system_id),
         await db.get(SystemModelHealth, system_id),
+        group.project_id if group else None,
     )
 
 

@@ -35,6 +35,8 @@ class SystemOut(BaseModel):
     model_config = ORM
     id: int
     group_id: int
+    # 所属项目（经由研发组挂靠）；迁移期可能为空
+    project_id: int | None = None
     name: str
     path: str
     # 系统是否已配置自己的大模型。没配就不允许执行该系统的用例。
@@ -147,7 +149,7 @@ class TestCaseOut(BaseModel):
     system_id: int | None = None
     # 最新版本号；前端版本历史入口用
     version_no: int | None = None
-    # 步骤清单（按 case 分组用），AI 修改弹窗一开封就能试跑
+    # 步骤清单（按 case 分组用），调试弹窗按用例/步骤重放
     steps: list[dict] = []
 
 
@@ -191,8 +193,6 @@ class CaseDraftIn(In):
     current_yaml: str | None = None
     # append：只允许在已验证的步骤后追加；平台会校验前缀，被改写就丢弃这次结果
     mode: Literal["rewrite", "append"] = "rewrite"
-    # 调试试跑的 run id，作为续写依据（失败步骤 + 截图）
-    run_id: uuid.UUID | None = None
 
 
 class CaseDraftOut(BaseModel):
@@ -204,41 +204,6 @@ class CaseDraftOut(BaseModel):
     diff: str | None = None
     lock_violated: bool = False
     steps: list[dict] = []
-
-
-class TrialStepOption(In):
-    case_index: int = Field(ge=0)
-    step: int = Field(ge=0)
-    # 只对 aiAct 生效
-    cache: bool | None = None
-    deep_locate: bool | None = None
-    # 只对 aiWaitFor 生效：None = 不动，null 由模型 dump 后仍是 None
-    timeout_ms: int | None = Field(default=None, ge=0, le=600_000)
-    # 只对 aiAct 生效：balance 等于不写这个键
-    effort: str | None = Field(default=None, pattern="^(fast|balance|deepThink)$")
-    # 单步上下文（aiAct / aiAssert / aiWaitFor）：空串 = 删掉
-    context: str | None = None
-    # 只对 aiAssert 生效：失败文案，写在步骤级而不是 options 里
-    message: str | None = None
-
-
-class TrialRunIn(In):
-    yaml_content: str
-    # 目标 case 在文档里的位置 + 只跑到它的第 N 步；case 按顺序执行，
-    # 前面的整条跑完，后面的不跑
-    step_limit: int = Field(ge=1, le=60)
-    case_index: int | None = Field(default=None, ge=0)
-    environment_name: str | None = None
-    # 跨 run 的 AI 缓存默认开；单步可在 step_options 里覆盖
-    cache: bool = True
-    # 单步选项：cache=False 不走缓存，deep_locate=True 开深度定位
-    step_options: list[TrialStepOption] = []
-
-
-class TrialRunOut(BaseModel):
-    run_id: uuid.UUID
-    steps: int
-    case_count: int
 
 
 class YamlValidateOut(BaseModel):
@@ -427,9 +392,9 @@ class RunProgressOut(BaseModel):
 class RunDetailOut(RunOut):
     work_dir: str | None = None
     report_available: bool = False
-    # 调试试跑收尾后带上失败步骤（哪一步、为什么），用于调试面板归因
+    # 调试收尾后带上失败步骤（哪一步、为什么），用于调试面板归因
     failure_steps: list[dict] = []
-    # 试跑的逐步结果（含通过）：[{case_index, step, status, reason?}]
+    # 调试的逐步结果（含通过）：[{case_index, step, status, reason?}]
     step_results: list[dict] = []
     ai_calls: int = 0
     ai_total_tokens: int = 0

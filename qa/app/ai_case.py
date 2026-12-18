@@ -8,13 +8,11 @@
 """
 
 import asyncio
-import base64
 import json
 import logging
 import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from pathlib import Path
 
 import httpx
 import yaml
@@ -123,7 +121,7 @@ cases:
 3. 一个步骤只做一件事。跨页面时拆成多个 `aiAct`，中间用 `aiWaitFor` 等页面就绪。
 4. 用例要形成完整闭环：从打开页面到验证结果，**最后至少有一条 `aiAssert`**。
 5. **在关键节点插断言**：登录成功、提交成功、页面跳转这类状态变化之后补一条 `aiAssert`。\
-分步试跑时「动作跑通」只代表能执行，不等于结果正确 —— 断言才是可验证的中间状态。
+分步调试时「动作跑通」只代表能执行，不等于结果正确 —— 断言才是可验证的中间状态。
 6. 用例名称与断言描述用中文。
 7. **一次写完整**：不要用「…」「同上」「后续步骤省略」偷懒，也不要只给前半段。\
 宁可多写几步，也不要交出一份跑不完整的文档。
@@ -175,7 +173,7 @@ cases:
 
 YAML_BLOCK = re.compile(r"```ya?ml\s*\n(.*?)```", re.DOTALL)
 
-# 试跑过前缀之后，只允许往后追加 —— 已确认的步骤是「锁」，模型不能重写
+# 调试确认过前缀之后，只允许往后追加 —— 已确认的步骤是「锁」，模型不能重写
 APPEND_RULE = """
 
 ## 本轮模式：只追加
@@ -261,7 +259,7 @@ def strip_yaml_blocks(reply: str, *, cleared: bool = False) -> str:
 
 
 def steps_of(yaml_text: str) -> list[dict]:
-    """把 YAML 摊平成步骤清单，供调试面板逐步试跑。"""
+    """把 YAML 摊平成步骤清单，供对话气泡与调试弹窗展示。"""
     try:
         doc = yaml.safe_load(yaml_text)
     except yaml.YAMLError:
@@ -289,141 +287,6 @@ def steps_of(yaml_text: str) -> list[dict]:
                 }
             )
     return items
-
-
-# 执行器的节点各自只接受自己的 options：缓存/深度定位是 aiAct 的，
-# 超时是 aiWaitFor 的；塞错节点会直接报输入不合法，所以按节点分表
-_CACHE_NODES = {"aiAct"}
-_TIMEOUT_NODES = {"aiWaitFor"}
-_CONTEXT_NODES = {"aiAct", "aiAssert", "aiWaitFor"}
-_MESSAGE_NODES = {"aiAssert"}
-
-
-def _merge_step_options(options: dict, node: str, override: dict) -> dict:
-    """把界面上勾的执行选项合并进这一步已有的 options。"""
-    # 开 = 写 true；关 = 把这个键删掉（界面上就是「不要这个 key」）
-    if node in _CACHE_NODES:
-        cache = override.get("cache")
-        deep = override.get("deep_locate")
-        if cache is True:
-            options["cacheable"] = True
-        elif cache is False:
-            options.pop("cacheable", None)
-        if deep is True:
-            options["deepLocate"] = True
-        elif deep is False:
-            options.pop("deepLocate", None)
-    elif node in _TIMEOUT_NODES and "timeout_ms" in override:
-        timeout = override["timeout_ms"]
-        if timeout is None:
-            options.pop("timeoutMs", None)
-        else:
-            options["timeoutMs"] = int(timeout)
-    if node in _CACHE_NODES and "effort" in override:
-        effort = override["effort"]
-        if effort in (None, "balance"):
-            options.pop("effort", None)
-        else:
-            options["effort"] = effort
-    if node in _CONTEXT_NODES and "context" in override:
-        context = (override["context"] or "").strip()
-        if context:
-            options["context"] = context
-        else:
-            options.pop("context", None)
-    return options
-
-
-def apply_step_options(yaml_text: str, overrides: list[dict]) -> str:
-    """按 (case 下标, 步骤下标) 给单步加执行选项。
-
-    `cache=False` → `options.cacheable: false`（这一步不走 AI 缓存）；
-    `deep_locate=True` → `options.deepLocate: true`（定位时多看一遍画面）。
-    下标以原文档为准：截断只会砍掉尾部，保留下来的步骤下标不变。
-    """
-    wanted = {
-        (int(o["case_index"]), int(o["step"])): o
-        for o in overrides
-        if isinstance(o, dict) and "case_index" in o and "step" in o
-    }
-    if not wanted:
-        return yaml_text
-    try:
-        doc = yaml.safe_load(yaml_text)
-    except yaml.YAMLError:
-        return yaml_text
-    if not isinstance(doc, dict) or not isinstance(doc.get("cases"), list):
-        return yaml_text
-    for case_index, case in enumerate(doc["cases"]):
-        if not isinstance(case, dict):
-            continue
-        steps = []
-        for step_index, step in enumerate(case.get("steps") or []):
-            override = wanted.get((case_index, step_index))
-            if (
-                override is None
-                or not isinstance(step, dict)
-                or len(step) != 1
-            ):
-                steps.append(step)
-                continue
-            node = next(iter(step))
-            value = step[node]
-            if node in (_CACHE_NODES | _TIMEOUT_NODES | _CONTEXT_NODES | _MESSAGE_NODES):
-                current = dict(value.get("options") or {}) if isinstance(value, dict) else {}
-                merged = _merge_step_options(current, node, override)
-                base_value = value if isinstance(value, dict) else {"prompt": value}
-                base_value = {k: v for k, v in base_value.items() if k != "options"}
-                if merged:
-                    base_value["options"] = merged
-                if node in _MESSAGE_NODES and "message" in override:
-                    msg = (override["message"] or "").strip()
-                    if msg:
-                        base_value["message"] = msg
-                    else:
-                        base_value.pop("message", None)
-                value = base_value
-                step = {node: value}
-            steps.append(step)
-        case["steps"] = steps
-    return yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
-
-
-def truncate_steps(yaml_text: str, limit: int, case_index: int | None = None) -> str:
-    """截到「第 case_index 条的前 limit 步」为止。
-
-    执行器是**顺序**跑同一份文档里的 case 的（core 的 run-workflow-document 里
-    是 for...of + await），所以「跑到这里」的含义是：前面的 case 整条跑完，
-    目标 case 跑前 limit 步，后面的 case 不跑。
-    case_index 为空时退回老行为：每条 case 都只留前 limit 步。
-    """
-    try:
-        doc = yaml.safe_load(yaml_text)
-    except yaml.YAMLError:
-        return yaml_text
-    if not isinstance(doc, dict) or not isinstance(doc.get("cases"), list):
-        return yaml_text
-    cases = [case for case in doc["cases"] if isinstance(case, dict)]
-
-    if case_index is None:
-        changed = False
-        for case in cases:
-            steps = case.get("steps")
-            if isinstance(steps, list) and len(steps) > limit:
-                case["steps"] = steps[:limit]
-                changed = True
-        if not changed:
-            return yaml_text
-    else:
-        if not 0 <= case_index < len(cases):
-            raise ValueError("步骤所属的用例不存在，请刷新后重试")
-        target = cases[case_index]
-        steps = target.get("steps")
-        if isinstance(steps, list) and len(steps) > limit:
-            target["steps"] = steps[:limit]
-        doc["cases"] = cases[: case_index + 1]
-
-    return yaml.safe_dump(doc, allow_unicode=True, sort_keys=False)
 
 
 def verify_prefix(old_yaml: str, new_yaml: str) -> bool:
@@ -455,46 +318,6 @@ def verify_prefix(old_yaml: str, new_yaml: str) -> bool:
         if new_steps[: len(old_steps)] != old_steps:
             return False
     return True
-
-
-def latest_screenshot_data_url(result_dir: Path | None, limit: int = 1_500_000) -> str | None:
-    """取最近一张截图作为续写依据。过大或没有就返回 None（调用方退化为纯文本）。"""
-    if result_dir is None or not result_dir.exists():
-        return None
-    files = [path for path in result_dir.rglob("*.png") if path.is_file()]
-    if not files:
-        return None
-    newest = max(files, key=lambda path: path.stat().st_mtime)
-    if newest.stat().st_size > limit:
-        return None
-    return "data:image/png;base64," + base64.b64encode(newest.read_bytes()).decode()
-
-
-def attach_image(messages: list[dict], data_url: str | None) -> list[dict]:
-    """把截图挂到最后一条用户消息上。模型不支持图片时，调用方会退回纯文本重试。"""
-    if not data_url:
-        return messages
-    for message in reversed(messages):
-        if message.get("role") == "user" and isinstance(message.get("content"), str):
-            message["content"] = [
-                {"type": "text", "text": message["content"]},
-                {"type": "image_url", "image_url": {"url": data_url}},
-            ]
-            break
-    return messages
-
-
-def _strip_images(messages: list[dict]) -> list[dict]:
-    out = []
-    for message in messages:
-        content = message.get("content")
-        if isinstance(content, list):
-            text = " ".join(
-                part.get("text", "") for part in content if part.get("type") == "text"
-            )
-            message = {**message, "content": text}
-        out.append(message)
-    return out
 
 
 _ACTION_NODES = {
@@ -608,20 +431,12 @@ def build_messages(
     current_yaml: str | None,
     feature_name: str | None,
     mode: str = "rewrite",
-    evidence: str | None = None,
 ) -> list[dict]:
     system = SYSTEM_PROMPT
     if mode == "append":
         system += APPEND_RULE
     if feature_name:
         system += f"\n\n## 当前上下文\n\n这个用例属于功能「{feature_name}」。"
-    if evidence:
-        system += (
-            "\n\n## 最近的试跑结果\n\n"
-            "下面是执行器给出的事实（每一步做了什么、失败那一步的理由）：\n\n"
-            f"```json\n{evidence}\n```\n\n"
-            "如果失败原因是产品问题而不是用例写法，直接说明，不要硬改。"
-        )
     if current_yaml:
         system += (
             "\n\n## 当前的 YAML\n\n"
@@ -665,12 +480,6 @@ async def call_model(
 
     async with _model_client(timeout) as client:
         response = await client.post(url, json=payload, headers=headers)
-        if response.status_code == 400 and any(
-            isinstance(m.get("content"), list) for m in payload["messages"]
-        ):
-            # 部分 OpenAI 兼容服务不认多模态 content；退回纯文本而不是整轮失败
-            payload["messages"] = _strip_images(payload["messages"])
-            response = await client.post(url, json=payload, headers=headers)
         if response.status_code == 400 and "chat_template_kwargs" in payload:
             payload.pop("chat_template_kwargs")
             response = await client.post(url, json=payload, headers=headers)
@@ -805,19 +614,13 @@ async def stream_model(
             try:
                 async with client.stream("POST", url, json=payload, headers=headers) as response:
                     if response.status_code == 400:
-                        if any(
-                            isinstance(m.get("content"), list) for m in payload["messages"]
-                        ):
-                            # 服务端不认多模态 content：退回纯文本
-                            payload["messages"] = _strip_images(payload["messages"])
+                        # 有些服务端不认这两个扩展字段；逐个去掉再试
+                        for key in ("stream_options", "chat_template_kwargs"):
+                            if key in payload:
+                                payload.pop(key, None)
+                                break
                         else:
-                            # 有些服务端不认这两个扩展字段；逐个去掉再试
-                            for key in ("stream_options", "chat_template_kwargs"):
-                                if key in payload:
-                                    payload.pop(key, None)
-                                    break
-                            else:
-                                response.raise_for_status()
+                            response.raise_for_status()
                         if attempt < STREAM_ATTEMPTS - 1:
                             continue
                         response.raise_for_status()
@@ -917,22 +720,16 @@ async def draft_stream(
     current_yaml: str | None,
     feature_name: str | None,
     mode: str = "rewrite",
-    evidence: str | None = None,
-    image: str | None = None,
 ) -> AsyncIterator[dict]:
     """流式生成：先发 delta，最后发一次 done（结构同 CaseDraftOut）。
 
     出错时发 error 事件而不是断开连接 —— 前端能把原因显示在气泡里。
     """
-    messages = attach_image(
-        build_messages(
-            history,
-            current_yaml=current_yaml,
-            feature_name=feature_name,
-            mode=mode,
-            evidence=evidence,
-        ),
-        image,
+    messages = build_messages(
+        history,
+        current_yaml=current_yaml,
+        feature_name=feature_name,
+        mode=mode,
     )
     parts: list[str] = []
     usage: dict = {}
@@ -1035,18 +832,12 @@ async def draft(
     current_yaml: str | None,
     feature_name: str | None,
     mode: str = "rewrite",
-    evidence: str | None = None,
-    image: str | None = None,
 ) -> DraftResult:
-    messages = attach_image(
-        build_messages(
-            history,
-            current_yaml=current_yaml,
-            feature_name=feature_name,
-            mode=mode,
-            evidence=evidence,
-        ),
-        image,
+    messages = build_messages(
+        history,
+        current_yaml=current_yaml,
+        feature_name=feature_name,
+        mode=mode,
     )
     reply, usage = await call_model(config, messages)
 

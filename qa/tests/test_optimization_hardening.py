@@ -1,7 +1,7 @@
 """2026-12 优化批次（T14）的回归测试。
 
 覆盖：批次统一收尾 finalize_batch 的三条终态路径与幂等、保留数量常量统一、
-render_config 单次占位替换、resultFile 越界校验、apply_step_options 合并、
+render_config 单次占位替换、resultFile 越界校验、
 refresh_stability 批量查询/写入、系统功能/用例计数接口。
 
 不连库：用轻量 FakeDb 记录执行的语句并按 SQL 形态返回结果。
@@ -15,10 +15,9 @@ import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
-import yaml
-
 import worker as worker_mod
-from app import ai_review, batch_finalize, notify as notify_mod
+from app import ai_review, batch_finalize
+from app import notify as notify_mod
 
 
 class FakeResult:
@@ -477,49 +476,6 @@ def test_parsers_read_relative_result_file(tmp_path):
     assert read_step_results(result_dir) == [
         {"case_index": 0, "step": 0, "status": "failed", "reason": "按钮不存在"}
     ]
-
-
-# ----------------------------------------------------------- apply_step_options
-
-
-def test_apply_step_options_merges_per_node():
-    from app.ai_case import apply_step_options
-
-    yaml_text = (
-        "cases:\n"
-        "  - name: 登录\n"
-        "    steps:\n"
-        "      - aiAct: 点击登录按钮\n"
-        "      - aiWaitFor: 看到首页\n"
-        "      - aiAssert:\n"
-        "          prompt: 显示用户名\n"
-        "      - aiAct: 打开搜索\n"
-    )
-    out = apply_step_options(
-        yaml_text,
-        [
-            {"case_index": 0, "step": 0, "cache": False, "effort": "high", "context": " 深色主题 "},
-            {"case_index": 0, "step": 1, "timeout_ms": 8000},
-            {"case_index": 0, "step": 2, "message": "应显示 alice", "context": ""},
-            {"case_index": 0, "step": 3, "cache": True, "deep_locate": True},
-        ],
-    )
-    steps = yaml.safe_load(out)["cases"][0]["steps"]
-    assert steps[0] == {
-        "aiAct": {"prompt": "点击登录按钮", "options": {"effort": "high", "context": "深色主题"}}
-    }
-    assert steps[1] == {"aiWaitFor": {"prompt": "看到首页", "options": {"timeoutMs": 8000}}}
-    assert steps[2] == {"aiAssert": {"prompt": "显示用户名", "message": "应显示 alice"}}
-    assert steps[3] == {
-        "aiAct": {"prompt": "打开搜索", "options": {"cacheable": True, "deepLocate": True}}
-    }
-
-
-def test_apply_step_options_no_overrides_returns_original():
-    from app.ai_case import apply_step_options
-
-    yaml_text = "cases:\n  - name: 空\n    steps:\n      - aiAct: 点击\n"
-    assert apply_step_options(yaml_text, []) == yaml_text
 
 
 # --------------------------------------------------------- refresh_stability

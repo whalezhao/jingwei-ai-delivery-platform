@@ -1,0 +1,89 @@
+{
+  "initial": {
+    "url": "http://localhost:8282/qa/cases/c7c8f2f1-a499-4abf-a9c7-35097ec6d84f/ai",
+    "hasTrialText": false,
+    "panel": {
+      "x": 845,
+      "y": 590,
+      "w": 558,
+      "h": 512
+    },
+    "stepsCol": {
+      "x": 845,
+      "y": 590,
+      "w": 273,
+      "h": 512
+    },
+    "yamlCol": {
+      "x": 1130,
+      "y": 590,
+      "w": 273,
+      "h": 512
+    },
+    "bubbles": 4,
+    "debugButtons": 4,
+    "yamlBlocks": 6,
+    "yamlScroll": {
+      "top": 0,
+      "h": 460,
+      "sh": 657,
+      "max": 197
+    },
+    "stepsScroll": {
+      "top": 0,
+      "h": 460,
+      "sh": 1088,
+      "max": 628
+    }
+  },
+  "yamlEdit": {
+    "visible": true,
+    "tag": "TEXTAREA",
+    "monospace": true
+  },
+  "layout": {
+    "sameRow": true,
+    "stepWidth": 273,
+    "yamlWidth": 273,
+    "gap": 12
+  },
+  "scrollSteps": {
+    "stepsTop": 180,
+    "stepsMax": 628,
+    "yamlTop": 56,
+    "yamlMax": 197
+  },
+  "scrollYaml": {
+    "stepsTop": 472,
+    "stepsMax": 628,
+    "yamlTop": 148,
+    "yamlMax": 197
+  },
+  "debugButtonText": "调试",
+  "modalOpen": {
+    "open": true,
+    "text": "步骤调试 功能：缓存中心监控页面性能优化 用例名：缓存中心监控 Top N 切换 用例：缓存中心监控 Top N 选择器切换与 OTHER 归并 第 1 步 起始页：http://host.docker.internal:8199 页面加载完成，显示缓存中心监控标题 正在准备调试台… 关闭弹窗会保留调试会话，结束调试才释放容器 关闭 结束调试",
+    "prompt": "页面加载完成，显示缓存中心监控标题",
+    "promptItems": 0,
+    "promptItemText": "",
+    "hasIframeBeforeReady": false
+  },
+  "modalReady": {
+    "text": "步骤调试 功能：缓存中心监控页面性能优化 用例名：缓存中心监控 Top N 切换 用例：缓存中心监控 Top N 选择器切换与 OTHER 归并 第 1 步 起始页：http://host.docker.internal:8199 页面加载完成，显示缓存中心监控标题 自动重放到第 1 步 1 aiWaitFor 页面加载完成，显示缓存中心监控标题 完成 调试浏览器 新窗口打开 关闭弹窗会保留调试会话，结束调试才释放容器 关闭 结束调试",
+    "promptItems": 1,
+    "hasIframe": true,
+    "iframeSrcHead": "http://localhost:19030/?qa_token=***&qa_prompt=%E9%A1%B5%E9%9D%A2%E5%8A%A0%E8%BD%BD%E5%AE%8C%E6%88%90%EF%BC%8C%E6%98%BE%E7%A4%BA%E7%BC%93%E5%AD%98%E4%B8%AD%E5%BF%83%E7%9B%91%E6%8E%A7%E6%A0%87%E9%A2%98"
+  },
+  "iframeBody": "开始调试 在这里用自然语言操作当前页面。 执行器会按指令操作当前页面，例如点击按钮、填写表单、查询信息。 请在下方输入框输入指令开始调试。 Action",
+  "modalLater": {
+    "text": "步骤调试 功能：缓存中心监控页面性能优化 用例名：缓存中心监控 Top N 切换 用例：缓存中心监控 Top N 选择器切换与 OTHER 归并 第 1 步 起始页：http://host.docker.internal:8199 页面加载完成，显示缓存中心监控标题 自动重放到第 1 步 1 aiWaitFor 页面加载完成，显示缓存中心监控标题 完成 调试浏览器 新窗口打开 关闭弹窗会保留调试会话，结束调试才释放容器 关闭 结束调试"
+  },
+  "iframeBodyLater": "开始调试 在这里用自然语言操作当前页面。 执行器会按指令操作当前页面，例如点击按钮、填写表单、查询信息。 请在下方输入框输入指令开始调试。 Action",
+  "terminateLabel": "结束调试",
+  "modalClosed": true,
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "Failed to get session setup: Error: Session setup is not available for this playground\n    at de.getSessionSetup (http://localhost:19030/static/js/index.3d3efb1b.js:879:33622)",
+    "Failed to load session setup: Error: Session setup is not available for this playground\n    at de.getSessionSetup (http://localhost:19030/static/js/index.3d3efb1b.js:879:33622)"
+  ]
+}

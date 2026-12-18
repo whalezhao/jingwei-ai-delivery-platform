@@ -16,7 +16,7 @@ qa-api 的全部 HTTP 路由，按领域拆成独立 `APIRouter`，统一在 `ap
 功能、用例与版本：
 
 - `features.py` — `GET /api/features`（跨系统搜索）、`GET|POST /api/systems/{id}/features`、`GET|PATCH|DELETE /api/features/{id}`、`GET /api/systems/{id}/features/case-counts`。
-- `cases.py` — `POST /api/features/{id}/ai/case-draft[/stream]`、`POST /api/features/{id}/ai/trial-run`、`POST /api/cases/validate`、`GET|POST /api/features/{id}/cases`、`GET|PATCH|DELETE /api/cases/{id}`、版本 `GET /api/cases/{id}/versions`、diff、单版本、rollback、`POST /api/cases/{id}/ai-fix`、`GET /api/cases/{id}/history`。
+- `cases.py` — `POST /api/features/{id}/ai/case-draft[/stream]`、`POST /api/cases/validate`、`GET|POST /api/features/{id}/cases`、`GET|PATCH|DELETE /api/cases/{id}`、版本 `GET /api/cases/{id}/versions`、diff、单版本、rollback、`POST /api/cases/{id}/ai-fix`、`GET /api/cases/{id}/history`。
 
 任务与批次：
 

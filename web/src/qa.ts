@@ -106,6 +106,8 @@ export async function qaStream(
 export interface QaSystem {
   id: number;
   group_id: number;
+  /** 所属项目 id（调试台按项目选环境/占槽位），未挂项目时为空 */
+  project_id?: number | null;
   name: string;
   path: string;
   has_model_config: boolean;

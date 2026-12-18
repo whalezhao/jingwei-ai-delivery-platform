@@ -6,10 +6,8 @@ import {
   Bot,
   CheckCircle2,
   ChevronLeft,
-  FileCode2,
   ListChecks,
   Loader2,
-  Play,
   Save,
   Send,
   Sparkles,
@@ -18,22 +16,23 @@ import {
   XCircle,
 } from "lucide-react";
 import Page from "../../ui/Page";
-import Badge from "../../ui/Badge";
 import { Button } from "../../components/motion/button/index";
 import { confirm } from "../../ui/confirm";
 import { toast } from "../../ui/toast";
-import { qa, qaStream, type QaCase, type QaFeature } from "../../qa";
+import {
+  listQaEnvironments,
+  qa,
+  qaStream,
+  type QaCase,
+  type QaEnv,
+  type QaFeature,
+  type QaSystem,
+} from "../../qa";
 import { Hint, QaNav } from "./kit";
 import QaCaseTree from "./QaCaseTree";
-import {
-  NODE_LABELS,
-  STEP_TONES,
-  parseStepOptions,
-  updateStepOption,
-  yamlRows,
-  type Step,
-  type StepOption,
-} from "./stepYaml";
+import QaDebugModal, { type DebugTarget } from "./QaDebugModal";
+import QaStepYamlPanel from "./QaStepYamlPanel";
+import { updateStepOption, yamlRows, type Step } from "./stepYaml";
 
 interface ChatMessage {
   role: "user" | "assistant";
@@ -58,153 +57,6 @@ const fieldCls =
   "w-full rounded-lg border border-border bg-background px-3 py-2 text-[13px] text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-primary/60 focus:ring-2 focus:ring-primary/10";
 
 const labelCls = "mb-1.5 block text-[12px] font-medium text-muted-foreground";
-
-const optFieldCls =
-  "mt-1 w-full rounded-md border border-border bg-background px-2 py-1 text-[12px] text-foreground outline-none focus:border-primary/60";
-
-interface TrialStepResult {
-  case_index: number;
-  step: number;
-  status?: string;
-  reason?: string | null;
-}
-
-interface TrialRun {
-  status?: string;
-  failed?: number;
-  step_results?: TrialStepResult[];
-  failure_steps?: { steps?: { status?: string; reason?: string; action?: string }[] }[];
-}
-
-function trialHasFailure(run: TrialRun | null): boolean {
-  return (
-    !!run &&
-    ((run.failed ?? 0) > 0 ||
-      (run.step_results ?? []).some((r) => r.status && r.status !== "success"))
-  );
-}
-
-/** 节点卡片里的可调项：按节点类型展示后端 _merge_step_options 支持的字段 */
-function StepOptionsForm({
-  kind,
-  opt,
-  onChange,
-}: {
-  kind: string;
-  opt: StepOption;
-  onChange: (patch: StepOption) => void;
-}) {
-  const { t } = useTranslation();
-  const canAct = kind === "aiAct";
-  const canWait = kind === "aiWaitFor";
-  const canAssert = kind === "aiAssert";
-  if (!canAct && !canWait && !canAssert) {
-    return (
-      <div className="border-t border-border/70 px-3 py-2 text-[11px] text-muted-foreground">
-        {t("qa.case.stepNoOpts")}
-      </div>
-    );
-  }
-  return (
-    <div className="grid gap-2.5 border-t border-border/70 px-3 py-2.5 sm:grid-cols-2">
-      {canAct && (
-        <>
-          <label className="block text-[11px] text-muted-foreground">
-            {t("qa.case.stepCacheable")}
-            <select
-              value={opt.cache === true ? "true" : opt.cache === false ? "false" : ""}
-              onChange={(e) => onChange({ cache: e.target.value === "" ? null : e.target.value === "true" })}
-              title={t("qa.case.aiCacheTip")}
-              className={optFieldCls}
-            >
-              <option value="">{t("qa.case.stepDefault")}</option>
-              <option value="true">{t("qa.case.stepCacheOn")}</option>
-              <option value="false">{t("qa.case.stepCacheOff")}</option>
-            </select>
-          </label>
-          <label className="block text-[11px] text-muted-foreground">
-            {t("qa.case.stepDeepLocate")}
-            <select
-              value={opt.deep === true ? "true" : opt.deep === false ? "false" : ""}
-              onChange={(e) => onChange({ deep: e.target.value === "" ? null : e.target.value === "true" })}
-              title={t("qa.case.aiDeepLocateTip")}
-              className={optFieldCls}
-            >
-              <option value="">{t("qa.case.stepDefault")}</option>
-              <option value="true">{t("qa.case.stepDeepOn")}</option>
-              <option value="false">{t("qa.case.stepDeepOff")}</option>
-            </select>
-          </label>
-          <label className="block text-[11px] text-muted-foreground">
-            {t("qa.case.stepEffort")}
-            <select
-              value={opt.effort === "fast" || opt.effort === "deepThink" ? opt.effort : ""}
-              onChange={(e) =>
-                onChange({
-                  effort: (e.target.value || "balance") as StepOption["effort"],
-                })
-              }
-              className={optFieldCls}
-            >
-              <option value="">{t("qa.case.stepEffortDefault")}</option>
-              <option value="fast">{t("qa.case.stepEffortFast")}</option>
-              <option value="deepThink">{t("qa.case.stepEffortDeep")}</option>
-            </select>
-          </label>
-        </>
-      )}
-      {canWait && (
-        <label className="block text-[11px] text-muted-foreground">
-          {t("qa.case.stepTimeoutMs")}
-          <input
-            type="number"
-            min={0}
-            max={600000}
-            step={1000}
-            placeholder="15000"
-            value={opt.timeoutMs ?? ""}
-            onChange={(e) => {
-              const raw = e.target.value.trim();
-              if (!raw) {
-                onChange({ timeoutMs: null });
-                return;
-              }
-              const n = Number(raw);
-              if (Number.isFinite(n)) {
-                onChange({ timeoutMs: Math.max(0, Math.min(600000, Math.round(n))) });
-              }
-            }}
-            title={t("qa.case.aiTimeoutTip")}
-            className={optFieldCls}
-          />
-        </label>
-      )}
-      {canAssert && (
-        <label className="block text-[11px] text-muted-foreground sm:col-span-2">
-          {t("qa.case.stepMessage")}
-          <input
-            value={opt.message ?? ""}
-            onChange={(e) => onChange({ message: e.target.value })}
-            placeholder={t("qa.case.stepMessagePlaceholder")}
-            className={optFieldCls}
-          />
-        </label>
-      )}
-      <label
-        className={`block text-[11px] text-muted-foreground ${canAct || canAssert ? "sm:col-span-2" : ""}`}
-      >
-        {t("qa.case.stepContext")}
-        <textarea
-          rows={2}
-          value={opt.context ?? ""}
-          onChange={(e) => onChange({ context: e.target.value })}
-          placeholder={t("qa.case.stepContextPlaceholder")}
-          className={`${optFieldCls} resize-y`}
-        />
-      </label>
-    </div>
-  );
-}
 
 /**
  * AI 用例草稿页：独立页面，同时承载「AI 生成用例」和「AI 修改用例」。
@@ -243,27 +95,18 @@ export default function QaCaseDraft() {
   const [changeNote, setChangeNote] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const [view, setView] = useState<"steps" | "yaml">("steps");
   const [validation, setValidation] = useState<ValidateResult | null>(null);
   const [validating, setValidating] = useState(false);
   const [draftState, setDraftState] = useState<"idle" | "saving" | "saved">("idle");
 
-  const [trial, setTrial] = useState<TrialRun | null>(null);
-  const [trialBusy, setTrialBusy] = useState(false);
-  const [trialRunId, setTrialRunId] = useState<string | null>(null);
+  const [projectId, setProjectId] = useState<number | null>(null);
+  const [environments, setEnvironments] = useState<QaEnv[]>([]);
+  const [debugEnvId, setDebugEnvId] = useState<string | null>(null);
+  const [debugTarget, setDebugTarget] = useState<DebugTarget | null>(null);
+  const [debugOpen, setDebugOpen] = useState(false);
 
   const chatRef = useRef<HTMLDivElement>(null);
   const aliveRef = useRef(true);
-  const trialTimer = useRef<number | null>(null);
-
-  const stopTrial = useCallback(() => {
-    if (trialTimer.current != null) {
-      window.clearInterval(trialTimer.current);
-      trialTimer.current = null;
-    }
-  }, []);
-
-  useEffect(() => stopTrial, [stopTrial]);
 
   /* ------------------------------------------------------------ 初始化加载 */
   useEffect(() => {
@@ -288,10 +131,11 @@ export default function QaCaseDraft() {
     setStageOverride("");
     setChangeNote("");
     setModelReady(null);
-    stopTrial();
-    setTrial(null);
-    setTrialBusy(false);
-    setTrialRunId(null);
+    setProjectId(null);
+    setEnvironments([]);
+    setDebugEnvId(null);
+    setDebugTarget(null);
+    setDebugOpen(false);
 
     (async () => {
       try {
@@ -341,12 +185,35 @@ export default function QaCaseDraft() {
           /* 草稿接口失败不阻塞页面，退化为本地空对话 */
         }
 
-        // 模型配置 + 新建时的功能切换列表
+        // 模型配置、所属项目（调试台按项目选环境） + 新建时的功能切换列表
+        let sysProjectId: number | null = null;
         try {
-          const s = await qa<{ has_model_config: boolean }>(`/api/systems/${f.system_id}`);
+          const s = await qa<QaSystem>(`/api/systems/${f.system_id}`);
           if (aliveRef.current) setModelReady(Boolean(s.has_model_config));
+          sysProjectId = s.project_id ?? null;
+          if (aliveRef.current) setProjectId(sysProjectId);
         } catch {
           if (aliveRef.current) setModelReady(true);
+        }
+        if (sysProjectId != null) {
+          try {
+            const envs = await listQaEnvironments(sysProjectId);
+            if (!aliveRef.current) return;
+            setEnvironments(envs);
+            let stored: string | null = null;
+            try {
+              stored = localStorage.getItem(`qa_debug_env:${sysProjectId}`);
+            } catch {
+              stored = null;
+            }
+            const preferred =
+              envs.find((env) => env.id === stored) ??
+              envs.find((env) => env.is_default) ??
+              envs[0];
+            setDebugEnvId(preferred?.id ?? null);
+          } catch {
+            /* 环境列表只是调试入口的可选项 */
+          }
         }
         if (!cid) {
           try {
@@ -367,7 +234,7 @@ export default function QaCaseDraft() {
     return () => {
       aliveRef.current = false;
     };
-  }, [cid, fid, t, stopTrial]);
+  }, [cid, fid, t]);
 
   /* ------------------------------------------------------------ 草稿自动保存 */
   useEffect(() => {
@@ -440,7 +307,6 @@ export default function QaCaseDraft() {
             messages: history,
             current_yaml: yaml || null,
             mode: sendMode,
-            run_id: sendMode === "append" ? trialRunId : null,
           },
           (event, data) => {
             if (event === "delta") {
@@ -486,7 +352,7 @@ export default function QaCaseDraft() {
         setBusy(false);
       }
     },
-    [input, busy, featureId, modelReady, mode, yaml, messages, t, trialRunId],
+    [input, busy, featureId, modelReady, mode, yaml, messages, t],
   );
 
   const clearChat = async () => {
@@ -547,82 +413,49 @@ export default function QaCaseDraft() {
     }
   };
 
-  /* ------------------------------------------------------------ 单步试跑 */
-  const trialRun = async (limit: number, caseIndex: number) => {
-    if (!yaml || trialBusy || !featureId) return;
-    setTrialBusy(true);
-    setTrial({ status: "queued" });
-    try {
-      // 选项已写进 yaml，不再单独传 step_options（避免与 YAML 两份状态不一致）
-      const r = await qa<{ run_id: string; steps: number }>(
-        `/api/features/${featureId}/ai/trial-run`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            yaml_content: yaml,
-            step_limit: Math.max(1, limit),
-            case_index: caseIndex,
-          }),
-        },
-      );
-      setTrialRunId(r.run_id);
-      stopTrial();
-      trialTimer.current = window.setInterval(async () => {
-        try {
-          const run = await qa<TrialRun>(`/api/runs/${r.run_id}`);
-          if (!aliveRef.current) return;
-          setTrial(run);
-          if (["succeeded", "failed", "cancelled", "timed_out"].includes(run.status || "")) {
-            stopTrial();
-          }
-        } catch (e: any) {
-          stopTrial();
-          if (aliveRef.current) toast.error(e?.message || String(e));
-        }
-      }, 2000);
-    } catch (e: any) {
-      toast.error(e?.message || String(e));
-      setTrial(null);
-    } finally {
-      setTrialBusy(false);
+  /* ------------------------------------------------------------ 步骤调试 */
+  const openDebug = (step: Step) => {
+    if (projectId == null) {
+      toast.error(t("qa.case.debugNeedProject"));
+      return;
     }
-  };
-
-  const trialText = (run: TrialRun): string => {
-    if (["queued", "preparing", "running", "parsing"].includes(run.status || "")) {
-      return t("qa.case.aiTrialRunning");
-    }
-    if (run.status === "succeeded") {
-      const bad = (run.step_results ?? []).find((r) => r.status && r.status !== "success");
-      if (!bad) {
-        return trialHasFailure(run) ? t("qa.case.aiTrialFailed") : t("qa.case.aiTrialPassed");
+    const env =
+      environments.find((item) => item.id === debugEnvId) ??
+      environments.find((item) => item.is_default) ??
+      environments[0];
+    const base = (env?.base_url ?? "").replace(/\/+$/, "");
+    // 用例自己的入口页（beforeEach 的 gotoUrl）优先，没有就用环境 Base URL
+    const rawGoto = (yaml || "").match(/gotoUrl:\s*['"]?([^\s'"]+)/)?.[1] ?? "";
+    let pageUrl = base;
+    if (rawGoto) {
+      const replaced = rawGoto.replace(/\$\{BASE_URL\}/g, base);
+      if (/^https?:\/\//i.test(replaced) && !/\$\{[^}]+\}/.test(replaced)) {
+        pageUrl = replaced;
+      } else if (base && !/\$\{[^}]+\}/.test(replaced)) {
+        pageUrl = `${base}/${replaced.replace(/^\/+/, "")}`;
       }
-      const step = steps.find((x) => x.case_index === bad.case_index && x.index === bad.step);
-      return `${t("qa.case.aiTrialFailed")}${step ? `：${step.text}` : ""}${
-        bad.reason ? ` — ${bad.reason}` : ""
-      }`;
     }
-    if (["cancelled", "timed_out"].includes(run.status || "")) {
-      return t("qa.case.aiTrialInterrupted");
-    }
-    const step = (run.failure_steps || [])
-      .flatMap((item) => item.steps || [])
-      .find((s) => s.status === "failed" || s.reason);
-    const detail = step ? `：${step.action || ""}${step.reason ? ` — ${step.reason}` : ""}` : "";
-    return `${t("qa.case.aiTrialFailed")}${detail}`;
+    setDebugTarget({
+      projectId,
+      environmentId: env?.id ?? null,
+      pageUrl,
+      prefix: yaml
+        ? { yaml, caseIndex: step.case_index, stepNo: step.index + 1 }
+        : null,
+      prompt: step.text,
+      stepNo: String(step.index + 1),
+      caseTitle: name.trim() || featureName,
+      caseName: step.case,
+      featureName,
+      contextKey: cid || `feature:${featureId}`,
+    });
+    setDebugOpen(true);
   };
-
-  const stepResult = (s: Step): TrialStepResult | undefined =>
-    (trial?.step_results ?? []).find((r) => r.case_index === s.case_index && r.step === s.index);
 
   /* ------------------------------------------------------------ 步骤预览 */
   const rows = useMemo(() => yamlRows(yaml || "", steps), [yaml, steps]);
   const lineCount = useMemo(() => (yaml ? yaml.replace(/\n+$/, "").split("\n").length : 0), [yaml]);
   const errors = validation?.ok === false ? validation.errors : yamlErrors;
-  const trialRunning = trial
-    ? ["queued", "preparing", "running", "parsing"].includes(trial.status || "")
-    : false;
-  const trialOk = trial ? trial.status === "succeeded" && !trialHasFailure(trial) : false;
 
   const examples = [
     t("qa.case.aiExample1"),
@@ -960,32 +793,40 @@ export default function QaCaseDraft() {
             </div>
           </section>
 
-          {/* YAML / 步骤预览 */}
+          {/* 步骤 / YAML 双列预览 */}
           <section className="flex min-h-[360px] min-w-0 flex-col rounded-xl border border-border bg-card shadow-sm">
             <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-              <div className="flex items-center gap-1 rounded-lg bg-muted/60 p-0.5">
-                {(
-                  [
-                    { key: "steps" as const, label: t("qa.case.aiViewSteps"), icon: ListChecks },
-                    { key: "yaml" as const, label: t("qa.case.aiViewYaml"), icon: FileCode2 },
-                  ]
-                ).map(({ key, label, icon: Icon }) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setView(key)}
-                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[12px] transition-colors ${
-                      view === key
-                        ? "bg-card font-medium text-foreground shadow-sm"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    <Icon className="size-3.5" />
-                    {label}
-                  </button>
-                ))}
+              <div className="flex items-center gap-1.5 text-[12px] font-medium text-foreground">
+                <ListChecks className="size-4 text-primary" />
+                {t("qa.case.stepsColTitle")} / {t("qa.case.yamlColTitle")}
               </div>
-              <div className="flex items-center gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                {environments.length > 0 && (
+                  <label className="inline-flex items-center gap-1 text-muted-foreground">
+                    {t("qa.case.debugEnv")}
+                    <select
+                      data-testid="qa-debug-env"
+                      value={debugEnvId ?? ""}
+                      onChange={(e) => {
+                        setDebugEnvId(e.target.value);
+                        try {
+                          if (projectId != null) {
+                            localStorage.setItem(`qa_debug_env:${projectId}`, e.target.value);
+                          }
+                        } catch {
+                          /* 本地记忆环境失败不影响调试 */
+                        }
+                      }}
+                      className="h-6 max-w-[160px] rounded-md border border-border bg-background px-1.5 text-[11px] text-foreground outline-none focus:border-primary/60"
+                    >
+                      {environments.map((env) => (
+                        <option key={env.id} value={env.id}>
+                          {env.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 {yaml ? (
                   <span className="rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
                     case.yaml
@@ -1008,41 +849,7 @@ export default function QaCaseDraft() {
               </div>
             </header>
 
-            {trial ? (
-              <div
-                className={`flex items-center gap-2 border-b border-border px-4 py-2 text-[12px] ${
-                  trialRunning
-                    ? "bg-muted/40 text-muted-foreground"
-                    : trialOk
-                      ? "bg-success/5 text-success"
-                      : "bg-danger/5 text-danger"
-                }`}
-              >
-                {trialRunning ? (
-                  <Loader2 className="size-3.5 shrink-0 animate-spin" />
-                ) : trialOk ? (
-                  <CheckCircle2 className="size-3.5 shrink-0" />
-                ) : (
-                  <XCircle className="size-3.5 shrink-0" />
-                )}
-                <span className="min-w-0 flex-1 truncate" title={trialText(trial)}>
-                  {trialText(trial)}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    stopTrial();
-                    setTrial(null);
-                    setTrialRunId(null);
-                  }}
-                  className="shrink-0 text-[11px] text-muted-foreground hover:text-foreground"
-                >
-                  {t("qa.case.trialClear")}
-                </button>
-              </div>
-            ) : null}
-
-            <div className="thin-scroll min-h-0 flex-1 overflow-auto p-4">
+            <div className="min-h-0 flex-1 p-3">
               {!yaml ? (
                 <div className="grid h-full min-h-[260px] place-items-center text-center">
                   <div>
@@ -1057,130 +864,18 @@ export default function QaCaseDraft() {
                     </ol>
                   </div>
                 </div>
-              ) : view === "steps" ? (
-                <div className="space-y-3">
-                  {rows.map((row, i) => {
-                    const tone = row.tone != null ? STEP_TONES[row.tone % STEP_TONES.length] : null;
-                    const step = row.step;
-                    if (!step) {
-                      return (
-                        <div key={i} className="overflow-hidden rounded-lg border border-border">
-                          <pre className="thin-scroll m-0 overflow-x-auto bg-background/50 px-3 py-2 font-mono text-[12px] leading-relaxed text-foreground">
-                            {row.lines.map((l) => (
-                              <div key={l.no} className="flex">
-                                <span className="mr-3 w-6 shrink-0 select-none text-right text-muted-foreground/60">
-                                  {l.no}
-                                </span>
-                                <span>{l.text}</span>
-                              </div>
-                            ))}
-                          </pre>
-                        </div>
-                      );
-                    }
-                    const nodeKey = NODE_LABELS[step.kind];
-                    const label = nodeKey ? t(nodeKey[0]) : step.kind;
-                    const opt = parseStepOptions(step.kind, row.lines.map((l) => l.text));
-                    const res = stepResult(step);
-                    const ok = res?.status === "success";
-                    return (
-                      <div key={i} className="overflow-hidden rounded-lg border border-border">
-                        <div
-                          className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5 text-[12px]"
-                          style={{
-                            borderLeft: `3px solid ${tone?.line || "#94a3b8"}`,
-                            background: `${tone?.line || "#94a3b8"}14`,
-                          }}
-                        >
-                          <Badge tone="neutral">
-                            {t("qa.case.aiCaseBadge", { n: (step.case_index ?? 0) + 1 })}
-                          </Badge>
-                          <span className="font-medium text-foreground">
-                            {t("qa.case.aiStepNo", { n: step.index + 1 })}
-                          </span>
-                          <span className="rounded bg-card px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
-                            {step.kind}
-                          </span>
-                          <span className="text-muted-foreground">{label}</span>
-                          {res && (
-                            <span
-                              className={`inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold ${
-                                ok ? "text-success" : "text-danger"
-                              }`}
-                              title={
-                                res.reason ||
-                                (ok ? t("qa.case.aiTrialPassed") : t("qa.case.aiTrialFailed"))
-                              }
-                            >
-                              {ok ? (
-                                <CheckCircle2 className="size-3.5" />
-                              ) : (
-                                <XCircle className="size-3.5" />
-                              )}
-                              {ok ? t("qa.case.aiTrialPassed") : t("qa.case.aiTrialFailed")}
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => trialRun(step.index + 1, step.case_index)}
-                            disabled={trialBusy || !featureId}
-                            title={t("qa.case.aiTrialHere")}
-                            className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-[11px] text-primary hover:border-primary/40 hover:bg-primary/10 disabled:opacity-50"
-                          >
-                            {trialBusy ? (
-                              <Loader2 className="size-3 animate-spin" />
-                            ) : (
-                              <Play className="size-3" />
-                            )}
-                            {t("qa.case.aiTrialHere")}
-                          </button>
-                        </div>
-                        <div className="border-b border-border/70 px-3 py-2 text-[12.5px] leading-relaxed text-foreground">
-                          {step.text}
-                        </div>
-                        <StepOptionsForm
-                          kind={step.kind}
-                          opt={opt}
-                          onChange={(patch) =>
-                            setYaml((cur) =>
-                              cur ? updateStepOption(cur, steps, step, patch) : cur,
-                            )
-                          }
-                        />
-                        <details className="border-t border-border/70 px-3 py-1.5 text-[11px]">
-                          <summary className="cursor-pointer text-muted-foreground">
-                            {t("qa.case.stepYaml")}
-                          </summary>
-                          <pre className="thin-scroll m-0 mt-1.5 overflow-x-auto rounded bg-background/50 px-2 py-1.5 font-mono text-[11.5px] leading-relaxed text-foreground">
-                            {row.lines.map((l) => (
-                              <div key={l.no} className="flex">
-                                <span className="mr-3 w-6 shrink-0 select-none text-right text-muted-foreground/60">
-                                  {l.no}
-                                </span>
-                                <span>{l.text}</span>
-                              </div>
-                            ))}
-                          </pre>
-                        </details>
-                      </div>
-                    );
-                  })}
-                </div>
               ) : (
-                <div>
-                  <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                    <span className="font-mono">case.yaml</span>
-                    <span>{t("qa.case.yamlEditHint")}</span>
-                  </div>
-                  <textarea
-                    aria-label="case.yaml"
-                    value={yaml}
-                    onChange={(e) => setYaml(e.target.value)}
-                    spellCheck={false}
-                    rows={Math.max(14, lineCount + 1)}
-                    className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2.5 font-mono text-[12.5px] leading-relaxed text-foreground outline-none focus:border-primary/60 focus:ring-2 focus:ring-primary/10"
-                  />
-                </div>
+                <QaStepYamlPanel
+                  yaml={yaml}
+                  steps={steps}
+                  rows={rows}
+                  onYamlChange={(next) => setYaml(next)}
+                  onStepOptionChange={(step, patch) =>
+                    setYaml((cur) => (cur ? updateStepOption(cur, steps, step, patch) : cur))
+                  }
+                  onDebugStep={openDebug}
+                  debugDisabled={!featureId}
+                />
               )}
             </div>
 
@@ -1223,6 +918,18 @@ export default function QaCaseDraft() {
           </div>
         </div>
       </div>
+      {debugTarget && (
+        <QaDebugModal
+          key={`${debugTarget.contextKey}:${debugTarget.prefix?.caseIndex ?? 0}:${debugTarget.stepNo}`}
+          {...debugTarget}
+          open={debugOpen}
+          onHide={() => setDebugOpen(false)}
+          onTerminate={() => {
+            setDebugOpen(false);
+            setDebugTarget(null);
+          }}
+        />
+      )}
     </Page>
   );
 }
