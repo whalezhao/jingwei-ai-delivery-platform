@@ -697,6 +697,13 @@ async def blocked_mr_digest(db: AsyncSession, group: DevGroup) -> dict:
         ("🆕 昨天新增 MR", fresh),
     )
     items = [row for _, rows in sections for row in rows]
+    if failed_projects and not items:
+        log.warning(
+            "blocked_mr_digest group=%s: partial fetch failure with no items, failed=%s",
+            group.name,
+            failed_projects,
+        )
+        return {"error": f"GitLab 部分项目拉取失败且暂无待办：{'、'.join(failed_projects)}"}
     if not items:
         log.info("mr digest skip group=%s: nothing todo", group.name)
         return {"notified": 0, "items": 0}

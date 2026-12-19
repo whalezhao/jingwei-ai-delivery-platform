@@ -115,6 +115,39 @@ async def test_digest_partial_failure_still_notifies(db, seeded, monkeypatch):
     assert "team/repo" in text and "暂时拉取失败" in text
 
 
+async def test_digest_partial_failure_without_items_returns_error(db, seeded, monkeypatch):
+    """部分项目失败且其余项目无待办：不能静默当成功，返回 error 让调度层重试。"""
+    other = System(
+        group_id=seeded["group"].id,
+        gitlab_project_id=9100 + seeded["group"].id,
+        path="team/empty",
+        name="empty",
+        code_prefix="EMP",
+        default_branch="master",
+    )
+    db.add(other)
+    await db.commit()
+    failed_id = seeded["project"].gitlab_project_id
+
+    async def fake_mrs(self, client, project_id, **params):
+        if project_id == failed_id:
+            raise httpx.ConnectTimeout("timeout")
+        return []
+
+    monkeypatch.setattr(GitlabClient, "list_merge_requests", fake_mrs)
+    calls: list[dict] = []
+
+    async def fake_notify(db_, group, content, *, reason, mention=None):
+        calls.append({"content": content})
+        return True
+
+    monkeypatch.setattr(jobs_mod, "notify", fake_notify)
+    res = await jobs_mod.blocked_mr_digest(db, seeded["group"])
+    assert "error" in res
+    assert "team/repo" in res["error"]
+    assert calls == []
+
+
 async def test_digest_all_projects_failed_returns_error(db, seeded, monkeypatch):
     async def fake_mrs(self, client, project_id, **params):
         raise httpx.ConnectTimeout("timeout")
