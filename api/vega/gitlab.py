@@ -7,14 +7,19 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from datetime import datetime
 
 import httpx
 
+log = logging.getLogger(__name__)
+
 # 13.12 实测：与 Hermes 脚本一致的并发拐点
 _CONCURRENCY = 16
 _TIMEOUT = httpx.Timeout(30.0, connect=10.0)
+# GET 瞬时传输错误重试退避（3 次重试 / 共 4 次请求；写操作不重试避免重复副作用）
+_GET_RETRY_DELAYS = (1.0, 2.0, 4.0)
 
 
 @dataclass
@@ -29,15 +34,25 @@ class GitlabClient:
     def _headers(self) -> dict[str, str]:
         return {"PRIVATE-TOKEN": self.token}
 
+    async def _get(self, client: httpx.AsyncClient, url: str, **kwargs) -> httpx.Response:
+        """GET 读请求：传输层瞬时错误按 _GET_RETRY_DELAYS 退避重试；写操作不走这里。"""
+        for delay in _GET_RETRY_DELAYS:
+            try:
+                return await client.get(url, **kwargs)
+            except httpx.TransportError as exc:
+                log.warning("gitlab GET %s failed (%s), retry in %ss", url, exc, delay)
+                await asyncio.sleep(delay)
+        return await client.get(url, **kwargs)
+
     async def whoami(self, client: httpx.AsyncClient) -> dict:
         """校验 token 归属：返回 {"id": 42, "username": ..., "name": ..., "email": ...}。"""
-        r = await client.get(f"{self.api}/user", headers=self._headers())
+        r = await self._get(client, f"{self.api}/user", headers=self._headers())
         r.raise_for_status()
         return r.json()
 
     async def get_project(self, client: httpx.AsyncClient, ref: int | str) -> dict:
         """按 id 或 group/repo 路径取项目；无权限时 404（个人账号派发前的权限预检）。"""
-        r = await client.get(f"{self.api}/projects/{ref}", headers=self._headers())
+        r = await self._get(client, f"{self.api}/projects/{ref}", headers=self._headers())
         r.raise_for_status()
         return r.json()
 
@@ -46,7 +61,7 @@ class GitlabClient:
         out: list[dict] = []
         page = 1
         while True:
-            r = await client.get(
+            r = await self._get(client,
                 f"{self.api}/projects",
                 params={"membership": "true", "min_access_level": 40, "per_page": 100, "page": page},
                 headers=self._headers(),
@@ -59,7 +74,7 @@ class GitlabClient:
             page += 1
 
     async def list_webhooks(self, client: httpx.AsyncClient, project_id: int) -> list[dict]:
-        r = await client.get(f"{self.api}/projects/{project_id}/hooks", headers=self._headers())
+        r = await self._get(client, f"{self.api}/projects/{project_id}/hooks", headers=self._headers())
         r.raise_for_status()
         return r.json()
 
@@ -71,7 +86,7 @@ class GitlabClient:
         out: list[dict] = []
         page = 1
         while True:
-            r = await client.get(
+            r = await self._get(client,
                 f"{self.api}/projects/{project_id}/members/all",
                 params={"per_page": 100, "page": page},
                 headers=self._headers(),
@@ -131,7 +146,7 @@ class GitlabClient:
         r.raise_for_status()
 
     async def list_merge_requests(self, client: httpx.AsyncClient, project_id: int, **params) -> list[dict]:
-        r = await client.get(
+        r = await self._get(client,
             f"{self.api}/projects/{project_id}/merge_requests",
             params={"per_page": 100, **params},
             headers=self._headers(),
@@ -141,7 +156,7 @@ class GitlabClient:
 
     async def list_deployments(self, client: httpx.AsyncClient, project_id: int, **params) -> list[dict]:
         """项目部署记录（13.12 可用）：environment{name}/sha/ref/status/created_at。"""
-        r = await client.get(
+        r = await self._get(client,
             f"{self.api}/projects/{project_id}/deployments",
             params={"per_page": 50, "order_by": "updated_at", "sort": "desc", **params},
             headers=self._headers(),
@@ -153,7 +168,7 @@ class GitlabClient:
         self, client: httpx.AsyncClient, project_id: int, sha: str
     ) -> list[dict]:
         """提交所在分支（13.12 可用）：部署 hook 缺 ref 时的兜底。"""
-        r = await client.get(
+        r = await self._get(client,
             f"{self.api}/projects/{project_id}/repository/commits/{sha}/refs",
             params={"type": "branch", "per_page": 100},
             headers=self._headers(),
@@ -163,7 +178,7 @@ class GitlabClient:
 
     async def list_environments(self, client: httpx.AsyncClient, project_id: int) -> list[dict]:
         """项目环境列表（供“部署触发测试”的映射下拉）。"""
-        r = await client.get(
+        r = await self._get(client,
             f"{self.api}/projects/{project_id}/environments",
             params={"per_page": 100},
             headers=self._headers(),
@@ -208,7 +223,7 @@ class GitlabClient:
         return r.json()
 
     async def _user_id(self, client: httpx.AsyncClient, username: str) -> int | None:
-        r = await client.get(f"{self.api}/users", params={"username": username}, headers=self._headers())
+        r = await self._get(client, f"{self.api}/users", params={"username": username}, headers=self._headers())
         r.raise_for_status()
         users = r.json()
         return users[0]["id"] if users else None
@@ -219,7 +234,7 @@ class GitlabClient:
         """with_stats 拿增删行；13.12 该接口单页上限 100、只翻 5 页（日报足够）。"""
         out: list[dict] = []
         for page in range(1, 6):
-            r = await client.get(
+            r = await self._get(client,
                 f"{self.api}/projects/{project_id}/repository/commits",
                 params={
                     "since": since.isoformat(),
@@ -241,7 +256,7 @@ class GitlabClient:
         """单个提交改动的文件列表（热点文件统计用）；大提交翻页，5 页封顶。"""
         out: list[dict] = []
         for page in range(1, 6):
-            r = await client.get(
+            r = await self._get(client,
                 f"{self.api}/projects/{project_id}/repository/commits/{sha}/diff",
                 params={"per_page": 100, "page": page},
                 headers=self._headers(),
@@ -254,7 +269,7 @@ class GitlabClient:
         return out
 
     async def pipeline_jobs(self, client: httpx.AsyncClient, project_id: int, pipeline_id: int) -> list[dict]:
-        r = await client.get(
+        r = await self._get(client,
             f"{self.api}/projects/{project_id}/pipelines/{pipeline_id}/jobs",
             headers=self._headers(),
         )
@@ -263,7 +278,7 @@ class GitlabClient:
 
     async def pipeline_bridges(self, client: httpx.AsyncClient, project_id: int, pipeline_id: int) -> list[dict]:
         """pipeline 的 bridge（trigger）jobs：父流水线失败常发生在下游触发环节。"""
-        r = await client.get(
+        r = await self._get(client,
             f"{self.api}/projects/{project_id}/pipelines/{pipeline_id}/bridges",
             headers=self._headers(),
         )
@@ -271,14 +286,14 @@ class GitlabClient:
         return r.json()
 
     async def job_trace(self, client: httpx.AsyncClient, project_id: int, job_id: int) -> str:
-        r = await client.get(
+        r = await self._get(client,
             f"{self.api}/projects/{project_id}/jobs/{job_id}/trace", headers=self._headers()
         )
         r.raise_for_status()
         return r.text
 
     async def mr_detail(self, client: httpx.AsyncClient, project_id: int, mr_iid: int) -> dict:
-        r = await client.get(
+        r = await self._get(client,
             f"{self.api}/projects/{project_id}/merge_requests/{mr_iid}", headers=self._headers()
         )
         r.raise_for_status()
@@ -286,7 +301,7 @@ class GitlabClient:
 
     async def mr_changes(self, client: httpx.AsyncClient, project_id: int, mr_iid: int) -> list[dict]:
         """MR 改动文件列表（13.12 changes 接口）。"""
-        r = await client.get(
+        r = await self._get(client,
             f"{self.api}/projects/{project_id}/merge_requests/{mr_iid}/changes", headers=self._headers()
         )
         r.raise_for_status()
@@ -294,7 +309,7 @@ class GitlabClient:
 
     async def mr_pipelines(self, client: httpx.AsyncClient, project_id: int, mr_iid: int) -> list[dict]:
         """MR 关联 pipeline（13.12），按 sha 前缀匹配取本提交的。"""
-        r = await client.get(
+        r = await self._get(client,
             f"{self.api}/projects/{project_id}/merge_requests/{mr_iid}/pipelines", headers=self._headers()
         )
         r.raise_for_status()

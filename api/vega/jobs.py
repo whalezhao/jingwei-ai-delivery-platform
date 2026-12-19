@@ -628,12 +628,26 @@ async def blocked_mr_digest(db: AsyncSession, group: DevGroup) -> dict:
     blocked: list[tuple[datetime, str, list[Person]]] = []
     pending: list[tuple[datetime, str, list[Person]]] = []
     fresh: list[tuple[datetime, str, list[Person]]] = []
+    failed_projects: list[str] = []
     async with client_ctx() as client:
         for proj in projects:
             leads = await _tech_leads(db, proj, group)
             owners = await _link_persons(db, SystemOwner, system_id=proj.id)
-            # WIP MR 还没进入评审，不算待办
-            mrs = await gl.list_merge_requests(client, proj.gitlab_project_id, state="opened", wip="no")
+            try:
+                # WIP MR 还没进入评审，不算待办
+                mrs = await gl.list_merge_requests(
+                    client, proj.gitlab_project_id, state="opened", wip="no"
+                )
+            except Exception as exc:  # noqa: BLE001 单项目拉取失败不拖垮整组汇总
+                log.warning(
+                    "blocked_mr_digest group=%s project=%s fetch failed: %s",
+                    group.name,
+                    proj.path,
+                    exc,
+                    exc_info=True,
+                )
+                failed_projects.append(proj.path)
+                continue
             for mr in mrs:
                 created = _mr_time(mr, "created_at")
                 updated = _mr_time(mr, "updated_at")
@@ -664,6 +678,13 @@ async def blocked_mr_digest(db: AsyncSession, group: DevGroup) -> dict:
                 elif created >= pending_cutoff:
                     days = (today - created.astimezone(_DIGEST_TZ).date()).days
                     pending.append((created, f"{ref}· {days} 天 · @{who}", fallback))
+    if projects and len(failed_projects) == len(projects):
+        log.warning(
+            "blocked_mr_digest group=%s: all %s project(s) failed to fetch",
+            group.name,
+            len(failed_projects),
+        )
+        return {"error": f"GitLab 拉取全部失败（{len(failed_projects)} 个项目）"}
     for rows in (final, escalated, blocked):
         rows.sort(key=lambda row: row[0])  # 最久没动的在前
     pending = sorted(pending, key=lambda row: row[0], reverse=True)[:_DIGEST_MAX_PER_SECTION]
@@ -686,6 +707,9 @@ async def blocked_mr_digest(db: AsyncSession, group: DevGroup) -> dict:
         lines.append("")
         lines.append(f"{title}（{len(rows)}）")
         lines.extend(line for _, line, _ in rows)
+    if failed_projects:
+        lines.append("")
+        lines.append(f"⚠️ 以下项目暂时拉取失败，本次未纳入：{'、'.join(failed_projects)}")
     mention = merge_mentions(*[p for _, _, persons in items for p in persons])[:_DIGEST_MAX_MENTIONS]
     await notify(db, group, "\n".join(lines), reason="mr_blocked_digest", mention=mention)
     if final and group.project_id:

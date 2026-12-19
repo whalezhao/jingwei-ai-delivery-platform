@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from sqlalchemy import select
@@ -28,6 +30,16 @@ from .queue import requeue_dead_nodes
 
 log = logging.getLogger(__name__)
 scheduler = AsyncIOScheduler(timezone="Asia/Shanghai")
+
+_DIGEST_TZ = ZoneInfo("Asia/Shanghai")
+_DIGEST_RETRY_INTERVAL = timedelta(minutes=15)
+_DIGEST_RETRY_LAST = time(11, 0)
+# shortcut: 幂等状态只在进程内，重启后会丢；单实例部署够用，多实例需落库
+_digest_done: dict[date, set[int]] = {}
+
+
+def _digest_now() -> datetime:
+    return datetime.now(_DIGEST_TZ)
 
 
 async def _groups() -> list[DevGroup]:
@@ -72,14 +84,45 @@ async def _job_code_report(kind: str) -> None:
 
 
 async def _job_blocked_digest() -> None:
-    """每天 09:00：每个研发组一条「待你处理」汇总；逐条/逐级阻塞推送已取消。"""
+    """每天 09:00：每个研发组一条「待你处理」汇总；失败组当日上午每 15 分钟重试到 11:00。"""
+    today = _digest_now().date()
+    for day in list(_digest_done):
+        if day != today:
+            del _digest_done[day]
+    done = _digest_done.setdefault(today, set())
+    failed: list[int] = []
     for group in await _groups():
+        if group.id in done:
+            continue
         async with sessionmaker()() as s:
             g = await s.get(DevGroup, group.id)
             try:
-                log.info("blocked_mr_digest %s: %s", g.name, await blocked_mr_digest(s, g))
+                res = await blocked_mr_digest(s, g)
             except Exception:  # noqa: BLE001
                 log.exception("blocked_mr_digest failed for %s", g.name)
+                failed.append(g.id)
+                continue
+            if isinstance(res, dict) and res.get("error"):
+                log.warning("blocked_mr_digest %s failed: %s", g.name, res)
+                failed.append(g.id)
+            else:
+                log.info("blocked_mr_digest %s: %s", g.name, res)
+                done.add(g.id)
+    if not failed:
+        return
+    next_run = _digest_now() + _DIGEST_RETRY_INTERVAL
+    if next_run.time() > _DIGEST_RETRY_LAST:
+        log.warning("blocked_mr_digest retry window closed; failed groups=%s", failed)
+        return
+    log.info("blocked_mr_digest retry scheduled at %s for groups=%s", next_run, failed)
+    scheduler.add_job(
+        _job_blocked_digest,
+        "date",
+        run_date=next_run,
+        id="blocked_mr_digest_retry",
+        replace_existing=True,
+        max_instances=1,
+    )
 
 
 async def _job_merge_poll() -> None:
