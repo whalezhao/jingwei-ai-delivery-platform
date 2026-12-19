@@ -10,9 +10,10 @@ UI 端口前面有网关校验会话 token，关闭/心跳/状态都按带签名
 Vega 适配：
 - 作用域是 Vega 的 project（整数 id），没有团队维度；释放权限 = 本人或平台管理员。
 - 调试容器由部署侧提供（`PLAYGROUND_POOL`），未配置时所有调试路由返回 503。
-- Vega 的模型配置是系统级（SystemModelConfig），而调试会话按项目分配，所以这里
-  不注入模型环境：容器用部署侧环境变量；环境变量里以 `MIDSCENE_`/`MIDSCENE_MODEL_`
-  开头的项会一并透传，供按环境覆盖模型时使用。
+- Vega 的模型配置是系统级（SystemModelConfig），调试会话按项目分配：按项目下的
+  系统取一份完整配置，用与 worker 相同的字段映射注入模型环境；系统配置为底，
+  环境变量里的 `MIDSCENE_*` 显式覆盖。缺配置或缺字段时不注入，容器沿用部署侧
+  环境变量。
 """
 
 import asyncio
@@ -37,13 +38,15 @@ from sqlalchemy import select
 from ..browser_proxy import resolve_browser_proxy
 from ..config import get_settings
 from ..datasources import load_environment_data_sources
-from ..deps import CurrentPerson, DbSession, require_project_access
+from ..deps import CurrentPerson, DbSession, project_system_ids, require_project_access
 from ..environments import load_environment_variables
+from ..modelconfig import row_configured, system_model_overrides
 from ..models import (
     Project,
     ProjectEnvironment,
     ProjectFile,
     ProjectSessionConfig,
+    SystemModelConfig,
 )
 from ..project_files import resolve_storage_path
 from ..runner import session as session_mod
@@ -87,9 +90,36 @@ class PlaygroundSessionIn(BaseModel):
     context_key: str | None = None
 
 
-def _model_env(variables: dict[str, str]) -> dict[str, str]:
-    """调试容器的模型环境：只透传环境里显式配置的 MIDSCENE_* 项。"""
-    return {key: value for key, value in variables.items() if key.startswith("MIDSCENE")}
+def _model_env(
+    variables: dict[str, str], overrides: dict[str, str] | None = None
+) -> dict[str, str]:
+    """调试容器的模型环境：系统级模型配置为底，环境里显式配置的 MIDSCENE_* 覆盖。"""
+    env = dict(overrides or {})
+    env.update({key: value for key, value in variables.items() if key.startswith("MIDSCENE")})
+    return env
+
+
+async def _project_model_env(
+    db, project_id: int, variables: dict[str, str]
+) -> dict[str, str]:
+    """按项目关联的系统读取模型配置，生成调试容器模型环境。
+
+    项目关联多个系统时取必填项齐全、system_id 最小的那个；没有完整配置时不注入，
+    沿用容器/全局默认（不报错）。
+    """
+    overrides: dict[str, str] = {}
+    system_ids = await project_system_ids(db, project_id)
+    if system_ids:
+        configs = (
+            await db.execute(
+                select(SystemModelConfig)
+                .where(SystemModelConfig.system_id.in_(system_ids))
+                .order_by(SystemModelConfig.system_id)
+            )
+        ).scalars()
+        complete = next((row for row in configs if row_configured(row)), None)
+        overrides = system_model_overrides(complete)
+    return _model_env(variables, overrides)
 
 
 # 调试台容器池：每个容器单会话槽位，后端按空闲槽位分配
@@ -563,6 +593,7 @@ async def _prepare_storage_state(
     proxy: str | None,
     plain_vars: dict[str, str],
     secret_vars: dict[str, str],
+    model_env: dict[str, str],
     settings,
 ) -> dict | None:
     """环境开了登录会话保持时，先确保 storageState 可用。
@@ -585,7 +616,7 @@ async def _prepare_storage_state(
         proxy=proxy,
         plain_vars=plain_vars,
         secret_vars=secret_vars,
-        model_env=_model_env({**plain_vars, **secret_vars}),
+        model_env=model_env,
         data_sources=await load_environment_data_sources(db, env_row.id),
         timeout_seconds=settings.playground_session_prepare_seconds,
     )
@@ -658,11 +689,12 @@ async def create_playground_session(
         if isinstance(substituted, dict)
     ]
 
+    model_env = await _project_model_env(db, project.id, {**plain_vars, **secret_vars})
     file_rows = await _file_payload(db, env_row, prompts)
     cache_dir = staging.shared_cache_dir(get_settings().runner_path, project.id)
 
     payload = {
-        "env": _model_env({**plain_vars, **secret_vars}),
+        "env": model_env,
         "baseUrl": base_url,
         "proxy": proxy,
         "headless": True,
@@ -729,6 +761,7 @@ async def create_playground_session(
         proxy=proxy,
         plain_vars=plain_vars,
         secret_vars=secret_vars,
+        model_env=model_env,
         settings=settings,
     )
     if storage_state is not None:

@@ -95,3 +95,34 @@ async def assert_systems_configured(
         f"以下系统还没配置好大模型：{'；'.join(details)}。"
         "请到「系统详情 → 大模型配置」补齐后再执行。",
     )
+
+
+# 系统级配置 → midscene 环境变量的字段映射
+SYSTEM_MODEL_ENV_KEYS = {
+    "model_name": "MIDSCENE_MODEL_NAME",
+    "model_family": "MIDSCENE_MODEL_FAMILY",
+    "base_url": "MIDSCENE_MODEL_BASE_URL",
+    "api_key": "MIDSCENE_MODEL_API_KEY",
+    "init_config_json": "MIDSCENE_MODEL_INIT_CONFIG_JSON",
+}
+
+
+def system_model_overrides(config: SystemModelConfig | None) -> dict[str, str]:
+    """把系统级模型配置转成环境变量。
+
+    逐字段覆盖：只填了模型名的系统会继续沿用全局的 api_key，全部留空就等于没配。
+    """
+    if config is None:
+        return {}
+    overrides: dict[str, str] = {}
+    for field, env_key in SYSTEM_MODEL_ENV_KEYS.items():
+        # 密钥存的是密文，注入子进程前才解密
+        value = model_api_key(config) if field == "api_key" else getattr(config, field, None)
+        if value:
+            overrides[env_key] = value
+    # 布尔值要单独处理：False 在这条链路上是有意义的取值，不能被 `if value` 当成空跳过
+    if config.reasoning_enabled is not None:
+        overrides["MIDSCENE_MODEL_REASONING_ENABLED"] = (
+            "true" if config.reasoning_enabled else "false"
+        )
+    return overrides
