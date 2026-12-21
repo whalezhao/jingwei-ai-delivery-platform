@@ -351,7 +351,7 @@ class RequirementOut(BaseModel):
     systems: list[RequirementSystemOut] = Field(default_factory=list)
     # 关联仓（不含主系统），与 RequirementIn.system_ids 同口径
     system_ids: list[int] = Field(default_factory=list)
-    # 定稿方案对每个仓的覆盖情况：[{system_id, path, role, covered}]，前端据此提示未覆盖的仓
+    # 定稿方案对每个仓的覆盖与是否需迭代：[{system_id, path, role, covered, needs_iteration}]
     plan_coverage: list[dict] = Field(default_factory=list)
     code: str
     title: str

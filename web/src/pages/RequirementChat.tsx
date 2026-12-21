@@ -229,11 +229,18 @@ function planHeadings(content: string): { line: number; text: string }[] {
 
 /** 方案的二级标题（仓章节）：生成锚点 chips 用。 */
 /** 方案的仓覆盖情况：后端实际返回数组，旧形状是按 system_id 索引的对象，两种都兼容。 */
-type PlanCoverage = Array<{ system_id: number; covered: boolean }> | Record<number, boolean>;
+type PlanCoverage =
+  | Array<{ system_id: number; covered: boolean; needs_iteration?: boolean }>
+  | Record<number, boolean>;
 function coverageOf(pc: PlanCoverage | null | undefined, id: number): boolean | undefined {
   if (!pc) return undefined;
   if (Array.isArray(pc)) return pc.find((c) => c.system_id === id)?.covered;
   return (pc as Record<number, boolean>)[id];
+}
+/** 定稿是否为该仓建开发任务；旧后端没有该字段时返回 undefined（按旧行为计入）。 */
+function needsIterationOf(pc: PlanCoverage | null | undefined, id: number): boolean | undefined {
+  if (!Array.isArray(pc)) return undefined;
+  return pc.find((c) => c.system_id === id)?.needs_iteration;
 }
 function planH2(content: string): string[] {
   return content.split("\n").flatMap((l) => {
@@ -2544,8 +2551,20 @@ export default function RequirementChat() {
   // 单仓存量需求不提示：老方案未必按仓写章节，会误报未覆盖
   const uncovered =
     reqSystems.length > 1
-      ? reqSystems.filter((s) => coverageOf(req.plan_coverage, s.id) === false)
+      ? reqSystems.filter(
+          (s) =>
+            coverageOf(req.plan_coverage, s.id) === false &&
+            needsIterationOf(req.plan_coverage, s.id) !== false,
+        )
       : [];
+  // 方案明确标注无改动的仓：定稿不建任务
+  const noChangeSystems =
+    reqSystems.length > 1
+      ? reqSystems.filter((s) => needsIterationOf(req.plan_coverage, s.id) === false)
+      : [];
+  const taskSystemCount = reqSystems.filter(
+    (s) => needsIterationOf(req.plan_coverage, s.id) !== false,
+  ).length;
   const examples = examplesFor(chatMode ?? "plan");
   // 池中却认领不了 = 角色不对：文档已定稿该开发上，没定稿该产品上
   const claimHint =
@@ -3595,6 +3614,7 @@ export default function RequirementChat() {
                   </div>
                   {(planAnchors.length > 0 ||
                     uncovered.length > 0 ||
+                    noChangeSystems.length > 0 ||
                     (canChat && sendMode === "plan" && !previewPlan.is_final)) && (
                     // 仓锚点：方案二级标题即仓章节，点了滚到对应段落
                     <div className="flex flex-wrap items-center gap-1.5 border-b border-border px-3 py-2">
@@ -3616,9 +3636,16 @@ export default function RequirementChat() {
                           {s.name} · {t("reqChat.planNotCovered")}
                         </Badge>
                       ))}
+                      {noChangeSystems.map((s) => (
+                        <Badge key={s.id} tone="neutral">
+                          {s.name} · {t("reqChat.planNoChange")}
+                        </Badge>
+                      ))}
                       {canChat && sendMode === "plan" && !previewPlan.is_final && (
                         <span className="ml-auto text-[11.5px] text-muted-foreground">
-                          {t("reqChat.tasksToCreate", { n: reqSystems.length })}
+                          {taskSystemCount > 0
+                            ? t("reqChat.tasksToCreate", { n: taskSystemCount })
+                            : t("reqChat.planAllNoChange")}
                         </span>
                       )}
                     </div>

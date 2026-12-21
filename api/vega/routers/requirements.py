@@ -41,6 +41,7 @@ from ..models import (
 from ..numbering import gen_session_id, next_requirement_code, next_task_code
 from ..queue import enqueue
 from ..bug_feedback import snapshot_iteration_branches
+from ..plan_scope import NO_CHANGE, UNKNOWN, parse_plan_scope
 from ..schemas import (
     BugFeedbackIn,
     DevTaskOut,
@@ -152,26 +153,30 @@ async def _plan_fallback(db: AsyncSession, req: Requirement) -> str | None:
 def _plan_coverage(
     r: Requirement, systems: list[System], plan_text: str | None = None
 ) -> list[dict]:
-    """方案对每个仓的覆盖情况：优先看「## 改动点（按仓库）」一节，没这节就全文找路径/名称。
+    """方案对每个仓的覆盖与是否需迭代：解析「## 改动点（按仓库）」里的仓小节。
 
     plan_md 为空时用定稿前的方案正文（plan_text）兜底。
-    只是给前端的粗判提示（方案是自然语言，做不到精确验证），未覆盖的仓由人决定是否返工。
+    covered：方案是否给了该仓小节（没有该节时退回全文找路径/名称，兼容旧方案）；
+    needs_iteration：定稿是否为该仓建开发任务（明确无改动为 false，其余沿用旧行为 true）。
     """
     plan = (r.plan_md or "").strip() or (plan_text or "").strip()
     if not plan or not systems:
         return []
+    scope = parse_plan_scope(plan, systems)
     low = plan.lower()
-    start = low.find("## 改动点")
-    section = low[start:] if start >= 0 else low
     out = []
     for s in systems:
         tokens = [t for t in ((s.path or "").lower(), (s.name or "").lower()) if t]
+        covered = s.id in scope.covered or (
+            not scope.has_section and any(t in low for t in tokens)
+        )
         out.append(
             {
                 "system_id": s.id,
                 "path": s.path,
                 "role": "primary" if s.id == r.system_id else "related",
-                "covered": any(t in section for t in tokens),
+                "covered": covered,
+                "needs_iteration": scope.statuses.get(s.id, UNKNOWN) != NO_CHANGE,
             }
         )
     return out
@@ -1108,7 +1113,7 @@ _PLAN_RULE = """[先判断意图] 只有纯问候、致谢、确认（如「你�
 有知识工具或 CRG 命中时查过再答；只读 README、pom 或凭印象就下结论算不合格。资源没有命中或调不通时才回退仓库检索。
 [多仓要求] 需求可能关联多个仓库（见下方仓库清单），改动可能落在任一仓：
 - 逐仓实际检索：CRG 查关联仓传 repo_root=<该仓在本机的基线绝对路径>（主仓可省略）；需要看源码行时再 Glob/Grep/Read（传绝对路径）。不要只查主仓就下结论。
-- 方案必须包含「## 改动点（按仓库）」一节：每个仓库一个 ### 小节（标题写仓库 path），列出该仓要改的文件/符号与原因；确定无改动的仓也要写一节并注明「无改动」。
+- 方案必须包含「## 改动点（按仓库）」一节：每个仓库一个 ### 小节，标题写仓库 path（可附简短说明）；每个 ### 小节的第一行必须显式写「- 是否有改动：是」或「- 是否有改动：否（无改动）」。标记为「是」的小节列出该仓要改的文件/符号与原因（仓内个别文件无需改动不影响整仓标记为「是」）；标记为「否」的小节写清无改动及原因，不要列出改动项。平台按该标记决定定稿时给哪些仓建开发任务。
 - 方案必须包含「## 接口契约」一节：跨仓接口/消息/数据结构的字段、方向、兼容策略；没有跨仓契约写「无」。
 - 只依据一个仓的代码下结论时，必须显式标注「未核实（仅看了 <仓 path>）」，不要当成已确认结论。
 [输出约定]
@@ -1991,6 +1996,16 @@ async def finalize_plan_version(
     if not version or version.requirement_id != req.id:
         raise HTTPException(404, "方案版本不存在")
 
+    systems = await _linked_systems(db, req)
+    if not systems:
+        raise HTTPException(400, "需求未关联系统")
+    # 方案明确标注无改动的仓不建任务；没写/判不出的仓沿用旧行为（建任务）
+    scope = parse_plan_scope(version.content, systems)
+    active = [s for s in systems if scope.statuses.get(s.id, UNKNOWN) != NO_CHANGE]
+    skipped = [s for s in systems if scope.statuses.get(s.id, UNKNOWN) == NO_CHANGE]
+    if not active:
+        raise HTTPException(400, "方案明确所有关联系统均无改动，未创建开发任务")
+
     req.plan_md = version.content
     req.status = "confirmed"
     for v in (
@@ -1998,14 +2013,20 @@ async def finalize_plan_version(
     ).all():
         v.is_final = v.id == version.id
 
-    # 定稿 → 按关联仓各建一个任务：一个任务的 branch/MR 只能落在一个仓库，
+    # 定稿 → 按需要迭代的关联仓各建一个任务：一个任务的 branch/MR 只能落在一个仓库，
     # 每仓一个任务才能让 webhook、分支前缀、MR 目标分支各按自己的仓走。
-    systems = await _linked_systems(db, req)
     group = await db.get(DevGroup, systems[0].group_id)
     from .tasks import enqueue_dev_task
 
+    if skipped:
+        log.info(
+            "finalize req=%s skipped no-change systems: %s",
+            req.id,
+            [s.path or s.name for s in skipped],
+        )
+
     created: list[tuple[DevTask, System]] = []
-    for project in systems:
+    for project in active:
         task = DevTask(
             requirement_id=req.id,
             system_id=project.id,

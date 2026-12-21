@@ -39,7 +39,9 @@ interface Req {
   systems?: ReqSystem[];
   system_ids?: number[];
   // 后端实际返回数组；旧形状是按 system_id 索引的对象，两种都要兼容
-  plan_coverage?: Array<{ system_id: number; covered: boolean }> | Record<number, boolean>;
+  plan_coverage?:
+    | Array<{ system_id: number; covered: boolean; needs_iteration?: boolean }>
+    | Record<number, boolean>;
   code: string;
   title: string;
   description: string | null;

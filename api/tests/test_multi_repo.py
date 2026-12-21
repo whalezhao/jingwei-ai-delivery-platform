@@ -455,3 +455,203 @@ async def test_deploy_triggers_requirement_of_related_repo(db, seeded, monkeypat
     result = await deploy.handle_deploy_event(db, ev.id)
     assert result["triggered"] == [req.code]
     assert calls == [req.id]
+
+
+async def test_finalize_only_creates_tasks_for_changed_systems(client, db, seeded):
+    """3 系统方案 1 个无改动：只给 2 个有改动仓建任务，plan_coverage 同步标记。"""
+    from vega.models import PlanVersion
+
+    await _as_person(client, db, seeded)
+    svc2 = await _add_system(db, seeded["group"], path="team/svc2", name="svc2", prefix="SVC2")
+    svc3 = await _add_system(db, seeded["group"], path="team/svc3", name="svc3", prefix="SVC3")
+    await db.commit()
+    r = await client.post(
+        "/api/requirements",
+        json={
+            "system_id": seeded["project"].id,
+            "title": "只给改动仓建任务",
+            "system_ids": [svc2.id, svc3.id],
+        },
+    )
+    req_id = r.json()["id"]
+    await client.post(f"/api/requirements/{req_id}/claim")
+    plan = (
+        "## 3. 改动点（按仓库）\n"
+        "### team/repo（主仓）\n- 是否有改动：是\n"
+        "**1) a.java** — 新增接口\n**2) b.java** — **无改动**（入参透传）\n"
+        "### team/svc2（关联仓）\n- 是否有改动：否（无改动）\n本仓复用既有接口，无需修改。\n"
+        "### team/svc3（关联仓）\n- 是否有改动：是\n**1) c.ts** — 新增组件\n"
+        "\n## 接口契约\n- 无\n"
+    )
+    # 定稿前 plan_coverage 已与解析结果一致
+    db.add(PlanVersion(requirement_id=req_id, version=1, content=plan))
+    await db.commit()
+    detail = (await client.get(f"/api/requirements/{req_id}")).json()
+    cov = {c["system_id"]: (c["covered"], c["needs_iteration"]) for c in detail["plan_coverage"]}
+    assert cov == {
+        seeded["project"].id: (True, True),
+        svc2.id: (True, False),
+        svc3.id: (True, True),
+    }
+
+    body = await _finalize(client, db, req_id, plan)
+    by_id = {c["system_id"]: c for c in body["plan_coverage"]}
+    assert by_id[seeded["project"].id] == {
+        **by_id[seeded["project"].id],
+        "covered": True,
+        "needs_iteration": True,
+    }
+    assert by_id[svc2.id]["covered"] is True
+    assert by_id[svc2.id]["needs_iteration"] is False
+    assert by_id[svc3.id]["needs_iteration"] is True
+
+    tasks = (await client.get("/api/dev-tasks", params={"requirement_id": req_id})).json()
+    assert len(tasks) == 2
+    assert {t["system_id"] for t in tasks} == {seeded["project"].id, svc3.id}
+    assert next(t for t in tasks if t["system_id"] == svc3.id)["branch"].startswith("feature/svc3/")
+    # 被跳过的系统没有 DevTask，也没有生成任何分支
+    skipped = await db.scalar(
+        select(DevTask).where(DevTask.requirement_id == req_id, DevTask.system_id == svc2.id)
+    )
+    assert skipped is None
+    await _drain_runner_tasks(db, req_id)
+
+
+async def test_finalize_legacy_plan_without_markers_falls_back_to_all_systems(client, db, seeded):
+    """旧方案没有显式标记，仓内个别文件标无改动也不能误判整仓；沿用旧行为全部建任务。"""
+    await _as_person(client, db, seeded)
+    svc2 = await _add_system(db, seeded["group"], path="team/svc2", name="svc2", prefix="SVC2")
+    svc3 = await _add_system(db, seeded["group"], path="team/svc3", name="svc3", prefix="SVC3")
+    await db.commit()
+    r = await client.post(
+        "/api/requirements",
+        json={
+            "system_id": seeded["project"].id,
+            "title": "旧方案回退全部",
+            "system_ids": [svc2.id, svc3.id],
+        },
+    )
+    req_id = r.json()["id"]
+    await client.post(f"/api/requirements/{req_id}/claim")
+    plan = (
+        "## 3. 改动点（按仓库）\n"
+        "### team/repo\n**1) A.java** — 改接口\n**2) B.java** — **无改动**\n"
+        "### team/svc2\n**1) src/a.ts** — **无改动**（透传）\n**2) src/b.vue** — 新增组件\n"
+        "### team/svc3\n**1) c.go** — 改 handler\n"
+    )
+    body = await _finalize(client, db, req_id, plan)
+    assert [c["covered"] for c in body["plan_coverage"]] == [True, True, True]
+    assert [c["needs_iteration"] for c in body["plan_coverage"]] == [True, True, True]
+    tasks = (await client.get("/api/dev-tasks", params={"requirement_id": req_id})).json()
+    assert {t["system_id"] for t in tasks} == {seeded["project"].id, svc2.id, svc3.id}
+    await _drain_runner_tasks(db, req_id)
+
+
+async def test_finalize_all_no_change_returns_400_without_side_effects(client, db, seeded):
+    """方案明确所有系统均无改动：400 且不改需求状态、不建任务、不产生 runner 任务。"""
+    from vega.models import PlanVersion
+
+    await _as_person(client, db, seeded)
+    svc = await _add_system(db, seeded["group"], path="team/svc2", name="svc2", prefix="SVC2")
+    await db.commit()
+    r = await client.post(
+        "/api/requirements",
+        json={
+            "system_id": seeded["project"].id,
+            "title": "全部无改动",
+            "system_ids": [svc.id],
+        },
+    )
+    req_id = r.json()["id"]
+    await client.post(f"/api/requirements/{req_id}/claim")
+    plan = (
+        "## 改动点（按仓库）\n"
+        "### team/repo\n- 是否有改动：否（无改动）\n本仓无需修改。\n"
+        "### team/svc2\n- 是否有改动：否（无改动）\n本仓无需修改。\n"
+    )
+    version = PlanVersion(requirement_id=req_id, version=1, content=plan)
+    db.add(version)
+    await db.commit()
+    await db.refresh(version)
+
+    r = await client.post(f"/api/requirements/{req_id}/plan-versions/{version.id}/finalize")
+    assert r.status_code == 400 and "无改动" in r.text
+
+    req = await db.get(Requirement, req_id)
+    await db.refresh(req)
+    await db.refresh(version)
+    assert req.status == "claimed" and req.plan_md is None
+    assert not version.is_final
+    assert (
+        await db.scalars(select(DevTask).where(DevTask.requirement_id == req_id))
+    ).all() == []
+    assert (
+        await db.scalars(select(RunnerTask).where(RunnerTask.requirement_id == req_id))
+    ).all() == []
+    detail = (await client.get(f"/api/requirements/{req_id}")).json()
+    assert {
+        c["system_id"]: (c["covered"], c["needs_iteration"]) for c in detail["plan_coverage"]
+    } == {seeded["project"].id: (True, False), svc.id: (True, False)}
+
+
+async def test_bug_feedback_with_uniterated_parent_system_does_not_force_tasks(client, db, seeded):
+    """父需求有未迭代仓：Bug 反馈不崩溃、不建任务；子方案显式标注后只给改动仓建任务。"""
+    person = await _as_person(client, db, seeded)
+    svc2 = await _add_system(db, seeded["group"], path="team/svc2", name="svc2", prefix="SVC2")
+    svc3 = await _add_system(db, seeded["group"], path="team/svc3", name="svc3", prefix="SVC3")
+    await db.commit()
+    r = await client.post(
+        "/api/requirements",
+        json={
+            "system_id": seeded["project"].id,
+            "title": "多仓父需求",
+            "system_ids": [svc2.id, svc3.id],
+        },
+    )
+    req_id = r.json()["id"]
+    await client.post(f"/api/requirements/{req_id}/claim")
+    parent_plan = (
+        "## 改动点（按仓库）\n"
+        "### team/repo\n- 是否有改动：是\n- 改接口\n"
+        "### team/svc2\n- 是否有改动：是\n- 改页面\n"
+        "### team/svc3\n- 是否有改动：否（无改动）\n无需修改。\n"
+    )
+    await _finalize(client, db, req_id, parent_plan)
+    parent_tasks = (
+        await db.scalars(select(DevTask).where(DevTask.requirement_id == req_id))
+    ).all()
+    assert {t.system_id for t in parent_tasks} == {seeded["project"].id, svc2.id}
+    for t in parent_tasks:
+        t.status = "done"
+        t.branch = f"release/parent-{t.system_id}"
+        t.merged_at = utcnow()
+        t.creator_id = person.id
+    parent = await db.get(Requirement, req_id)
+    parent.status = "online"
+    await db.commit()
+    await _drain_runner_tasks(db, req_id)
+
+    r = await client.post(f"/api/requirements/{req_id}/bug-feedback", json={"content": "线上白屏"})
+    assert r.status_code == 200, r.text
+    child_data = r.json()["requirement"]
+    child_id = child_data["id"]
+    # 快照按仓取父需求已完成任务分支；未迭代仓回退系统 mr_target_branch，不报错
+    assert child_data["iteration_branches"] == {
+        str(seeded["project"].id): f"release/parent-{seeded['project'].id}",
+        str(svc2.id): f"release/parent-{svc2.id}",
+        str(svc3.id): svc3.mr_target_branch,
+    }
+    assert (await client.get("/api/dev-tasks", params={"requirement_id": child_id})).json() == []
+    await _drain_runner_tasks(db, child_id)
+
+    child_plan = (
+        "## 改动点（按仓库）\n"
+        "### team/repo\n- 是否有改动：是\n- 修空指针\n"
+        "### team/svc2\n- 是否有改动：否（无改动）\n"
+        "### team/svc3\n- 是否有改动：否（无改动）\n"
+    )
+    body = await _finalize(client, db, child_id, child_plan)
+    assert [c["needs_iteration"] for c in body["plan_coverage"]] == [True, False, False]
+    child_tasks = (await client.get("/api/dev-tasks", params={"requirement_id": child_id})).json()
+    assert [t["system_id"] for t in child_tasks] == [seeded["project"].id]
+    await _drain_runner_tasks(db, child_id)
