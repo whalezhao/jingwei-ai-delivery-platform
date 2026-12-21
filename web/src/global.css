@@ -1501,19 +1501,22 @@ a.wb-chip:hover {
   overflow: auto;
   padding-right: 4px;
 }
-/* 定稿方案 / 定稿需求：宽屏并排两栏、各自滚动，窄屏回落单栏 */
+/* 定稿方案 / 定稿需求：宽屏并排两栏、各自滚动，窄屏回落单栏。
+   用 flex 而非 auto-fit 网格：下方同需求任务卡会跨满所有自动列，宽屏算出 3 列时
+   第 3 列不算空列、不会被折叠，会留下整列空白。 */
 .td-docs {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 16px;
   margin-top: 16px;
-  align-items: start;
+  align-items: flex-start;
 }
 .td-doc {
+  flex: 1 1 380px;
   min-width: 0;
 }
 .td-full {
-  grid-column: 1 / -1;
+  flex: 1 1 100%;
 }
 
 /* 预设头像选择器（只读内置头像，无上传） */
