@@ -958,6 +958,35 @@ async def list_bug_rounds(
     ]
 
 
+async def _bug_chain_root_and_leaf(
+    db: AsyncSession, req: Requirement
+) -> tuple[Requirement, Requirement]:
+    """找到反馈链的根需求与当前最新一轮（叶子）需求。"""
+    root, seen, guard = req, {req.id}, 0
+    while root.parent_requirement_id and guard < 50:
+        parent = await db.get(Requirement, root.parent_requirement_id)
+        if not parent or parent.id in seen:
+            break
+        root = parent
+        seen.add(parent.id)
+        guard += 1
+    leaf, visited = root, {root.id}
+    while True:
+        kid = await db.scalar(
+            select(Requirement)
+            .where(
+                Requirement.parent_requirement_id == leaf.id,
+                Requirement.id.notin_(visited),
+            )
+            .order_by(Requirement.bug_round.desc(), Requirement.id.desc())
+        )
+        if not kid:
+            break
+        leaf = kid
+        visited.add(kid.id)
+    return root, leaf
+
+
 @router.post("/{req_id}/bug-feedback")
 async def create_bug_feedback(
     req_id: int,
@@ -966,7 +995,8 @@ async def create_bug_feedback(
     me: Person = Depends(current_person),
 ) -> dict:
     """对已上线需求反馈 Bug：生成子 bug 需求、快照迭代分支并直接进入方案对话。"""
-    parent = await _get_req_open(db, req_id, me)
+    req = await _get_req_open(db, req_id, me)
+    root, parent = await _bug_chain_root_and_leaf(db, req)
     if parent.status != "online":
         raise HTTPException(400, "只有已上线的需求才能反馈 Bug")
     content = body.content.strip()
@@ -977,7 +1007,7 @@ async def create_bug_feedback(
 
     systems = await _linked_systems(db, parent)
     project = await db.get(System, parent.system_id)
-    snapshot = await snapshot_iteration_branches(db, parent, systems)
+    snapshot = await snapshot_iteration_branches(db, root, systems)
     code = await next_requirement_code(db, project.code_prefix)
     child = Requirement(
         system_id=parent.system_id,

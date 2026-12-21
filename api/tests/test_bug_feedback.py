@@ -211,7 +211,13 @@ async def test_bug_feedback_fallback_and_round2_inherits_root_snapshot(
         str(seeded["project"].id): seeded["project"].mr_target_branch
     }
 
-    # 第一轮上线且它的修复任务分支与根快照不同：第二轮仍继承根需求快照
+    # 第一轮未上线时仍从根需求页反馈：不能生成平级第 1 轮
+    r = await client.post(
+        f"/api/requirements/{root_id}/bug-feedback", json={"content": "抢跑反馈"}
+    )
+    assert r.status_code == 400, r.text
+
+    # 第一轮上线且它的修复任务分支与根快照不同：从原需求页再反馈仍接成第二轮并继承根快照
     round1 = await db.get(Requirement, round1_id)
     round1.status = "online"
     await db.commit()
@@ -223,7 +229,7 @@ async def test_bug_feedback_fallback_and_round2_inherits_root_snapshot(
         creator_id=person.id,
     )
     r = await client.post(
-        f"/api/requirements/{round1_id}/bug-feedback", json={"content": "第二轮反馈"}
+        f"/api/requirements/{root_id}/bug-feedback", json={"content": "第二轮反馈"}
     )
     assert r.status_code == 200, r.text
     round2 = r.json()["requirement"]
