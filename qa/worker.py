@@ -13,7 +13,6 @@
 """
 
 import asyncio
-import json
 import logging
 import os
 import signal
@@ -26,6 +25,7 @@ from pathlib import Path
 from sqlalchemy import and_, delete, func, or_, select, update
 
 from app.batch_finalize import finalize_batch, report_json_is_v2
+from app.browser_proxy import resolve_browser_proxy
 from app.config import get_settings
 from app.db import SessionLocal, engine
 from app.environments import (
@@ -39,6 +39,7 @@ from app.models import (
     Feature,
     ProjectEnvironment,
     ProjectFile,
+    ProjectSessionConfig,
     Run,
     RunBatch,
     System,
@@ -51,6 +52,9 @@ from app.models import (
 from app.project_files import referenced_file_keys, resolve_storage_path
 from app.runner import execute as exec_mod
 from app.runner import parsers, persist, staging
+from app.runner.env import build_env
+from app.runner.session_exec import run_session_case
+from app.session_prepare import ensure_session
 from app.taskstatus import refresh_task_status
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -68,64 +72,51 @@ CLAIM_LOCK_KEY = 0x4153544551  # "ASTEQ"
 _stopping = asyncio.Event()
 
 
-def _build_env(
-    runner_env: dict[str, str],
-    staged: staging.StagedRun,
+async def prepare_session(
+    *,
+    db,
+    run: Run,
+    env_row: ProjectEnvironment,
     runner_root: Path,
-    system_overrides: dict[str, str] | None = None,
-    secret_env: dict[str, str] | None = None,
-    system_id: int | None = None,
-    cache: bool = True,
-) -> dict[str, str]:
-    """组装子进程环境。
+    runner_env: dict[str, str],
+    system_overrides: dict[str, str],
+    secret_vars: dict[str, str],
+    plain_vars: dict[str, str],
+    base_url: str | None,
+    settings,
+    cache: bool,
+) -> tuple[Path | None, bool, str | None]:
+    """确保当前环境有可用会话。返回 (缓存路径, 是否刷新, 错误)。
 
-    顺序很重要，后面的赢：
-        父进程环境（node 需要 PATH/HOME）
-      → runner/.env（全局默认）
-      → 系统级模型配置（本次执行所属系统的覆盖）
-      → 环境密钥（YAML 里用 ${{KEY}} 引用）
-      → 本次执行的固定值（RUN_DIR / HEADLESS）
-
-    必须显式注入：实测 `midscene-test` 根本不加载 .env，不注入连模型都调不通。
+    判定、刷新、加锁都在 app.session_prepare；这里只负责用本机执行器跑用例。
     """
-    env = dict(os.environ)
-    env.update(runner_env)
-    # 执行器/浏览器不需要这些；别把数据库密码和平台签名密钥带进子进程
-    for secret_key in (
-        "DATABASE_URL",
-        "SECRET_KEY",
-        "ENVIRONMENT_SECRET_KEY",
-        "POSTGRES_PASSWORD",
-    ):
-        env.pop(secret_key, None)
-    env.update(system_overrides or {})
-    env.update(secret_env or {})
-    # 每个 run 一个独立的 MIDSCENE_RUN_DIR —— log 因此天然只含本次执行，
-    # token 统计不需要记 offset、也不用按时间窗猜归属
-    env["MIDSCENE_RUN_DIR"] = staging.midscene_run_dir(staged)
-    # 缓存目录不能跟着 MIDSCENE_RUN_DIR 走，否则每次执行都是冷缓存。
-    # 调试试跑可以按次关掉：读不到就既不读旧结果，也不会写坏共享缓存。
-    if cache:
-        env["QA_CACHE_DIR"] = str(staging.shared_cache_dir(runner_root, system_id))
-    else:
-        env.pop("QA_CACHE_DIR", None)
-    env.setdefault("HEADLESS", "true")
-    # 测试文件暂存在本次 run 的私有目录，路径以 JSON map 交给执行器
-    env["QA_FILES"] = json.dumps(staged.files, ensure_ascii=False)
-    env["QA_FILES_DIR"] = str(staged.files_dir)
+    proxy_url = resolve_browser_proxy(base_url, env_row.proxy_url)
 
-    # 复刻参考实现的做法：每次执行换一个上游会话头，避免所有 run 挤在同一个会话里
-    raw = env.get("MIDSCENE_MODEL_INIT_CONFIG_JSON")
-    if raw:
-        try:
-            config = json.loads(raw)
-            headers = config.setdefault("defaultHeaders", {})
-            headers["x-opencode-session"] = f"ses_{uuid.uuid4().hex[:13]}"
-            env["MIDSCENE_MODEL_INIT_CONFIG_JSON"] = json.dumps(config, ensure_ascii=False)
-        except (json.JSONDecodeError, AttributeError):
-            # 用户手写的 init config 不是合法 JSON，保持原样别搞坏
-            log.warning("MIDSCENE_MODEL_INIT_CONFIG_JSON 不是合法 JSON，按原样传递")
-    return env
+    async def runner(*, case, session_state, save_path):
+        return await run_session_case(
+            case=case,
+            runner_root=runner_root,
+            runner_env=runner_env,
+            system_overrides=system_overrides,
+            secret_vars=secret_vars,
+            variables=plain_vars,
+            base_url=base_url,
+            system_id=run.system_id,
+            case_timeout_ms=settings.case_timeout_ms,
+            cache=cache,
+            session_state=session_state,
+            save_path=save_path,
+            proxy_url=proxy_url,
+        )
+
+    return await ensure_session(
+        db=db,
+        project_id=env_row.project_id,
+        env_row=env_row,
+        base_url=base_url,
+        runner=runner,
+        runner_root=runner_root,
+    )
 
 
 OCCUPYING_STATUSES = ("preparing", "running", "parsing")
@@ -365,6 +356,19 @@ async def _process(run_id: uuid.UUID) -> None:
                 db, run.system_id, environment_name=run.environment_name
             )
 
+        session_config = (
+            await db.get(ProjectSessionConfig, env_row.id) if env_row is not None else None
+        )
+        if session_config is not None and session_config.enabled and not run.is_debug:
+            excluded = {
+                session_config.login_case_id,
+                session_config.check_case_id,
+            } - {None}
+            cases = [case for case in cases if case[0] not in excluded]
+            if not cases:
+                await _fail(db, run, "任务里只包含登录会话用例，没有可执行的普通用例")
+                return
+
         plain_vars: dict[str, str] = {}
         secret_vars: dict[str, str] = {}
         if env_row is not None:
@@ -421,6 +425,26 @@ async def _process(run_id: uuid.UUID) -> None:
                     return
                 staged_file_inputs.append((row.key, source, row.original_name))
 
+        debug_cache = run.debug_cache if run.is_debug else True
+        session_state_path: Path | None = None
+        if session_config is not None and session_config.enabled and not run.is_debug:
+            session_state_path, _refreshed, session_error = await prepare_session(
+                db=db,
+                run=run,
+                env_row=env_row,
+                runner_root=runner_root,
+                runner_env=runner_env,
+                system_overrides=overrides,
+                secret_vars=secret_vars,
+                plain_vars=plain_vars,
+                base_url=base_url,
+                settings=settings,
+                cache=debug_cache,
+            )
+            if session_error:
+                await _fail(db, run, f"登录会话准备失败：{session_error}")
+                return
+
         try:
             staged = staging.stage(
                 runner_root=runner_root,
@@ -455,6 +479,9 @@ async def _process(run_id: uuid.UUID) -> None:
         # session 马上要关，后面只用这些不可变的值
         log_base_url = base_url or "-"
         case_count = len(cases)
+        proxy_url = resolve_browser_proxy(
+            base_url, env_row.proxy_url if env_row is not None else None
+        )
 
     log.info(
         "run %s 开始执行：%d 个用例，环境=%s，base_url=%s，模型=%s（%s配置）",
@@ -481,14 +508,17 @@ async def _process(run_id: uuid.UUID) -> None:
     outcome = await exec_mod.execute(
         runner_root=runner_root,
         staged=staged,
-        env=_build_env(
+        env=build_env(
             runner_env,
             staged,
             runner_root,
             overrides,
             secret_vars,
             system_id=run.system_id,
-            cache=run.debug_cache if run.is_debug else True,
+            cache=debug_cache,
+            session_state=session_state_path,
+            proxy_url=proxy_url,
+            base_url=base_url,
         ),
         timeout_ms=timeout_ms,
         poll_cancel=poll_cancel,
