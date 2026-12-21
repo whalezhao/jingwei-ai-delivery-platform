@@ -17,6 +17,7 @@ from .jobs import (
     blocked_mr_digest,
     daily_commit_stats,
     deploy_poll,
+    dispatch_pending_tasks,
     merge_poll,
     mr_review_backfill,
     review_watchdog,
@@ -150,6 +151,14 @@ async def _job_requeue_dead() -> None:
         log.exception("requeue_dead_nodes failed")
 
 
+async def _job_dispatch_pending() -> None:
+    async with sessionmaker()() as s:
+        try:
+            await dispatch_pending_tasks(s)
+        except Exception:  # noqa: BLE001
+            log.exception("dispatch_pending failed")
+
+
 async def _job_mr_review_backfill() -> None:
     async with sessionmaker()() as s:
         try:
@@ -225,6 +234,9 @@ def start_scheduler() -> None:
     scheduler.add_job(_job_deploy_poll, "interval", minutes=10, id="deploy_poll", max_instances=1)
     scheduler.add_job(_job_mr_autoflow, "interval", minutes=5, id="mr_autoflow", max_instances=1)
     scheduler.add_job(_job_requeue_dead, "interval", minutes=1, id="requeue_dead", max_instances=1)
+    scheduler.add_job(
+        _job_dispatch_pending, "interval", minutes=2, id="dispatch_pending", max_instances=1
+    )
     scheduler.start()
     log.info("scheduler started")
 

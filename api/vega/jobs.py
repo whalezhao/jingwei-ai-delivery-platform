@@ -868,6 +868,65 @@ async def review_watchdog(db: AsyncSession) -> dict:
     return {"cancelled": len(rows)}
 
 
+PENDING_DISPATCH_BATCH = 50
+
+
+async def dispatch_pending_tasks(db: AsyncSession) -> dict:
+    """补派 pending 任务：定稿时创建人未绑定本组 GitLab 身份/token 的任务会留在
+    pending 并写 dispatch_error；凭证补齐后由定时扫描重新走 enqueue_dev_task 同一路径。
+    需求不存在或已回池/归档的跳过；单任务异常隔离，批量上限 PENDING_DISPATCH_BATCH。
+    """
+    from .routers.tasks import enqueue_dev_task
+
+    ids = list(
+        (
+            await db.scalars(
+                select(DevTask.id)
+                .where(DevTask.status == "pending")
+                .order_by(DevTask.id)
+                .limit(PENDING_DISPATCH_BATCH)
+            )
+        ).all()
+    )
+    attempted = succeeded = failed = skipped = 0
+    for task_id in ids:
+        task = await db.get(DevTask, task_id)
+        if not task or task.status != "pending":
+            continue  # rollback 后状态可能已被其它流程改动
+        req = await db.get(Requirement, task.requirement_id)
+        if not req or req.status in ("pool", "archived"):
+            skipped += 1
+            continue
+        attempted += 1
+        try:
+            project = await db.get(System, task.system_id or req.system_id)
+            group = await db.get(DevGroup, project.group_id) if project else None
+            creator = await db.get(Person, task.creator_id)
+            if not project or not group or not creator:
+                task.dispatch_error = "任务关联的项目、研发组或创建人不存在"
+                await db.commit()
+                failed += 1
+                continue
+            _branch, err = await enqueue_dev_task(db, task, req, project, group)
+            await db.commit()
+            if err:
+                failed += 1
+            else:
+                succeeded += 1
+        except Exception:  # noqa: BLE001 单任务失败不拖垮整批
+            log.exception("dispatch_pending task %s failed", task_id)
+            await db.rollback()
+            failed += 1
+    log.info(
+        "dispatch_pending attempted=%s succeeded=%s failed=%s skipped=%s",
+        attempted,
+        succeeded,
+        failed,
+        skipped,
+    )
+    return {"attempted": attempted, "succeeded": succeeded, "failed": failed, "skipped": skipped}
+
+
 async def merge_poll(db: AsyncSession) -> dict:
     """13.12 无 merge webhook → 轮询 reviewing 状态任务的 MR。"""
     tasks = list(
