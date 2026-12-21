@@ -1,0 +1,52 @@
+{
+  "label": "after",
+  "base": "http://127.0.0.1:8180",
+  "shot": "/home/ai/orca/workspaces/vega/goldeye/e2e-evidence/system-edit-save-error-2026-12-21/after.png",
+  "errorText": "保存失败：仓库路径已存在，请修改后重试",
+  "diag": {
+    "dialogOpen": true,
+    "dialogTextHasError": true,
+    "dialogAlerts": [
+      {
+        "text": "保存失败：仓库路径已存在，请修改后重试",
+        "visible": true,
+        "rect": {
+          "x": 365,
+          "y": 730,
+          "width": 710,
+          "height": 37.5,
+          "top": 730,
+          "right": 1075,
+          "bottom": 767.5,
+          "left": 365
+        }
+      }
+    ],
+    "toastText": "",
+    "toastStackZ": "90",
+    "toastRect": {
+      "x": 1040,
+      "y": 876,
+      "width": 384,
+      "height": 0,
+      "top": 876,
+      "right": 1424,
+      "bottom": 876,
+      "left": 1040
+    },
+    "topAtToastCenter": {
+      "tag": "BUTTON",
+      "text": "",
+      "inToast": false,
+      "inDialog": false
+    },
+    "modalZ": "100"
+  },
+  "putRequests": [
+    {
+      "url": "http://127.0.0.1:8180/api/systems/2",
+      "status": 400
+    }
+  ],
+  "pageErrors": []
+}

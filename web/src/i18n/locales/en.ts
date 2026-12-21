@@ -161,6 +161,7 @@ export const en = {
     timeout: "Request timed out. Please try again.",
     backHome: "Back to Workbench",
     saving: "Saving…",
+    saveFailed: "Save failed",
     pageNotFound: "Page not found",
   },
   integrations: {

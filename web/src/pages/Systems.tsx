@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Plus, Search } from "lucide-react";
+import { AlertCircle, Plus, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api, isAdmin } from "../api";
 import ErrorState from "../ui/ErrorState";
@@ -120,6 +120,8 @@ export default function Systems() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // 保存失败时在弹窗内展示，避免只依赖全局 toast（z-index 低于模态框会被遮挡）
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -171,6 +173,7 @@ export default function Systems() {
     : groups;
 
   const open = (p?: System) => {
+    setSaveError(null);
     const values = p
       ? {
           group_id: p.group_id,
@@ -219,6 +222,7 @@ export default function Systems() {
 
   const save = async () => {
     if (saving) return;
+    setSaveError(null);
     if (
       !form.validate({
         group_id: { required: true, message: t("common.required") },
@@ -258,7 +262,7 @@ export default function Systems() {
       load();
       refreshSystems();
     } catch (e: any) {
-      toast.error(e.message);
+      setSaveError(e?.message || t("common.saveFailed"));
     } finally {
       setSaving(false);
     }
@@ -789,6 +793,15 @@ export default function Systems() {
                 </Field>
               ) : null}
             </div>
+            {saveError ? (
+              <div
+                role="alert"
+                className="mx-6 mb-2 flex items-start gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-[13px] text-danger"
+              >
+                <AlertCircle className="mt-0.5 size-4 shrink-0" />
+                <span className="min-w-0 flex-1 break-words">{saveError}</span>
+              </div>
+            ) : null}
             <div className="flex justify-end gap-2 border-t border-border px-6 py-3">
               <Button
                 variant="outline"

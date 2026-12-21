@@ -157,6 +157,7 @@ export const zh = {
     timeout: "请求超时，请重试",
     backHome: "返回工作台",
     saving: "保存中…",
+    saveFailed: "保存失败",
     pageNotFound: "页面不存在",
   },
   integrations: {
