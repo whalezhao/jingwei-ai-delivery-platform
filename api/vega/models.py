@@ -279,6 +279,13 @@ class Requirement(Base):
     rework_state: Mapped[str | None] = mapped_column(String(16))
     rework_team_id: Mapped[str | None] = mapped_column(String(64))
     rework_agent_id: Mapped[str | None] = mapped_column(String(64))
+    # Bug 反馈链：父需求（上一轮）与轮次（0=非反馈单，1..N=Bug 反馈第 N 轮）
+    parent_requirement_id: Mapped[int | None] = mapped_column(
+        ForeignKey("requirement.id"), index=True
+    )
+    bug_round: Mapped[int] = mapped_column(Integer, default=0)
+    # 创建反馈时按系统快照的迭代分支 {"<system_id>": "branch"}，后续轮次继承
+    iteration_branches: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow, onupdate=utcnow)
 

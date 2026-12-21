@@ -292,6 +292,8 @@ export const zh = {
     unclaimed: "未认领",
     taskCount: "{{n}} 任务",
     created: "创建 {{time}}",
+    bugFeedbackRound: "Bug 反馈第 {{n}} 轮",
+    bugRoundBadge: "反馈第 {{n}} 轮",
     scopeDenied: "需求已被他人认领，详情不对你开放",
     reqStatus: {
       pool: "池中",
@@ -856,6 +858,13 @@ export const zh = {
     confirmRequired: "再输一次新密码",
   },
   reqChat: {
+    bugFeedback: "Bug 反馈",
+    bugFeedbackNew: "反馈 Bug",
+    bugFeedbackHint: "描述现象、复现步骤与预期结果。提交后生成子 Bug 需求并进入方案对话。",
+    bugFeedbackPlaceholder: "请描述你遇到的 Bug…",
+    bugFeedbackSubmit: "提交反馈",
+    bugFeedbackEmpty: "暂无 Bug 反馈",
+    bugRoundN: "第 {{n}} 轮",
     exampleReq1: "帮我梳理这个需求的目标和边界",
     exampleReq2: "这个需求有哪些遗漏的验收标准？",
     exampleReq3: "把讨论结果整理成需求文档",

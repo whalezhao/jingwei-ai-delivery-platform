@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .gitlab import GitlabClient, client_ctx
+from .bug_feedback import mr_target_branch
 from .jobs import _gitlab, mark_requirement_online
 from .models import DevGroup, DevTask, MrReview, Person, System, Requirement, utcnow
 from .notify import merge_mentions, notify, project_owners
@@ -55,10 +56,21 @@ async def try_autoflow(
     if not _prefix_ok(project.auto_approve_prefixes, review.changed_files or []):
         return
 
+    row = (
+        await db.execute(
+            select(DevTask, Requirement)
+            .join(Requirement, DevTask.requirement_id == Requirement.id)
+            .where(
+                func.coalesce(DevTask.system_id, Requirement.system_id) == project.id,
+                DevTask.mr_iid == review.mr_iid,
+            )
+        )
+    ).first()
+    expected_target = mr_target_branch(row[1] if row else None, project)
     mr = await gl.mr_detail(client, project.gitlab_project_id, review.mr_iid)
     if mr.get("state") != "opened" or mr.get("draft") or mr.get("work_in_progress"):
         return
-    if mr.get("target_branch") != project.mr_target_branch:
+    if mr.get("target_branch") != expected_target:
         return
     sha = mr.get("sha") or ""
     if not sha.startswith(review.head_sha[:12]):  # 初审后又有新推送 → 等新 sha 的初审，绝不放旧代码
@@ -97,16 +109,6 @@ async def try_autoflow(
     review.flow_state = "merged"
     await db.commit()
     # 任务侧同步置 done（merge_poll 的状态守卫据此不再重复通知）+ octo @plan 负责人毕业通知
-    row = (
-        await db.execute(
-            select(DevTask, Requirement)
-            .join(Requirement, DevTask.requirement_id == Requirement.id)
-            .where(
-                func.coalesce(DevTask.system_id, Requirement.system_id) == project.id,
-                DevTask.mr_iid == review.mr_iid,
-            )
-        )
-    ).first()
     if row:
         dev, req = row
         creator = await db.get(Person, dev.creator_id)
@@ -118,7 +120,7 @@ async def try_autoflow(
         await notify(
             db,
             group,
-            f"✅ 任务 {dev.code} 已上线：MR !{review.mr_iid} 已自动放行合并到 {project.mr_target_branch}\n"
+            f"✅ 任务 {dev.code} 已上线：MR !{review.mr_iid} 已自动放行合并到 {expected_target}\n"
             f"需求 {req.code}《{req.title}》",
             reason="mr_merged",
             mention=merge_mentions(creator, *owners),

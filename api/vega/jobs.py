@@ -42,6 +42,7 @@ from .models import (
     PlanReview,
     utcnow,
 )
+from .bug_feedback import deploy_allowed_refs, mr_target_branch
 from .notify import merge_mentions, notify, notify_project, project_owners
 from .reports import build_code_report
 
@@ -939,7 +940,7 @@ async def deploy_poll(db: AsyncSession) -> dict:
             except httpx.HTTPError:
                 log.warning("deploy_poll: list deployments failed for %s", project.path, exc_info=True)
                 continue
-        allowed = project.deploy_refs or [project.mr_target_branch]
+        allowed = await deploy_allowed_refs(db, project)
         for row in rows:
             env = ((row.get("environment") or {}).get("name") or "").strip()
             sha = row.get("sha") or ""
@@ -1014,7 +1015,7 @@ async def _notify_task_final(
     owners = await project_owners(db, project.id) if project else []
     if kind == "merged":
         text = (
-            f"✅ 任务 {task.code} 已上线：MR !{task.mr_iid} 已合并到 {project.mr_target_branch}\n"
+            f"✅ 任务 {task.code} 已上线：MR !{task.mr_iid} 已合并到 {mr_target_branch(req, project)}\n"
             f"需求 {req.code}《{req.title}》{task.mr_url or ''}"
         )
     else:

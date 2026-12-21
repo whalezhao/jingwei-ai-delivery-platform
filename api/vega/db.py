@@ -54,6 +54,7 @@ async def init_db() -> None:
         await conn.run_sync(_migrate_runner_boot)
         await conn.run_sync(_migrate_dispatch_error)
         await conn.run_sync(_migrate_llm_auto_compact)
+        await conn.run_sync(_migrate_bug_feedback)
 
 
 def _migrate_multi_repo(conn) -> None:
@@ -119,6 +120,19 @@ def _migrate_llm_auto_compact(conn) -> None:
         columns = {c["name"] for c in insp.get_columns(table)}
         if "llm_auto_compact" not in columns:
             conn.execute(text(f"ALTER TABLE {table} ADD COLUMN llm_auto_compact VARCHAR(16)"))
+
+
+def _migrate_bug_feedback(conn) -> None:
+    """Bug 反馈链字段（deploy/migrations/2026-12-21-bug-feedback.sql）：幂等补列，SQLite/PG 通用。"""
+    from sqlalchemy import inspect, text
+
+    columns = {c["name"] for c in inspect(conn).get_columns("requirement")}
+    if "parent_requirement_id" not in columns:
+        conn.execute(text("ALTER TABLE requirement ADD COLUMN parent_requirement_id INTEGER"))
+    if "bug_round" not in columns:
+        conn.execute(text("ALTER TABLE requirement ADD COLUMN bug_round INTEGER NOT NULL DEFAULT 0"))
+    if "iteration_branches" not in columns:
+        conn.execute(text("ALTER TABLE requirement ADD COLUMN iteration_branches JSON"))
 
 
 async def backup_sqlite_db(keep: int = 7) -> str | None:

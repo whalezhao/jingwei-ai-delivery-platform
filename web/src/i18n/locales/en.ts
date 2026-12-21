@@ -296,6 +296,8 @@ export const en = {
     unclaimed: "Unclaimed",
     taskCount: "{{n}} task(s)",
     created: "Created {{time}}",
+    bugFeedbackRound: "Bug feedback round {{n}}",
+    bugRoundBadge: "Round {{n}}",
     scopeDenied: "This requirement was claimed by someone else; details are not available to you",
     reqStatus: {
       pool: "In pool",
@@ -864,6 +866,13 @@ export const en = {
     confirmRequired: "Enter the new password again",
   },
   reqChat: {
+    bugFeedback: "Bug feedback",
+    bugFeedbackNew: "Report bug",
+    bugFeedbackHint: "Describe the symptoms, steps to reproduce and expected behavior. A child bug requirement will be created and the plan discussion will start.",
+    bugFeedbackPlaceholder: "Describe the bug…",
+    bugFeedbackSubmit: "Submit",
+    bugFeedbackEmpty: "No bug feedback yet",
+    bugRoundN: "Round {{n}}",
     exampleReq1: "Help me map out the goals and boundaries of this requirement",
     exampleReq2: "Which acceptance criteria are missing from this requirement?",
     exampleReq3: "Turn the discussion into a requirement document",

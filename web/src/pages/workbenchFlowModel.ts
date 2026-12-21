@@ -81,6 +81,10 @@ export interface Req {
   test?: { status: string; pass_rate: number | null } | null;
   // 方案返工回路：非空表示正在由方案专家修订 / 等复审
   rework?: { round: number; state: string } | null;
+  // Bug 反馈链：父需求（上一轮）与轮次（0=非反馈单）
+  parent_requirement_id?: number | null;
+  bug_round?: number;
+  iteration_branches?: Record<string, string>;
   tasks: Task[];
 }
 

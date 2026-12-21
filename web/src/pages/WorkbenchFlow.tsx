@@ -405,6 +405,9 @@ function ReqCard({ req, ctx }: { req: Req; ctx: FlowCtx }) {
         <span className={`wb-req-type${req.req_type === "bug" ? " bug" : ""}`}>
           {t(req.req_type === "bug" ? "requirements.typeBug" : "requirements.typeRequirement")}
         </span>
+        {(req.bug_round || 0) > 0 && (
+          <span className="wb-req-round">{t("workbench.bugRoundBadge", { n: req.bug_round ?? 0 })}</span>
+        )}
         <span className="mono wb-req-code">{req.code}</span>
       </div>
       <div className="wb-req-title" title={req.title}>
@@ -546,6 +549,34 @@ function agentLabel(agentNames: Record<string, string>, id?: string | null, name
   return id ? agentNames[id] || (name && name !== id ? name : id) : null;
 }
 
+/** 父需求排在子 Bug 反馈需求前面，保证 deploy→plan 连线从上一行拉向下一行 */
+function orderReqs(reqs: Req[]): Req[] {
+  const ids = new Set(reqs.map((r) => r.id));
+  const children = new Map<number, Req[]>();
+  for (const r of reqs) {
+    const p = r.parent_requirement_id;
+    if (p && ids.has(p)) {
+      const arr = children.get(p) || [];
+      arr.push(r);
+      children.set(p, arr);
+    }
+  }
+  const out: Req[] = [];
+  const seen = new Set<number>();
+  const visit = (r: Req, depth = 0) => {
+    if (seen.has(r.id) || depth > 100) return;
+    seen.add(r.id);
+    out.push(r);
+    for (const c of children.get(r.id) || []) visit(c, depth + 1);
+  };
+  for (const r of reqs) {
+    const p = r.parent_requirement_id;
+    if (!p || !ids.has(p)) visit(r);
+  }
+  for (const r of reqs) visit(r);
+  return out;
+}
+
 /** 每行 = 需求卡 + 已到达的阶段；未开始的尾段不画，中间空节点保留保证轨道不断 */
 function buildRows(
   reqs: Req[],
@@ -553,7 +584,7 @@ function buildRows(
   agentNames: Record<string, string>,
   stageW: number,
 ): Draft[][] {
-  return reqs.flatMap((r) => {
+  return orderReqs(reqs).flatMap((r) => {
     const round = r.rework?.round ?? 0;
     // 返工是一次新的执行：上一轮的卡片不复用，两轮画成两行
     const pass0 = round ? r.tasks.filter((t) => (t.rework_round ?? 0) === 0) : r.tasks;
@@ -846,6 +877,8 @@ function layout(
   const edges: any[] = [];
 
   const keys = LANE_ORDER;
+  const rowBands: { top: number; bottom: number; req: Req | null }[] = [];
+  const nodePos = new Map<string, { x: number; y: number; w: number; h: number; row: number }>();
   const colX: Record<string, number> = {};
   let x = PAD + REQ_W + GAP;
   keys.forEach((k) => {
@@ -911,6 +944,7 @@ function layout(
         data: nodeData,
         style: { x: nx + w / 2, y, size: [w, h] },
       });
+      nodePos.set(d.id, { x: nx + w / 2, y, w, h, row: ri });
       if (i > 0 && !multiRow) {
         const prev = row[i - 1];
         const prevDatum = prev.datum as FlowDatum;
@@ -970,7 +1004,49 @@ function layout(
     }
     // 下一行是本需求的返工段时，多留一条带子给回返箭头
     const nextIsRework = (rows[ri + 1] || []).some((d) => (d.datum as any).kind === "rework");
+    const reqDraft = row.find((d) => d.datum.kind === "req");
+    rowBands[ri] = {
+      top,
+      bottom: top + rowH,
+      req: reqDraft?.datum.kind === "req" ? reqDraft.datum.req : null,
+    };
     top += rowH + (nextIsRework ? REWORK_GAP : ROW_GAP);
+  });
+
+  // Bug 反馈链：父需求 deploy 节点（无 deploy 时退到 merge / plan）→ 子需求 plan 卡片
+  rowBands.forEach((band) => {
+    const child = band.req;
+    const parentId = child?.parent_requirement_id;
+    if (!child || !parentId) return;
+    const targetId = `req-${child.id}-plan`;
+    const dst = nodePos.get(targetId);
+    if (!dst) return;
+    const candidates = [`req-${parentId}-deploy`, `req-${parentId}-merge`, `req-${parentId}-plan`];
+    let srcId = candidates.find((id) => nodePos.has(id));
+    if (!srcId) {
+      for (const id of nodePos.keys()) {
+        if (id.startsWith(`req-${parentId}-`) && id.endsWith("-deploy")) {
+          srcId = id;
+          break;
+        }
+      }
+    }
+    const src = srcId ? nodePos.get(srcId) : undefined;
+    if (!src || !srcId) return;
+    const srcBand = rowBands[src.row];
+    const dstBand = rowBands[dst.row];
+    const bandY =
+      src.row < dst.row
+        ? (srcBand.bottom + dstBand.top) / 2
+        : src.y + src.h / 2 + ROW_GAP / 2;
+    const round = child.bug_round || 1;
+    edges.push({
+      id: `e-bug-${parentId}-${child.id}-${round}`,
+      source: srcId,
+      target: targetId,
+      data: { state: "bug", via: [[src.x, bandY], [dst.x, bandY]], round },
+      style: { sourcePort: "down", targetPort: "up" },
+    });
   });
 
   const height = Math.max(top, 1);
@@ -1282,8 +1358,9 @@ export default function WorkbenchFlow({
           },
         },
         edge: {
-          // 返工回路用折线走两行之间的空隙：直连会把中间的开发 / 评审卡片划穿
-          type: (d: any) => (d.data?.state === "rework" ? "polyline" : "workbench-edge"),
+          // 返工回路 / Bug 反馈链用折线走两行之间的空隙：直连会把中间的卡片划穿
+          type: (d: any) =>
+            d.data?.state === "rework" || d.data?.state === "bug" ? "polyline" : "workbench-edge",
           style: (d: any) => {
             const state = (d.data?.state as string) || "idle";
             if (state === "rework") {
@@ -1296,6 +1373,25 @@ export default function WorkbenchFlow({
                 endArrowSize: 9,
                 controlPoints: d.data?.via,
                 radius: 10,
+              };
+            }
+            if (state === "bug") {
+              return {
+                stroke: "#7c3aed",
+                lineWidth: 1.8,
+                endArrow: true,
+                endArrowType: "triangle",
+                endArrowSize: 8,
+                controlPoints: d.data?.via,
+                radius: 10,
+                labelText: i18n.t("workbench.bugFeedbackRound", { n: d.data?.round ?? 1 }),
+                labelFill: "#6d28d9",
+                labelFontSize: 11,
+                labelBackground: true,
+                labelBackgroundFill: "#f5f3ff",
+                labelBackgroundRadius: 4,
+                labelPadding: [2, 6],
+                wbState: "bug",
               };
             }
             return {

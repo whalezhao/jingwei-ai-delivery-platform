@@ -12,6 +12,7 @@ from sqlalchemy import or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import current_person
+from ..bug_feedback import iteration_branch
 from ..db import get_db
 from ..jobs import MR_CLOSED_MARK
 from ..models import (
@@ -107,6 +108,46 @@ async def workbench(
             .limit(50)
         )
     ).all()
+    # Bug 反馈轮次的父需求可能已上线毕业退场：把仍在流程中的 Bug 子需求祖先保留下来，
+    # 前端才能从父需求的 deploy 节点拉线到子需求的 plan 节点。
+    ancestor_ids: set[int] = set()
+    if reqs:
+        maybe_tasks = (
+            await db.scalars(
+                select(DevTask)
+                .where(DevTask.requirement_id.in_([r.id for r in reqs]))
+                .order_by(DevTask.id)
+            )
+        ).all()
+        maybe_by_req: dict[int, list[DevTask]] = {}
+        for t in maybe_tasks:
+            maybe_by_req.setdefault(t.requirement_id, []).append(t)
+        req_by_id = {r.id: r for r in reqs}
+        active = [
+            r
+            for r in reqs
+            if requirement_graduation(
+                [task_outcome(t, None) for t in maybe_by_req.get(r.id, [])]
+            )
+            is None
+        ]
+        for r in active:
+            pid, guard = r.parent_requirement_id, 0
+            while pid and guard < 50:
+                guard += 1
+                if pid not in req_by_id:
+                    parent = await db.get(Requirement, pid)
+                    if not parent:
+                        break
+                    req_by_id[pid] = parent
+                ancestor_ids.add(pid)
+                pid = req_by_id[pid].parent_requirement_id
+        keep_ids = {r.id for r in active} | ancestor_ids
+        reqs = sorted(
+            (r for rid, r in req_by_id.items() if rid in keep_ids),
+            key=lambda r: r.id,
+            reverse=True,
+        )
     # 需求关联的全部仓库：主仓 + RequirementSystem 关联仓（按主仓、关联录入顺序去重）
     rel_systems: dict[int, list[int]] = {}
     if reqs:
@@ -389,7 +430,9 @@ async def workbench(
                         "gate": m.gate,
                         "pipeline_url": m.pipeline_url,
                         "flow_state": m.flow_state,
-                        "target_branch": m.target_branch or tp.mr_target_branch,
+                        "target_branch": m.target_branch
+                        or iteration_branch(r, tp_id)
+                        or tp.mr_target_branch,
                         "summary": m.summary,
                         "issues": len(m.issues or []),
                         "error": m.error,
@@ -398,8 +441,8 @@ async def workbench(
                     } if m else None,
                 }
             )
-        if requirement_graduation(outcomes):
-            continue  # 已收尾的需求退场，页面只留实时工作的
+        if requirement_graduation(outcomes) and r.id not in ancestor_ids:
+            continue  # 已收尾的需求退场，页面只留实时工作的（Bug 反馈的父需求例外）
         deps_by_system = requirement_deploys(r, r_tasks, outcomes)
         dep = max(deps_by_system.values(), key=lambda ev: ev.deployed_at, default=None)
         ordered_system_ids: list[int] = []
@@ -442,6 +485,9 @@ async def workbench(
                 "title": r.title,
                 "req_type": r.req_type,
                 "status": r.status,
+                "parent_requirement_id": r.parent_requirement_id,
+                "bug_round": r.bug_round or 0,
+                "iteration_branches": r.iteration_branches or {},
                 "can_open": req_open,
                 "claimant_name": claimants.get(r.claimant_id),
                 "created_at": _iso(r.created_at),

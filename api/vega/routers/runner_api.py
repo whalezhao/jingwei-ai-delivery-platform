@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..bus import bus
 from ..autoflow import try_autoflow
+from ..bug_feedback import mr_target_branch
 from ..db import get_db
 from ..gitlab import GitlabClient, client_ctx
 from ..jobs import _gitlab
@@ -671,7 +672,7 @@ async def _finish_dev_task(db: AsyncSession, task: RunnerTask, body: TaskResultI
                 client,
                 project.gitlab_project_id,
                 source=dev.branch or body.data.get("branch", ""),
-                target=project.mr_target_branch,
+                target=mr_target_branch(req, project),
                 title=f"{dev.code}：{req.title}",
                 description=(
                     f"任务 {dev.code}（需求 {req.code}）由 AI 完成。\n\n"

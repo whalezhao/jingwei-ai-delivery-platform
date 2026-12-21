@@ -28,6 +28,7 @@ from ..models import (
 )
 from ..numbering import gen_session_id
 from ..queue import enqueue
+from ..bug_feedback import task_base_branch
 from ..schemas import DevTaskOut
 from .requirements import _can_open, _linked_systems  # 需求详情可见性与多仓关联共用同一口径
 
@@ -404,6 +405,7 @@ async def enqueue_dev_task(
     # 每任务独立分支（t<n}）：同需求多任务并行 push 不会互相覆盖
     n = task.code.rsplit("-", 1)[-1]
     branch = f"feature/{project.code_prefix.lower()}/{username}/{req.code}/t{n}"
+    base_branch = task_base_branch(req, project)
     all_docs = (
         await db.scalars(select(RequirementDoc).where(RequirementDoc.requirement_id == req.id))
     ).all()
@@ -432,7 +434,7 @@ async def enqueue_dev_task(
 任务编号：{task.code}
 任务：{task.title or req.title}
 需求编号：{req.code}《{req.title}》
-项目：{project.path}（默认分支 {project.default_branch}，工作分支 {branch}，已为你准备好 worktree）
+项目：{project.path}（基准分支 {base_branch}，工作分支 {branch}，已为你准备好 worktree）
 {repo_section}
 {scope_lines}{boundary}
 ## 接口契约
@@ -458,6 +460,7 @@ async def enqueue_dev_task(
         "session_id": gen_session_id(),
         "git_http_url": f"{group.gitlab_base_url.rstrip('/')}/{project.path}.git",
         "default_branch": project.default_branch,
+        "base_branch": base_branch,
         "branch": branch,
         "prompt": prompt,
         # 文档只传清单：runner 下载原始文件到节点，模型按路径用 document skills 读取

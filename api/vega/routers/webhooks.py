@@ -35,6 +35,7 @@ from ..jobs import (
     review_head_mismatch,
 )
 from ..llm import am_user_key, build_claude_env, resolve_llm
+from ..bug_feedback import deploy_allowed_refs
 from ..models import (
     DeployEvent,
     DevGroup,
@@ -327,13 +328,13 @@ def _pick_allowed_ref(candidates: list[str], allowed: list[str]) -> str:
 
 
 async def _resolve_deploy_ref(
-    group: DevGroup, project: System, environment: str, sha: str
+    db: AsyncSession, group: DevGroup, project: System, environment: str, sha: str
 ) -> str:
     """从 GitLab 反查部署分支：先查同环境同 sha 的成功部署，再查提交所在分支。"""
     gl = _gitlab(group)
     if not gl:
         return ""
-    allowed = project.deploy_refs or [project.mr_target_branch]
+    allowed = await deploy_allowed_refs(db, project)
     candidates: list[str] = []
     try:
         async with client_ctx() as client:
@@ -384,7 +385,7 @@ async def _store_deploy_event(
     payload: dict,
 ) -> int | None:
     """校验分支并落去重 DeployEvent；分支不允许或已存在返回 None。"""
-    allowed = project.deploy_refs or [project.mr_target_branch]
+    allowed = await deploy_allowed_refs(db, project)
     if allowed and ref not in allowed:
         return None
     exists = await db.scalar(
@@ -446,7 +447,7 @@ async def _on_deployment(
                 p = await s.get(System, project_id)
                 if not g or not p:
                     return
-                resolved = await _resolve_deploy_ref(g, p, environment, sha)
+                resolved = await _resolve_deploy_ref(s, g, p, environment, sha)
                 if not resolved:
                     return
                 try:

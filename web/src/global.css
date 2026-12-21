@@ -2784,6 +2784,56 @@ button.rc-fchip:hover { border-color: var(--accent); color: var(--accent); }
 .rc-qa-actions { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
 .rc-qa-history { font-size: 12px; color: var(--accent); text-decoration: none; }
 .rc-qa-history:hover { text-decoration: underline; }
+/* 需求侧栏 Bug 反馈卡（已上线需求，位于测试卡上方） */
+.rc-bug-card { flex: none; margin-bottom: 0; }
+.rc-docdock .rc-bug-card { flex: none; margin-bottom: 0; }
+.rc-bug-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.rc-bug-head h4 { display: flex; align-items: center; gap: 5px; margin: 0; }
+.rc-bug-rounds { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.rc-bug-round {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(124, 58, 237, 0.05);
+  color: inherit;
+  text-decoration: none;
+  transition: background 0.15s ease;
+}
+.rc-bug-round:hover { background: rgba(124, 58, 237, 0.1); }
+.rc-bug-round-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rc-bug-round-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rc-bug-round-meta { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); }
+.rc-bug-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--card);
+}
+.rc-bug-input:focus { outline: 2px solid rgba(124, 58, 237, 0.25); border-color: #7c3aed; }
+.wb-req-round {
+  flex: none;
+  font-size: 10px;
+  line-height: 16px;
+  padding: 0 5px;
+  border-radius: 3px;
+  color: #6d28d9;
+  background: rgba(124, 58, 237, 0.1);
+}
 .rc-msgs {
   flex: 1;
   min-height: 0;

@@ -1062,7 +1062,7 @@ class Runner:
             self.workdir.mkdir(parents=True, exist_ok=True)
         wt = wd / "worktrees" / f"task-{payload['dev_task_id']}"
         branch = payload["branch"]
-        base = payload["default_branch"]
+        base = payload.get("base_branch") or payload["default_branch"]
 
         # 同一仓库的 clone/fetch/worktree 串行（git 自己会抢 ref/index 锁）；
         # claude 在各自 worktree 里跑，不受这把锁约束

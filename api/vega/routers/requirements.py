@@ -40,7 +40,9 @@ from ..models import (
 )
 from ..numbering import gen_session_id, next_requirement_code, next_task_code
 from ..queue import enqueue
+from ..bug_feedback import snapshot_iteration_branches
 from ..schemas import (
+    BugFeedbackIn,
     DevTaskOut,
     PlanClearIn,
     PlanMessageIn,
@@ -289,6 +291,9 @@ def req_to_out(
         "proposer_name": proposer.name if proposer else None,
         "plan_md": r.plan_md,
         "created_at": str(r.created_at) if r.created_at else None,
+        "parent_requirement_id": r.parent_requirement_id,
+        "bug_round": r.bug_round or 0,
+        "iteration_branches": r.iteration_branches or {},
     }
 
 
@@ -884,6 +889,158 @@ async def claim(
         systems=await _linked_systems(db, req),
         plan_text=await _plan_fallback(db, req),
     )
+
+
+# ---------- Bug 反馈 ----------
+
+
+def _plan_title(r: Requirement) -> str:
+    """列出 Bug 反馈各轮方案名称：取方案正文第一个标题，没有就用需求标题。"""
+    m = re.search(r"^#{1,3}\s+(.+)$", r.plan_md or "", re.M)
+    return m.group(1).strip() if m else r.title
+
+
+@router.get("/{req_id}/bug-rounds")
+async def list_bug_rounds(
+    req_id: int, db: AsyncSession = Depends(get_db), me: Person = Depends(current_person)
+) -> list[dict]:
+    """同一根需求下的全部 Bug 反馈轮次（含当前需求自己所在轮）。"""
+    req = await _get_req_open(db, req_id, me)
+    root, seen = req, {req.id}
+    while root.parent_requirement_id and len(seen) < 50:
+        parent = await db.get(Requirement, root.parent_requirement_id)
+        if not parent or parent.id in seen:
+            break
+        root, _ = parent, seen.add(parent.id)
+
+    rounds: list[Requirement] = []
+    frontier, visited = [root.id], {root.id}
+    while frontier:
+        kids = (
+            await db.scalars(
+                select(Requirement)
+                .where(Requirement.parent_requirement_id.in_(frontier))
+                .order_by(Requirement.bug_round, Requirement.id)
+            )
+        ).all()
+        frontier = []
+        for k in kids:
+            if k.id in visited:
+                continue
+            visited.add(k.id)
+            rounds.append(k)
+            frontier.append(k.id)
+    rounds.sort(key=lambda r: (r.bug_round or 0, r.id))
+    task_map: dict[int, DevTask] = {}
+    if rounds:
+        tasks = (
+            await db.scalars(
+                select(DevTask)
+                .where(DevTask.requirement_id.in_([r.id for r in rounds]))
+                .order_by(DevTask.id)
+            )
+        ).all()
+        for t in tasks:
+            task_map.setdefault(t.requirement_id, t)
+    return [
+        {
+            "id": r.id,
+            "code": r.code,
+            "title": r.title,
+            "plan_title": _plan_title(r),
+            "status": r.status,
+            "bug_round": r.bug_round or 0,
+            "created_at": str(r.created_at) if r.created_at else None,
+            "task_id": task_map[r.id].id if r.id in task_map else None,
+            "task_code": task_map[r.id].code if r.id in task_map else None,
+        }
+        for r in rounds
+    ]
+
+
+@router.post("/{req_id}/bug-feedback")
+async def create_bug_feedback(
+    req_id: int,
+    body: BugFeedbackIn,
+    db: AsyncSession = Depends(get_db),
+    me: Person = Depends(current_person),
+) -> dict:
+    """对已上线需求反馈 Bug：生成子 bug 需求、快照迭代分支并直接进入方案对话。"""
+    parent = await _get_req_open(db, req_id, me)
+    if parent.status != "online":
+        raise HTTPException(400, "只有已上线的需求才能反馈 Bug")
+    content = body.content.strip()
+    if not content:
+        raise HTTPException(400, "Bug 反馈内容不能为空")
+    fallback_title = next((ln.strip() for ln in content.splitlines() if ln.strip()), "Bug 反馈")
+    title = ((body.title or "").strip() or fallback_title)[:200]
+
+    systems = await _linked_systems(db, parent)
+    project = await db.get(System, parent.system_id)
+    snapshot = await snapshot_iteration_branches(db, parent, systems)
+    code = await next_requirement_code(db, project.code_prefix)
+    child = Requirement(
+        system_id=parent.system_id,
+        code=code,
+        title=title,
+        description=content,
+        req_type="bug",
+        status="pool",
+        parent_requirement_id=parent.id,
+        bug_round=(parent.bug_round or 0) + 1,
+        iteration_branches=snapshot,
+    )
+    db.add(child)
+    await db.flush()
+    parent_links = (
+        await db.scalars(
+            select(RequirementSystem)
+            .where(RequirementSystem.requirement_id == parent.id)
+            .order_by(RequirementSystem.id)
+        )
+    ).all()
+    if parent_links:
+        for rs in parent_links:
+            db.add(RequirementSystem(requirement_id=child.id, system_id=rs.system_id, role=rs.role))
+    else:
+        db.add(RequirementSystem(requirement_id=child.id, system_id=parent.system_id, role="primary"))
+    gm = await db.scalar(
+        select(GroupMember).where(
+            GroupMember.group_id == project.group_id, GroupMember.person_id == me.id
+        )
+    )
+    if me.is_admin or ("dev" in (me.roles or []) and gm):
+        child.claimant_id = me.id
+        child.status = "claimed"
+    await db.commit()
+    await db.refresh(child)
+
+    message_error = None
+    if child.claimant_id == me.id:
+        try:
+            await post_plan_message(
+                child.id, PlanMessageIn(content=content, mode="plan"), db, me
+            )
+        except HTTPException as e:
+            await db.rollback()
+            message_error = e.detail
+            child = await db.get(Requirement, child.id) or child
+
+    claimant = await db.get(Person, child.claimant_id) if child.claimant_id else None
+    return {
+        "requirement": {
+            **req_to_out(
+                child,
+                claimant,
+                project,
+                systems=await _linked_systems(db, child),
+                plan_text=await _plan_fallback(db, child),
+            ),
+            "can_open": True,
+            "can_claim": _can_claim(child, me, False),
+        },
+        "message_error": message_error,
+    }
 
 
 # ---------- plan 会话 ----------

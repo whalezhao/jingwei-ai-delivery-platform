@@ -4,6 +4,7 @@ import Page from "../Page";
 import {
   ArrowUp,
   Bot,
+  Bug,
   ClipboardCheck,
   Building2,
   Check,
@@ -128,6 +129,18 @@ const STATUS: Record<string, [BadgeTone, MsgKey]> = {
 
 /** 已定稿/开发阶段：不再能对话，只读回看历史 */
 const FINAL_STATUSES = ["confirmed", "archived", "online"];
+
+interface BugRound {
+  id: number;
+  code: string;
+  title: string;
+  plan_title: string;
+  status: string;
+  bug_round: number;
+  created_at: string | null;
+  task_id: number | null;
+  task_code: string | null;
+}
 
 
 /** 需求卡里的执行记录状态：与 QaExecution 的 run 标签保持一致 */
@@ -1494,6 +1507,10 @@ export default function RequirementChat() {
   const [reviewBusy, setReviewBusy] = useState(false);
   // 测试域：需求关联的最新几条执行记录（QA 后台不可达时保持空，不阻塞页面）
   const [qaRuns, setQaRuns] = useState<QaTestRun[]>([]);
+  const [bugRounds, setBugRounds] = useState<BugRound[]>([]);
+  const [bugOpen, setBugOpen] = useState(false);
+  const [bugText, setBugText] = useState("");
+  const [bugBusy, setBugBusy] = useState(false);
   const [qaEnvs, setQaEnvs] = useState<QaEnv[]>([]);
   const [qaOpen, setQaOpen] = useState(false);
   const [qaEnv, setQaEnv] = useState<string | undefined>();
@@ -1666,6 +1683,9 @@ export default function RequirementChat() {
     }
     api<any[]>(`/api/requirements/${reqId}/plan-versions`).then(setPlanVers).catch(() => setPlanVers([]));
     api<any[]>(`/api/requirements/${reqId}/plan/reviews`).then(setReviews).catch(() => setReviews([]));
+    api<BugRound[]>(`/api/requirements/${reqId}/bug-rounds`)
+      .then(setBugRounds)
+      .catch(() => setBugRounds([]));
   };
   useEffect(() => {
     reload();
@@ -1750,6 +1770,26 @@ export default function RequirementChat() {
       toast.error(e.message);
     } finally {
       setQaBusy(false);
+    }
+  };
+
+  const submitBugFeedback = async () => {
+    const content = bugText.trim();
+    if (!content) return;
+    setBugBusy(true);
+    try {
+      const res = await api<{ requirement: { id: number }; message_error?: string | null }>(
+        `/api/requirements/${reqId}/bug-feedback`,
+        { method: "POST", body: JSON.stringify({ content }) },
+      );
+      if (res.message_error) toast.error(res.message_error);
+      setBugOpen(false);
+      setBugText("");
+      nav(`/reqs/${res.requirement.id}`);
+    } catch (e: any) {
+      toast.error(e?.message || t("common.loadFailed"));
+    } finally {
+      setBugBusy(false);
     }
   };
 
@@ -3491,6 +3531,103 @@ export default function RequirementChat() {
                 </div>
               )}
             </div>
+              {req.status === "online" && (
+                <div className="panel rc-bug-card">
+                  <div className="rc-bug-head">
+                    <h4>
+                      <Bug size={14} aria-hidden />
+                      {t("reqChat.bugFeedback")}
+                    </h4>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="rounded-lg"
+                      onClick={() => setBugOpen(true)}
+                    >
+                      {t("reqChat.bugFeedbackNew")}
+                    </Button>
+                  </div>
+                  {bugRounds.length > 0 ? (
+                    <ul className="rc-bug-rounds">
+                      {bugRounds.map((b) => {
+                        const [tone, label] =
+                          STATUS[b.status] ??
+                          (["neutral", "requirements.status.claimed"] as [BadgeTone, MsgKey]);
+                        return (
+                          <li key={b.id}>
+                            <Link
+                              to={b.task_id ? `/tasks/${b.task_id}` : `/reqs/${b.id}`}
+                              className="rc-bug-round"
+                            >
+                              <span className="rc-bug-round-top">
+                                <span className="rc-bug-round-name">
+                                  {t("reqChat.bugRoundN", { n: b.bug_round })} ·{" "}
+                                  {b.plan_title || b.title}
+                                </span>
+                                <Badge tone={tone}>{t(label)}</Badge>
+                              </span>
+                              <span className="rc-bug-round-meta">
+                                <span className="mono">{b.code}</span>
+                                {b.created_at && <span>{fmtQaTime(b.created_at)}</span>}
+                                {b.task_code && <span className="mono">{b.task_code}</span>}
+                              </span>
+                            </Link>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <div className="muted" style={{ fontSize: 12 }}>
+                      {t("reqChat.bugFeedbackEmpty")}
+                    </div>
+                  )}
+                  <CenterMorphModal
+                    open={bugOpen}
+                    onOpenChange={(next) => {
+                      if (!next) setBugOpen(false);
+                    }}
+                  >
+                    <CenterMorphModalContent
+                      ariaLabel={t("reqChat.bugFeedbackNew")}
+                      className="max-w-[520px]"
+                    >
+                      <div className="p-6">
+                        <h2 className="m-0 text-lg font-semibold tracking-[-0.01em] text-foreground">
+                          {t("reqChat.bugFeedbackNew")}
+                        </h2>
+                        <div className="mt-2 text-xs text-muted-foreground">
+                          {t("reqChat.bugFeedbackHint")}
+                        </div>
+                        <textarea
+                          className="rc-bug-input mt-3"
+                          rows={6}
+                          value={bugText}
+                          onChange={(e) => setBugText(e.target.value)}
+                          placeholder={t("reqChat.bugFeedbackPlaceholder")}
+                        />
+                        <div className="mt-4 flex justify-end gap-2">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="rounded-lg"
+                            onClick={() => setBugOpen(false)}
+                          >
+                            {t("common.cancel")}
+                          </Button>
+                          <Button
+                            size="sm"
+                            className="rounded-lg"
+                            onClick={() => void submitBugFeedback()}
+                            disabled={bugBusy || !bugText.trim()}
+                          >
+                            {t("reqChat.bugFeedbackSubmit")}
+                          </Button>
+                        </div>
+                      </div>
+                    </CenterMorphModalContent>
+                  </CenterMorphModal>
+                </div>
+              )}
               <div className="panel rc-qa-card">
                 <h4>{t("qa.req.cardTitle")}</h4>
                 {qaRuns.length > 0 ? (

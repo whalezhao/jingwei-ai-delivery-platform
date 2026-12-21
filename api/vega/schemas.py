@@ -365,10 +365,20 @@ class RequirementOut(BaseModel):
     proposer_name: str | None = None
     plan_md: str | None
     created_at: str | None = None
+    # Bug 反馈链：父需求（上一轮）与轮次（0=非反馈单）
+    parent_requirement_id: int | None = None
+    bug_round: int = 0
+    # 按系统快照的迭代分支 {"<system_id>": "branch"}
+    iteration_branches: dict = Field(default_factory=dict)
     # 当前登录人能否打开详情（被他人认领后为 false，列表里只给只读摘要）
     can_open: bool = True
     # 当前登录人此刻能否认领（池中 + 该阶段要求的角色）
     can_claim: bool = False
+
+
+class BugFeedbackIn(BaseModel):
+    content: str = Field(min_length=1)
+    title: str | None = Field(default=None, max_length=200)
 
 
 class PlanMessageIn(BaseModel):
