@@ -882,7 +882,11 @@ async def dispatch_pending_tasks(db: AsyncSession) -> dict:
         (
             await db.scalars(
                 select(DevTask.id)
-                .where(DevTask.status == "pending")
+                .join(Requirement, DevTask.requirement_id == Requirement.id)
+                .where(
+                    DevTask.status == "pending",
+                    Requirement.status.notin_(("pool", "archived")),
+                )
                 .order_by(DevTask.id)
                 .limit(PENDING_DISPATCH_BATCH)
             )

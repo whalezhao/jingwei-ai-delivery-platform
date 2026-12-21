@@ -175,6 +175,37 @@ async def test_missing_requirement_skipped(db):
     assert await _runner_tasks(db, orphan.id) == []
 
 
+async def test_batch_limit_does_not_starve_behind_archived(db):
+    data = await _seed_pending(db, bind_account=True)
+    for i in range(50):
+        suffix = uuid.uuid4().hex[:8]
+        req = Requirement(
+            system_id=data["project"].id,
+            code=f"REQ-SCN-ARCH-{suffix}",
+            title=f"归档积压 {i}",
+            status="archived",
+        )
+        db.add(req)
+        await db.flush()
+        db.add(
+            DevTask(
+                requirement_id=req.id,
+                system_id=data["project"].id,
+                code=f"TASK-REQ-SCN-ARCH-{suffix}",
+                title=f"归档积压 {i}",
+                status="pending",
+                creator_id=data["person"].id,
+            )
+        )
+    await db.commit()
+
+    await dispatch_pending_tasks(db)
+
+    await db.refresh(data["task"])
+    assert data["task"].status == "queued"
+    assert len(await _runner_tasks(db, data["task"].id)) == 1
+
+
 async def test_single_task_exception_isolated(db, monkeypatch):
     bad = await _seed_pending(db, bind_account=True)
     good = await _seed_pending(db, bind_account=True)
