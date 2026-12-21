@@ -55,6 +55,7 @@ async def init_db() -> None:
         await conn.run_sync(_migrate_dispatch_error)
         await conn.run_sync(_migrate_llm_auto_compact)
         await conn.run_sync(_migrate_bug_feedback)
+        await conn.run_sync(_migrate_system_dev_base_branch)
 
 
 def _migrate_multi_repo(conn) -> None:
@@ -133,6 +134,16 @@ def _migrate_bug_feedback(conn) -> None:
         conn.execute(text("ALTER TABLE requirement ADD COLUMN bug_round INTEGER NOT NULL DEFAULT 0"))
     if "iteration_branches" not in columns:
         conn.execute(text("ALTER TABLE requirement ADD COLUMN iteration_branches JSON"))
+
+
+def _migrate_system_dev_base_branch(conn) -> None:
+    """系统 AI 开发基准分支列（deploy/migrations/2026-12-21-system-dev-base-branch.sql）：
+    幂等补列，SQLite/PG 通用。"""
+    from sqlalchemy import inspect, text
+
+    columns = {c["name"] for c in inspect(conn).get_columns("dev_system")}
+    if "dev_base_branch" not in columns:
+        conn.execute(text("ALTER TABLE dev_system ADD COLUMN dev_base_branch VARCHAR(64)"))
 
 
 async def backup_sqlite_db(keep: int = 7) -> str | None:

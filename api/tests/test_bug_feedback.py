@@ -93,6 +93,62 @@ async def _add_done_task(db, req_id: int, *, branch: str, system_id: int, creato
     await db.commit()
 
 
+def test_task_base_branch_priority():
+    """开发基准分支三级优先级：迭代快照 > 系统 AI 基准分支 > 默认分支；MR 目标分支不受影响。"""
+    from vega.bug_feedback import mr_target_branch, task_base_branch
+    from vega.models import Requirement, System
+
+    project = System(
+        id=701,
+        default_branch="master",
+        dev_base_branch="develop",
+        mr_target_branch="nightly",
+    )
+    plain = Requirement(title="普通需求")
+    assert task_base_branch(plain, project) == "develop"
+    assert mr_target_branch(plain, project) == "nightly"
+    assert mr_target_branch(None, project) == "nightly"
+
+    project.dev_base_branch = None
+    assert task_base_branch(plain, project) == "master"
+    project.dev_base_branch = ""
+    assert task_base_branch(plain, project) == "master"
+
+    project.dev_base_branch = "develop"
+    snap = Requirement(title="Bug 修复", iteration_branches={"701": "release/iter"})
+    assert task_base_branch(snap, project) == "release/iter"
+
+
+async def test_dev_task_base_branch_uses_system_config(client, db, seeded, fb_cleanup):
+    """系统配置了 AI 开发基准分支：定稿方案入队的 dev_task payload 用它作 base_branch。"""
+    await _person_client(client, db, seeded)
+    req_id = await _mk_parent(client, seeded, title="系统基准分支需求")
+    fb_cleanup.append(req_id)
+    project = seeded["project"]
+    project.dev_base_branch = "develop/base"
+    await db.commit()
+
+    v = await client.post(
+        f"/api/requirements/{req_id}/plan-versions", json={"content": "# 基准分支方案\n正文"}
+    )
+    assert v.status_code == 200, v.text
+    r = await client.post(f"/api/requirements/{req_id}/plan-versions/{v.json()['id']}/finalize")
+    assert r.status_code == 200, r.text
+    dev = await db.scalar(
+        select(DevTask).where(DevTask.requirement_id == req_id).order_by(DevTask.id)
+    )
+    assert dev
+    payload = (
+        await db.scalar(
+            select(RunnerTask)
+            .where(RunnerTask.dev_task_id == dev.id, RunnerTask.type == "dev_task")
+            .order_by(RunnerTask.id.desc())
+        )
+    ).payload
+    assert payload["base_branch"] == "develop/base"
+    assert payload["default_branch"] == project.default_branch
+
+
 async def test_bug_feedback_snapshots_branch_and_overrides_task_base(
     client, admin_client, db, seeded, fb_cleanup, monkeypatch
 ):

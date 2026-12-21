@@ -249,6 +249,7 @@ class SystemIn(BaseModel):
     name: str
     code_prefix: str = Field(min_length=1, max_length=12)
     default_branch: str = "master"
+    dev_base_branch: str | None = None
     mr_target_branch: str = "nightly"
     tech_lead_person_ids: list[int] = []
     owner_person_ids: list[int] = []
@@ -267,6 +268,7 @@ class SystemUpd(BaseModel):
     name: str | None = None
     code_prefix: str | None = None
     default_branch: str | None = None
+    dev_base_branch: str | None = None
     mr_target_branch: str | None = None
     tech_lead_person_ids: list[int] | None = None
     owner_person_ids: list[int] | None = None
@@ -289,6 +291,7 @@ class SystemOut(BaseModel):
     name: str
     code_prefix: str
     default_branch: str
+    dev_base_branch: str | None = None
     mr_target_branch: str
     tech_lead_person_ids: list[int] = []
     owner_person_ids: list[int] = []

@@ -1,0 +1,58 @@
+{
+  "base": "http://localhost:5173",
+  "checks": {
+    "loginRedirect": "/reqs",
+    "dialogField": {
+      "label": "AI 开发基准分支",
+      "valueBefore": "",
+      "placeholder": "master",
+      "hint": "AI 开发拉取代码的基准分支，留空用默认分支"
+    },
+    "afterSet": {
+      "dev_base_branch": "develop/ai-base",
+      "default_branch": "master",
+      "mr_target_branch": "nightly"
+    },
+    "reopenValue": "develop/ai-base",
+    "afterClear": {
+      "dev_base_branch": null
+    },
+    "reopenAfterClear": {
+      "value": "",
+      "placeholder": "master"
+    },
+    "final": {
+      "dev_base_branch": "develop/ai-base",
+      "default_branch": "master",
+      "mr_target_branch": "nightly"
+    },
+    "ok": true
+  },
+  "putCalls": [
+    {
+      "url": "/api/systems/1",
+      "status": 200
+    },
+    {
+      "url": "/api/systems/1",
+      "status": 200
+    },
+    {
+      "url": "/api/systems/1",
+      "status": 200
+    }
+  ],
+  "failed": [
+    "502 /api/systems/1/gitlab-environments",
+    "502 /api/systems/1/gitlab-environments",
+    "502 /api/systems/1/gitlab-environments"
+  ],
+  "consoleErrors": [
+    "Failed to load resource: net::ERR_CONNECTION_REFUSED",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "Failed to load resource: net::ERR_CONNECTION_REFUSED",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)",
+    "Failed to load resource: net::ERR_CONNECTION_REFUSED",
+    "Failed to load resource: the server responded with a status of 502 (Bad Gateway)"
+  ]
+}

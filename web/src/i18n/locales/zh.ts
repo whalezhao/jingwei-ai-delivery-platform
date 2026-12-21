@@ -595,6 +595,8 @@ export const zh = {
     codePrefix: "需求编号前缀",
     codePrefixPlaceholder: "如 FUS",
     defaultBranch: "默认分支",
+    devBaseBranch: "AI 开发基准分支",
+    devBaseBranchHint: "AI 开发拉取代码的基准分支，留空用默认分支",
     mrTarget: "MR 目标分支",
     deployTitle: "部署触发测试",
     deployHint: "GitLab 部署成功后，自动触发该系统所有待测需求的测试；留空 = 关闭。",

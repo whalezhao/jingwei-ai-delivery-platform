@@ -21,8 +21,12 @@ def iteration_branch(req: Requirement, system_id: int | None) -> str | None:
 
 
 def task_base_branch(req: Requirement, project: System) -> str:
-    """开发任务工作区的基准分支：有迭代快照用快照，否则项目默认分支。"""
-    return iteration_branch(req, project.id) or project.default_branch
+    """开发任务工作区的基准分支：迭代快照 > 系统 AI 开发基准分支 > 项目默认分支。"""
+    return (
+        iteration_branch(req, project.id)
+        or project.dev_base_branch
+        or project.default_branch
+    )
 
 
 def mr_target_branch(req: Requirement | None, project: System) -> str:

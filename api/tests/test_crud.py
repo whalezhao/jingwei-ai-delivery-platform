@@ -120,6 +120,62 @@ async def test_full_crud_flow(admin_client, client, db, seeded):
     await anon.aclose()
 
 
+async def test_system_dev_base_branch_create_update_clear(admin_client, seeded):
+    """系统 AI 开发基准分支：创建、更新、省略不动、空串/null/空白清空回退默认。"""
+    import uuid
+
+    c = admin_client
+    base = {
+        "group_id": seeded["group"].id,
+        "gitlab_project_id": uuid.uuid4().int % 1_000_000 + 700_000,
+        "path": "team/dev-base",
+        "name": f"dev-base-{uuid.uuid4().hex[:6]}",
+        "code_prefix": "dbb",
+    }
+    r = await c.post("/api/systems", json={**base, "dev_base_branch": "  develop  "})
+    assert r.status_code == 200, r.text
+    system = r.json()
+    assert system["dev_base_branch"] == "develop"
+    assert system["default_branch"] == "master"
+
+    # 省略该字段：保持现值
+    r = await c.put(f"/api/systems/{system['id']}", json={"name": "dev-base-renamed"})
+    assert r.status_code == 200, r.text
+    assert r.json()["dev_base_branch"] == "develop"
+
+    # 改值
+    r = await c.put(f"/api/systems/{system['id']}", json={"dev_base_branch": "release/2026"})
+    assert r.status_code == 200, r.text
+    assert r.json()["dev_base_branch"] == "release/2026"
+
+    # 空串清空
+    r = await c.put(f"/api/systems/{system['id']}", json={"dev_base_branch": ""})
+    assert r.status_code == 200, r.text
+    assert r.json()["dev_base_branch"] is None
+
+    # 纯空白同样清空；null 同样清空
+    r = await c.put(f"/api/systems/{system['id']}", json={"dev_base_branch": "hotfix"})
+    assert r.json()["dev_base_branch"] == "hotfix"
+    r = await c.put(f"/api/systems/{system['id']}", json={"dev_base_branch": "   "})
+    assert r.json()["dev_base_branch"] is None
+    r = await c.put(f"/api/systems/{system['id']}", json={"dev_base_branch": "hotfix"})
+    r = await c.put(f"/api/systems/{system['id']}", json={"dev_base_branch": None})
+    assert r.status_code == 200, r.text
+    assert r.json()["dev_base_branch"] is None
+
+    # 创建时空值落库为 null
+    r = await c.post(
+        "/api/systems",
+        json={
+            **base,
+            "gitlab_project_id": base["gitlab_project_id"] + 1,
+            "dev_base_branch": "   ",
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["dev_base_branch"] is None
+
+
 async def test_requirement_tags_and_iteration_status(client, db, seeded):
     """迭代版本标签去重归一；已上线的需求迭代状态自动是「正式」，标签仍可改。"""
     from vega.models import Requirement

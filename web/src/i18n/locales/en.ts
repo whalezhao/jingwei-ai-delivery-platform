@@ -600,6 +600,8 @@ export const en = {
     codePrefix: "Requirement code prefix",
     codePrefixPlaceholder: "e.g. FUS",
     defaultBranch: "Default branch",
+    devBaseBranch: "AI dev base branch",
+    devBaseBranchHint: "Base branch AI development pulls code from; leave empty to use the default branch",
     mrTarget: "MR target branch",
     deployTitle: "Tests on deploy",
     deployHint: "After a successful GitLab deployment, run the pending requirements' tests automatically; empty = off.",

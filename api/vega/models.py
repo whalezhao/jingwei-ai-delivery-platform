@@ -181,6 +181,8 @@ class System(Base):
     name: Mapped[str] = mapped_column(String(128))
     code_prefix: Mapped[str] = mapped_column(String(12))  # 需求编号前缀，如 PMS
     default_branch: Mapped[str] = mapped_column(String(64), default="master")
+    # AI 开发任务创建分支的基准分支；空 = 回退 default_branch
+    dev_base_branch: Mapped[str | None] = mapped_column(String(64))
     # MR 落在系统上：feature 分支合到哪个分支由系统自己定（原研发组配置，组级无意义）
     mr_target_branch: Mapped[str] = mapped_column(String(64), default="nightly")
     # 路径前缀（JSON 数组，None=未配置）：命中 audit_prefixes 的 MR 触发 CRG 审计；

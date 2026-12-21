@@ -53,6 +53,7 @@ def system_to_out(
         "name": p.name,
         "code_prefix": p.code_prefix,
         "default_branch": p.default_branch,
+        "dev_base_branch": p.dev_base_branch,
         "mr_target_branch": p.mr_target_branch,
         "tech_lead_person_ids": tech_lead_ids,
         "owner_person_ids": owner_ids,
@@ -137,6 +138,7 @@ async def create_project(
         name=body.name,
         code_prefix=body.code_prefix.upper(),
         default_branch=body.default_branch,
+        dev_base_branch=(body.dev_base_branch or "").strip() or None,
         mr_target_branch=body.mr_target_branch,
         audit_prefixes=body.audit_prefixes,
         auto_approve_prefixes=body.auto_approve_prefixes,
@@ -185,6 +187,9 @@ async def update_project(
     for k in ("path", "name", "default_branch", "mr_target_branch"):
         if data.get(k):
             setattr(project, k, data[k])
+    # AI 开发基准分支：省略 = 不动；空串 / null / 纯空白 = 清空回退 default_branch
+    if "dev_base_branch" in data:
+        project.dev_base_branch = (data["dev_base_branch"] or "").strip() or None
     if data.get("code_prefix"):
         project.code_prefix = data["code_prefix"].upper()
     if data.get("tech_lead_person_ids") is not None:

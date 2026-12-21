@@ -42,6 +42,7 @@ interface System {
   name: string;
   code_prefix: string;
   default_branch: string;
+  dev_base_branch: string | null;
   mr_target_branch: string;
   tech_lead_person_ids: number[];
   owner_person_ids: number[];
@@ -77,6 +78,7 @@ const empty = {
   name: "",
   code_prefix: "",
   default_branch: "master",
+  dev_base_branch: "",
   mr_target_branch: "nightly",
   tech_lead_person_ids: [] as number[],
   owner_person_ids: [] as number[],
@@ -182,6 +184,7 @@ export default function Systems() {
           name: p.name,
           code_prefix: p.code_prefix,
           default_branch: p.default_branch,
+          dev_base_branch: p.dev_base_branch ?? "",
           mr_target_branch: p.mr_target_branch,
           tech_lead_person_ids: p.tech_lead_person_ids ?? [],
           owner_person_ids: p.owner_person_ids ?? [],
@@ -235,6 +238,7 @@ export default function Systems() {
       return;
     const body = {
       ...form.values,
+      dev_base_branch: form.values.dev_base_branch.trim(),
       audit_prefixes: prefixToDb(form.values.audit_prefixes),
       auto_approve_prefixes: prefixToDb(form.values.auto_approve_prefixes),
       deploy_refs: listToDb(form.values.deploy_refs),
@@ -279,6 +283,7 @@ export default function Systems() {
           r.name,
           r.code_prefix,
           r.default_branch,
+          r.dev_base_branch,
           r.mr_target_branch,
           gname(r.group_id),
         ].some((s) => String(s ?? "").toLowerCase().includes(term)),
@@ -537,6 +542,17 @@ export default function Systems() {
                 onChange={(v) => form.set("default_branch", v)}
                 classNames={{ field: "rounded-lg" }}
               />
+              <Field
+                label={t("systems.devBaseBranch")}
+                hint={t("systems.devBaseBranchHint")}
+              >
+                <Input
+                  value={form.values.dev_base_branch}
+                  onChange={(v) => form.set("dev_base_branch", v)}
+                  placeholder={form.values.default_branch || "master"}
+                  classNames={{ field: "rounded-lg" }}
+                />
+              </Field>
               <Field
                 label={t("systems.mrTarget")}
                 tip={t("systems.mrTargetTooltip")}

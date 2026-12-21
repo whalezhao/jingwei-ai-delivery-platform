@@ -112,6 +112,20 @@ async def test_llm_auto_compact_migration_is_idempotent(tmp_path):
     assert "llm_auto_compact" in pcols and "llm_auto_compact" in gcols
 
 
+async def test_system_dev_base_branch_migration_is_idempotent(tmp_path):
+    """老库 dev_system 缺 dev_base_branch：启动迁移幂等补列，重复执行不报错。"""
+    from vega.db import _migrate_system_dev_base_branch
+
+    eng = create_async_engine_for(tmp_path)
+    async with eng.begin() as conn:
+        await conn.execute(text("CREATE TABLE dev_system (id INTEGER PRIMARY KEY)"))
+        await conn.run_sync(_migrate_system_dev_base_branch)
+        await conn.run_sync(_migrate_system_dev_base_branch)
+        cols = {c[1] for c in (await conn.execute(text("PRAGMA table_info(dev_system)"))).all()}
+    await eng.dispose()
+    assert "dev_base_branch" in cols
+
+
 def create_async_engine_for(tmp_path):
     from sqlalchemy.ext.asyncio import create_async_engine
 
