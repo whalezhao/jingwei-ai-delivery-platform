@@ -16,10 +16,12 @@ interface Project {
   name: string;
   code: string | null;
 }
-interface Group {
+export interface Group {
   id: number;
   name: string;
   project_id: number | null;
+  /** agent-memory 团队：系统没单独配时按所属研发组兜底 */
+  am_team_id?: string | null;
 }
 export interface ScopeSystem {
   id: number;
@@ -29,6 +31,18 @@ export interface ScopeSystem {
   code_prefix: string;
   /** agent-memory 团队：多仓需求按「同组 + 同 am_team」筛关联系统用 */
   am_team_id?: string | null;
+}
+/** 有效 AM 团队：系统自身配置优先，否则回落到所属研发组（与后端 _resolve_systems 同口径）。 */
+export function effectiveTeam(
+  system: ScopeSystem | undefined,
+  groups: Group[]
+): string | null {
+  if (!system) return null;
+  return (
+    system.am_team_id ||
+    groups.find((g) => g.id === system.group_id)?.am_team_id ||
+    null
+  );
 }
 interface GroupCtx {
   projects: Project[];

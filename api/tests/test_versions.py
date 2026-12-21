@@ -27,6 +27,11 @@ async def _upload(client, req_id: int, name: str) -> dict:
     return r.json()
 
 
+async def _doc_id(client, req_id: int, version: int) -> int:
+    docs = (await client.get(f"/api/requirements/{req_id}/docs")).json()
+    return next(d["id"] for d in docs if d["version"] == version)
+
+
 async def test_doc_versions_and_finalize(client, db, seeded):
     token, _ = await login_as(client, db, seeded["person"].gitlab_username)
     client.headers["Authorization"] = f"Bearer {token}"
@@ -51,6 +56,59 @@ async def test_doc_versions_and_finalize(client, db, seeded):
     # 下载走原始字节
     dl = await client.get(f"/api/requirements/{rid}/docs/{did2}/download")
     assert dl.status_code == 200 and dl.content.startswith(b"content-")
+
+
+async def test_delete_doc_permissions_and_status_guard(client, admin_client, db, seeded):
+    token, _ = await login_as(client, db, seeded["person"].gitlab_username)
+    client.headers["Authorization"] = f"Bearer {token}"
+    rid = await _mk_req(client, db, seeded, "删除文档")
+    assert (await client.post(f"/api/requirements/{rid}/claim")).status_code == 200
+    d1 = await _upload(client, rid, "需求 v1.md")
+    assert d1["is_final"] is True
+    d1_id = await _doc_id(client, rid, 1)
+
+    # 非认领人：403
+    other_token, _ = await login_as(client, db, "other-reviewer")
+    client.headers["Authorization"] = f"Bearer {other_token}"
+    r = await client.delete(f"/api/requirements/{rid}/docs/{d1_id}")
+    assert r.status_code == 403 and "认领人" in r.text
+
+    # 认领人：不存在 / 不属于该需求 404；正常删除返回 ok
+    client.headers["Authorization"] = f"Bearer {token}"
+    r = await client.delete(f"/api/requirements/{rid}/docs/999999")
+    assert r.status_code == 404
+    rid2 = await _mk_req(client, db, seeded, "别的需求")
+    assert (await client.post(f"/api/requirements/{rid2}/claim")).status_code == 200
+    r = await client.delete(f"/api/requirements/{rid2}/docs/{d1_id}")
+    assert r.status_code == 404
+    r = await client.delete(f"/api/requirements/{rid}/docs/{d1_id}")
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert (await client.get(f"/api/requirements/{rid}/docs")).json() == []
+
+    # 管理员也能删
+    d2 = await _upload(client, rid, "需求 v2.md")
+    d2_id = await _doc_id(client, rid, d2["version"])
+    r = await admin_client.delete(f"/api/requirements/{rid}/docs/{d2_id}")
+    assert r.status_code == 200
+
+    # 方案已定稿（confirmed 等）拒绝删除
+    d3 = await _upload(client, rid, "需求 v3.md")
+    d3_id = await _doc_id(client, rid, d3["version"])
+    req = await db.get(Requirement, rid)
+    req.status = "confirmed"
+    await db.commit()
+    r = await client.delete(f"/api/requirements/{rid}/docs/{d3_id}")
+    assert r.status_code == 400 and "定稿" in r.text
+
+    # bug 需求没有文档，仍按 _reject_bug_doc 拒绝
+    r = await client.post(
+        "/api/requirements",
+        json={"system_id": seeded["project"].id, "title": "bug 删除", "req_type": "bug"},
+    )
+    assert r.status_code == 200, r.text
+    bid = r.json()["id"]
+    r = await client.delete(f"/api/requirements/{bid}/docs/{d3_id}")
+    assert r.status_code == 400 and "Bug" in r.text
 
 
 async def test_plan_versions_adopt_per_turn_and_confirm(client, db, seeded):

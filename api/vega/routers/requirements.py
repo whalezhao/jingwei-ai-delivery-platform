@@ -668,6 +668,28 @@ async def unfinalize_doc(
     return {"ok": True}
 
 
+@router.delete("/{req_id}/docs/{doc_id}")
+async def delete_doc(
+    req_id: int,
+    doc_id: int,
+    db: AsyncSession = Depends(get_db),
+    me: Person = Depends(current_person),
+) -> dict:
+    """删除需求文档版本：仅认领人或管理员可删；方案定稿（进入开发）后文档随任务锁定。"""
+    req = await _get_req(db, req_id)
+    _reject_bug_doc(req)
+    if req.claimant_id != me.id and not me.is_admin:
+        raise HTTPException(403, "只有认领人或管理员可删除需求文档")
+    if req.status not in ("pool", "claimed"):
+        raise HTTPException(400, "方案已定稿，需求文档不能删除")
+    doc = await db.get(RequirementDoc, doc_id)
+    if not doc or doc.requirement_id != req_id:
+        raise HTTPException(404, "文档不存在")
+    await db.delete(doc)
+    await db.commit()
+    return {"ok": True}
+
+
 @router.post("/{req_id}/docs/from-ai")
 async def create_doc_from_ai(
     req_id: int,

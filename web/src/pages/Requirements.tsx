@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { api, isAdmin } from "../api";
 import ErrorState from "../ui/ErrorState";
 import { flashBall } from "../ball";
-import { useGroup } from "../group";
+import { effectiveTeam, useGroup } from "../group";
 import Page from "../Page";
 import type { MsgKey } from "../i18n";
 import { pct, qa, type QaSummary } from "../qa";
@@ -342,14 +342,14 @@ export default function Requirements() {
       (!groupId || s.group_id === groupId) &&
       (!projectId || groups.find((g) => g.id === s.group_id)?.project_id === projectId)
   );
-  // 关联系统候选：与主系统同研发组、同 am_team 的其它系统（am_team 都没配时视为同组即可）
+  // 关联系统候选：与主系统同研发组、同有效 AM 团队（系统未配置时按所属研发组兜底）
   const mainSystem = systems.find((s) => s.id === form.values.system_id);
   const linkedOptions = scopedSystems.filter(
     (s) =>
       s.id !== form.values.system_id &&
       (!mainSystem ||
         (s.group_id === mainSystem.group_id &&
-          (s.am_team_id || null) === (mainSystem.am_team_id || null)))
+          effectiveTeam(s, groups) === effectiveTeam(mainSystem, groups)))
   );
   // 候选可能有几十个（大研发组），弹窗里按名称/路径现过滤，纯前端
   const linkedTerm = linkedFilter.trim().toLowerCase();

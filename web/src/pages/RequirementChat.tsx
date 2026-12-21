@@ -36,6 +36,7 @@ import {
   ShieldCheck,
   Sparkles,
   Target,
+  Trash2,
   Users,
   Wrench,
   X,
@@ -69,6 +70,9 @@ import { Chain, FileChip, type ChainItem } from "../ui/Chain";
 import SearchSelect from "../ui/SearchSelect";
 import { confirm } from "../ui/confirm";
 import { toast } from "../ui/toast";
+import { effectiveTeam, useGroup } from "../group";
+import { Input } from "../components/motion/input";
+import Textarea from "../ui/Textarea";
 
 /** token 数缩写：34.2k / 1M（1M 窗口下再显示 1048.6k 不好读）。 */
 const fmtTok = (n: number) =>
@@ -1489,6 +1493,7 @@ export default function RequirementChat() {
   const reqId = Number(id);
   const nav = useNavigate();
   const amOn = useAmEnabled();
+  const { groups, systems } = useGroup();
 
   const [req, setReq] = useState<any>(null);
   // 需求已被他人认领：后端 403，页面只给提示，不渲染详情
@@ -1525,6 +1530,12 @@ export default function RequirementChat() {
   } | null>(null);
   const [preview, setPreview] = useState<Preview>(null);
   const [previewFull, setPreviewFull] = useState(false);
+  // 需求信息编辑：标题 / 描述 / 关联系统
+  const [infoEdit, setInfoEdit] = useState(false);
+  const [infoTitle, setInfoTitle] = useState("");
+  const [infoDesc, setInfoDesc] = useState("");
+  const [infoSystemIds, setInfoSystemIds] = useState<number[]>([]);
+  const [infoSaving, setInfoSaving] = useState(false);
   // 手动切到需求/方案哪个会话（null = 跟随当前阶段）
   const [viewMode, setViewMode] = useState<"requirement" | "plan" | null>(null);
   // 气泡头像与顶栏同源：vega_me → /api/people
@@ -1691,6 +1702,7 @@ export default function RequirementChat() {
     reload();
     setPreview(null);
     setPreviewFull(false);
+    setInfoEdit(false);
     setViewMode(null);
     setAsk(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2280,6 +2292,66 @@ export default function RequirementChat() {
     }
   };
 
+  /** 进入需求信息编辑态：带上当前标题、描述、关联系统。 */
+  const startEditInfo = () => {
+    if (!req) return;
+    setInfoTitle(req.title || "");
+    setInfoDesc(req.description || "");
+    setInfoSystemIds(
+      (req.systems || [])
+        .filter((s: any) => s.id !== req.system_id)
+        .map((s: any) => s.id),
+    );
+    setInfoEdit(true);
+  };
+
+  const saveInfo = async () => {
+    const title = infoTitle.trim();
+    if (!title) {
+      toast.error(t("reqChat.titleRequired"));
+      return;
+    }
+    setInfoSaving(true);
+    try {
+      await api(`/api/requirements/${reqId}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          title,
+          description: infoDesc.trim() || null,
+          system_ids: infoSystemIds,
+        }),
+      });
+      toast.success(t("reqChat.infoSaved"));
+      setInfoEdit(false);
+      await reload();
+    } catch (e: any) {
+      toast.error(e.message);
+    } finally {
+      setInfoSaving(false);
+    }
+  };
+
+  /** 删除需求文档版本；删的是当前预览就一并收起。 */
+  const deleteDoc = async (doc: any) => {
+    const ok = await confirm({
+      title: t("reqChat.deleteDocConfirm", { version: doc.version, filename: doc.filename }),
+      confirmText: t("common.delete"),
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api(`/api/requirements/${reqId}/docs/${doc.id}`, { method: "DELETE" });
+      toast.success(t("reqChat.docDeleted", { version: doc.version }));
+      if (preview?.type === "doc" && preview.data?.id === doc.id) {
+        setPreview(null);
+        setPreviewFull(false);
+      }
+      await reload();
+    } catch (e: any) {
+      toast.error(e.message);
+    }
+  };
+
   /** 采用对话里的方案块：人点了才落成方案版本（重复点同内容不会重复成版）。 */
   const adoptPlan = async (content: string) => {
     const d = await api<{ id: number; version: number; created: boolean }>(
@@ -2468,6 +2540,25 @@ export default function RequirementChat() {
   const INFO_REPO_LIMIT = 6;
   const shownSystems = reqSystems.slice(0, INFO_REPO_LIMIT);
   const hiddenSystems = reqSystems.slice(INFO_REPO_LIMIT);
+  const myId = Number(localStorage.getItem("vega_me"));
+  // 与后端 PUT 权限一致：认领人或管理员；未认领且无提出人的池中需求后端也允许任何登录人改
+  const canEditInfo =
+    !planFinal &&
+    (isAdmin() ||
+      req.claimant_id === myId ||
+      (req.claimant_id == null && req.proposer_id == null));
+  const canDeleteDoc = !planFinal && (isAdmin() || req.claimant_id === myId);
+  const mainSystem = systems.find((s) => s.id === req.system_id);
+  const mainSystemName = req.system_name || mainSystem?.name || `#${req.system_id}`;
+  // 关联系统候选口径与后端 _resolve_systems 一致：同研发组 + 同有效 AM 团队
+  const linkedOptions = mainSystem
+    ? systems.filter(
+        (s) =>
+          s.id !== mainSystem.id &&
+          s.group_id === mainSystem.group_id &&
+          effectiveTeam(s, groups) === effectiveTeam(mainSystem, groups),
+      )
+    : [];
   // 单仓存量需求不提示：老方案未必按仓写章节，会误报未覆盖
   const uncovered =
     reqSystems.length > 1
@@ -2678,44 +2769,127 @@ export default function RequirementChat() {
         )}
 
         <details className="panel rc-info-strip">
-            <summary>{t("reqChat.reqInfo")}</summary>
-            <dl className="rc-desc">
-              <div><dt>{t("reqChat.fDesc")}</dt><dd>{req.description || "—"}</dd></div>
-              <div>
-                <dt>{t("reqChat.fType")}</dt>
-                <dd>{req.req_type === "bug" ? t("requirements.typeBug") : t("requirements.typeRequirement")}</dd>
-              </div>
-              <div>
-                <dt>{t("reqChat.fProject")}</dt>
-                <dd className="flex flex-wrap items-center gap-1">
-                  {shownSystems.map((s) => (
-                    <span
-                      key={s.id}
-                      className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[11.5px]"
-                    >
-                      {s.name}
-                      {s.id === req.system_id && (
-                        <span className="text-primary">{t("reqChat.repoMain")}</span>
-                      )}
+            <summary>
+              {t("reqChat.reqInfo")}
+              {canEditInfo && !infoEdit && (
+                <button
+                  type="button"
+                  className="ml-auto inline-flex items-center gap-1 text-xs font-normal text-primary hover:underline"
+                  title={t("reqChat.editInfo")}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    (e.currentTarget.closest("details") as HTMLDetailsElement | null)?.setAttribute("open", "");
+                    startEditInfo();
+                  }}
+                >
+                  <Pencil size={13} />
+                  {t("common.edit")}
+                </button>
+              )}
+            </summary>
+            {infoEdit ? (
+              <div className="flex flex-col gap-3">
+                <Input
+                  label={t("reqChat.fTitle")}
+                  value={infoTitle}
+                  onChange={setInfoTitle}
+                  classNames={{ field: "rounded-lg" }}
+                />
+                <Textarea label={t("reqChat.fDesc")} rows={3} value={infoDesc} onChange={setInfoDesc} />
+                <div className="flex flex-col gap-1.5">
+                  <span className="px-1 text-sm font-medium text-foreground">{t("reqChat.fProject")}</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/5 px-2 py-0.5 text-[11.5px]">
+                      {mainSystemName}
+                      <span className="text-primary">{t("reqChat.repoMain")}</span>
                     </span>
-                  ))}
-                  {hiddenSystems.length > 0 && (
-                    <span
-                      title={hiddenSystems.map((s) => s.name).join("、")}
-                      className="inline-flex items-center rounded-full border border-border bg-card px-2 py-0.5 text-[11.5px] text-muted-foreground"
-                    >
-                      +{hiddenSystems.length}
-                    </span>
-                  )}
-                </dd>
+                    {linkedOptions.map((s) => {
+                      const on = infoSystemIds.includes(s.id);
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() =>
+                            setInfoSystemIds((cur) =>
+                              cur.includes(s.id) ? cur.filter((x) => x !== s.id) : [...cur, s.id],
+                            )
+                          }
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] transition-colors ${
+                            on
+                              ? "border-primary bg-primary/10 text-primary"
+                              : "border-border bg-card text-muted-foreground hover:border-primary/50"
+                          }`}
+                        >
+                          {s.name}
+                          {on && <Check size={12} />}
+                        </button>
+                      );
+                    })}
+                    {linkedOptions.length === 0 && (
+                      <span className="text-xs text-muted-foreground">{t("reqChat.infoNoLinked")}</span>
+                    )}
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="rounded-lg"
+                    disabled={infoSaving}
+                    onClick={() => setInfoEdit(false)}
+                  >
+                    {t("common.cancel")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    className="rounded-lg"
+                    disabled={infoSaving || !infoTitle.trim()}
+                    onClick={() => void saveInfo()}
+                  >
+                    {infoSaving ? t("common.saving") : t("common.save")}
+                  </Button>
+                </div>
               </div>
-              <div><dt>{t("reqChat.fClaimant")}</dt><dd>{req.claimant_name || "—"}</dd></div>
-              <div><dt>{t("reqChat.fProposer")}</dt><dd>{req.proposer_name || "—"}</dd></div>
-              <div>
-                <dt>{t("reqChat.fCreated")}</dt>
-                <dd><span className="mono">{(req.created_at || "").slice(0, 19)}</span></dd>
-              </div>
-            </dl>
+            ) : (
+              <dl className="rc-desc">
+                <div><dt>{t("reqChat.fDesc")}</dt><dd>{req.description || "—"}</dd></div>
+                <div>
+                  <dt>{t("reqChat.fType")}</dt>
+                  <dd>{req.req_type === "bug" ? t("requirements.typeBug") : t("requirements.typeRequirement")}</dd>
+                </div>
+                <div>
+                  <dt>{t("reqChat.fProject")}</dt>
+                  <dd className="flex flex-wrap items-center gap-1">
+                    {shownSystems.map((s) => (
+                      <span
+                        key={s.id}
+                        className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[11.5px]"
+                      >
+                        {s.name}
+                        {s.id === req.system_id && (
+                          <span className="text-primary">{t("reqChat.repoMain")}</span>
+                        )}
+                      </span>
+                    ))}
+                    {hiddenSystems.length > 0 && (
+                      <span
+                        title={hiddenSystems.map((s) => s.name).join("、")}
+                        className="inline-flex items-center rounded-full border border-border bg-card px-2 py-0.5 text-[11.5px] text-muted-foreground"
+                      >
+                        +{hiddenSystems.length}
+                      </span>
+                    )}
+                  </dd>
+                </div>
+                <div><dt>{t("reqChat.fClaimant")}</dt><dd>{req.claimant_name || "—"}</dd></div>
+                <div><dt>{t("reqChat.fProposer")}</dt><dd>{req.proposer_name || "—"}</dd></div>
+                <div>
+                  <dt>{t("reqChat.fCreated")}</dt>
+                  <dd><span className="mono">{(req.created_at || "").slice(0, 19)}</span></dd>
+                </div>
+              </dl>
+            )}
           </details>
 
         <div className="rc-main-body">
@@ -3318,6 +3492,20 @@ export default function RequirementChat() {
                       >
                         <span className="rc-file-name">{d.is_final && <span className="ver-final">🎯 </span>}{d.filename}</span>
                         <span className="rc-file-ver">v{d.version}</span>
+                        {canDeleteDoc && (
+                          <button
+                            type="button"
+                            className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:text-destructive"
+                            title={t("reqChat.deleteDoc")}
+                            aria-label={t("reqChat.deleteDoc")}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void deleteDoc(d);
+                            }}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        )}
                       </div>
                     ))}
                   </>
@@ -3370,6 +3558,17 @@ export default function RequirementChat() {
                           }}
                         >
                           {t("reqChat.unfinalize")}
+                        </Button>
+                      )}
+                      {canDeleteDoc && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="rounded-lg text-destructive"
+                          onClick={() => void deleteDoc(previewDoc)}
+                        >
+                          <Trash2 size={14} />
+                          {t("reqChat.deleteDoc")}
                         </Button>
                       )}
                       <button

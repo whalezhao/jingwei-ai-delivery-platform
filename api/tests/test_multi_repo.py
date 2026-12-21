@@ -160,6 +160,42 @@ async def test_related_system_must_share_group_and_am_team(client, db, seeded):
     assert r.status_code == 400 and "AM 团队" in r.text
 
 
+async def test_related_system_uses_group_effective_am_team(client, db, seeded):
+    """主系统没配 am_team 时按研发组兜底；关联系统显式配了同组 am_team 仍可关联（需求 20 → 系统 63）。"""
+    await _as_person(client, db, seeded)
+    file_center = await _add_system(
+        db,
+        seeded["group"],
+        path="team/file-center",
+        name="file-center",
+        prefix="FILE",
+        am_team_id="team-1",
+    )
+    await db.commit()
+
+    r = await client.post(
+        "/api/requirements",
+        json={"system_id": seeded["project"].id, "title": "同组兜底团队", "system_ids": [file_center.id]},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["system_ids"] == [file_center.id]
+    req_id = body["id"]
+
+    # 编辑同样按有效 AM 团队校验
+    r = await client.put(f"/api/requirements/{req_id}", json={"system_ids": [file_center.id]})
+    assert r.status_code == 200, r.text
+    assert r.json()["system_ids"] == [file_center.id]
+
+    # 显式配了不同团队的系统仍拒绝
+    other_team = await _add_system(
+        db, seeded["group"], path="team/file-center-other", name="file-center-other", am_team_id="team-2"
+    )
+    await db.commit()
+    r = await client.put(f"/api/requirements/{req_id}", json={"system_ids": [other_team.id]})
+    assert r.status_code == 400 and "AM 团队" in r.text
+
+
 async def test_plan_payload_carries_all_repos(client, db, seeded):
     await _as_person(client, db, seeded)
     svc = await _add_system(db, seeded["group"])
