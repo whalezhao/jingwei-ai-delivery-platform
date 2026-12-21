@@ -1,0 +1,125 @@
+{
+  "viewer": {
+    "planSnap": {
+      "header": "全部项目\n全部研发组\n中文\nEN\nviewer",
+      "fileNames": [
+        "🎯 需求文档.md",
+        "方案快照"
+      ],
+      "previewTitles": [
+        "📄 需求文档.md\nv1\n🎯 定稿"
+      ],
+      "msgs": [
+        "未\n未记录\n【方案会话标记】请给出实现方案",
+        "经纬 AI\n\n【方案会话标记】方案建议分三步实施。"
+      ],
+      "modeTabs": [
+        "需求讨论",
+        "方案讨论"
+      ],
+      "composerCount": 0,
+      "readonlyBanner": "仅认领人可对话",
+      "uploadLabels": [],
+      "finalizeButtons": [],
+      "sendButtons": []
+    },
+    "reqSnap": {
+      "header": "全部项目\n全部研发组\n中文\nEN\nviewer",
+      "fileNames": [
+        "🎯 需求文档.md",
+        "方案快照"
+      ],
+      "previewTitles": [
+        "📄 需求文档.md\nv1\n🎯 定稿"
+      ],
+      "msgs": [
+        "未\n未记录\n【需求会话标记】请帮我梳理这条需求",
+        "经纬 AI\n\n【需求会话标记】好的，需求要点如下。"
+      ],
+      "modeTabs": [
+        "需求讨论",
+        "方案讨论"
+      ],
+      "composerCount": 0,
+      "readonlyBanner": "仅认领人可对话",
+      "uploadLabels": [],
+      "finalizeButtons": [],
+      "sendButtons": []
+    },
+    "errors": []
+  },
+  "owner": {
+    "snap": {
+      "header": "全部项目\n全部研发组\n中文\nEN\nowner",
+      "fileNames": [
+        "🎯 需求文档.md",
+        "方案快照"
+      ],
+      "previewTitles": [
+        "📄 需求文档.md\nv1\n🎯 定稿"
+      ],
+      "msgs": [
+        "未\n未记录\n【方案会话标记】请给出实现方案",
+        "经纬 AI\n\n【方案会话标记】方案建议分三步实施。"
+      ],
+      "modeTabs": [
+        "需求讨论",
+        "方案讨论"
+      ],
+      "composerCount": 1,
+      "readonlyBanner": "",
+      "uploadLabels": [
+        "上传"
+      ],
+      "finalizeButtons": [
+        {
+          "text": "撤回定稿",
+          "disabled": false
+        },
+        {
+          "text": "删除文档",
+          "disabled": false
+        }
+      ],
+      "sendButtons": []
+    },
+    "errors": []
+  },
+  "admin": {
+    "snap": {
+      "header": "全部项目\n全部研发组\n中文\nEN\nadmin",
+      "fileNames": [
+        "🎯 需求文档.md",
+        "方案快照"
+      ],
+      "previewTitles": [
+        "📄 需求文档.md\nv1\n🎯 定稿"
+      ],
+      "msgs": [
+        "未\n未记录\n【方案会话标记】请给出实现方案",
+        "经纬 AI\n\n【方案会话标记】方案建议分三步实施。"
+      ],
+      "modeTabs": [
+        "需求讨论",
+        "方案讨论"
+      ],
+      "composerCount": 1,
+      "readonlyBanner": "",
+      "uploadLabels": [
+        "上传"
+      ],
+      "finalizeButtons": [
+        {
+          "text": "撤回定稿",
+          "disabled": false
+        },
+        {
+          "text": "删除文档",
+          "disabled": false
+        }
+      ],
+      "sendButtons": []
+    },
+    "errors": []
+  }
+}

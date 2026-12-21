@@ -1017,6 +1017,7 @@ export const zh = {
     tabPlan: "方案讨论",
     noMessages: "暂无消息",
     reqReadonlyNote: "需求讨论已定稿，仅可查看历史；切换到「方案讨论」继续对话",
+    onlyClaimantChat: "仅认领人可对话",
     clearConfirm: "清除当前会话？",
     clearDesc: "聊天记录会清空，下一句将开启全新会话；文档与方案不受影响。",
     clear: "清除",

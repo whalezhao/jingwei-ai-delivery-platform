@@ -316,23 +316,13 @@ def _can_claim(req: Requirement, me: Person, has_final_doc: bool) -> bool:
 
 
 def _can_open(req: Requirement, me: Person) -> bool:
-    """详情可见性：被认领之后只有认领人自己能打开。
-
-    未认领的不锁（池中谁都能看才谈得上认领）；但已由产品定稿移交、等待开发接手时
-    只对开发开放——产品此时已交出认领权，不应该还能翻详情。
-    """
-    if me.is_admin or req.claimant_id == me.id:
-        return True
-    if req.claimant_id is None:
-        return req.proposer_id is None or "dev" in (me.roles or [])
-    return False
+    """详情可见性：认领后也对全员只读开放；写操作各自做 claimant/admin 校验。"""
+    return True
 
 
 async def _get_req_open(db: AsyncSession, req_id: int, me: Person) -> Requirement:
-    req = await _get_req(db, req_id)
-    if not _can_open(req, me):
-        raise HTTPException(403, "需求已被他人认领，无权查看详情")
-    return req
+    # 保留旧调用点：只读端点放开后这里只做存在性检查
+    return await _get_req(db, req_id)
 
 
 @router.get("", response_model=list[RequirementOut])
@@ -1018,6 +1008,8 @@ async def create_bug_feedback(
 ) -> dict:
     """对已上线需求反馈 Bug：生成子 bug 需求、快照迭代分支并直接进入方案对话。"""
     req = await _get_req_open(db, req_id, me)
+    if req.claimant_id != me.id and not me.is_admin:
+        raise HTTPException(403, "只有认领人可反馈 Bug")
     root, parent = await _bug_chain_root_and_leaf(db, req)
     if parent.status != "online":
         raise HTTPException(400, "只有已上线的需求才能反馈 Bug")

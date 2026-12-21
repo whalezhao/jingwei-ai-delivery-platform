@@ -60,7 +60,7 @@ async def test_claim_requires_product_before_doc(client, db, seeded):
 
 
 async def test_finalize_hands_over_and_dev_reclaims(client, db, seeded):
-    """产品定稿文档 → 认领权交还池子、留痕提出人 → 开发重新认领；产品此后打不开详情。"""
+    """产品定稿文档 → 认领权交还池子、留痕提出人 → 开发重新认领；产品此后只读可见但不能对话。"""
     req_id = await _mk_req(client, db, seeded)
     gid = seeded["group"].id
     product = await _add_member(db, gid, "handover-pm", ["product"])
@@ -77,19 +77,21 @@ async def test_finalize_hands_over_and_dev_reclaims(client, db, seeded):
     row = await db.get(Requirement, req_id)
     assert row.status == "pool" and row.claimant_id is None and row.proposer_id == product_id
 
-    # 产品失去详情：本体、文档、对话都 403；列表仍给只读摘要
-    assert (await client.get(f"/api/requirements/{req_id}")).status_code == 403
-    assert (await client.get(f"/api/requirements/{req_id}/docs")).status_code == 403
-    assert (await client.get(f"/api/requirements/{req_id}/plan/messages")).status_code == 403
+    # 产品仍可只读查看详情/文档/对话，但不能对话
+    assert (await client.get(f"/api/requirements/{req_id}")).status_code == 200
+    assert (await client.get(f"/api/requirements/{req_id}/docs")).status_code == 200
+    assert (await client.get(f"/api/requirements/{req_id}/plan/messages")).status_code == 200
+    r = await client.post(f"/api/requirements/{req_id}/plan/messages", json={"content": "hi"})
+    assert r.status_code == 403 and "只有认领人可对话" in r.json()["detail"]
     listed = {r["id"]: r for r in (await client.get("/api/requirements")).json()}
-    assert listed[req_id]["can_open"] is False
+    assert listed[req_id]["can_open"] is True
     assert listed[req_id]["proposer_name"] == "handover-pm" and listed[req_id]["claimant_name"] is None
 
     # 产品（单角色）不能再认领已定稿的需求
     r = await client.post(f"/api/requirements/{req_id}/claim")
     assert r.status_code == 403 and "开发" in r.json()["detail"]
 
-    # 开发能认领，随后产品仍打不开，开发能打开
+    # 开发能认领，随后产品仍可只读、不能对话，开发能打开
     await _as(client, db, "handover-dev")
     r = await client.post(f"/api/requirements/{req_id}/claim")
     assert r.status_code == 200 and r.json()["status"] == "claimed"
@@ -98,7 +100,9 @@ async def test_finalize_hands_over_and_dev_reclaims(client, db, seeded):
     assert listed[req_id]["claimant_name"] == "handover-dev"
 
     await _as(client, db, "handover-pm")
-    assert (await client.get(f"/api/requirements/{req_id}")).status_code == 403
+    assert (await client.get(f"/api/requirements/{req_id}")).status_code == 200
+    r = await client.post(f"/api/requirements/{req_id}/plan/messages", json={"content": "hi"})
+    assert r.status_code == 403 and "只有认领人可对话" in r.json()["detail"]
 
 
 async def test_first_upload_finalizes_and_hands_over(client, db, seeded):
@@ -122,19 +126,32 @@ async def test_first_upload_finalizes_and_hands_over(client, db, seeded):
     assert row.status == "pool" and row.claimant_id is None and row.proposer_id == product_id
 
 
-async def test_only_claimant_can_open_detail(client, db, seeded):
-    """被认领之后只有认领人自己能打开详情；管理员不受限。"""
+async def test_claimed_req_read_only_for_non_claimant(client, db, seeded):
+    """被认领后详情/文档/方案/对话对所有人只读可见；对话与其他写操作仍只认认领人，管理员不受限。"""
     req_id = await _mk_req(client, db, seeded)
+    free = await _mk_req(client, db, seeded, "池中可看")
     await _add_member(db, seeded["group"].id, "owner-pm", ["product"])
     await _add_member(db, seeded["group"].id, "peeker", ["product", "dev"])
 
-    await _as(client, db, "owner-pm")
+    owner = await _as(client, db, "owner-pm")
     assert (await client.post(f"/api/requirements/{req_id}/claim")).status_code == 200
     doc = (await client.post(f"/api/requirements/{req_id}/docs/from-ai", json={"content": "# 需求"})).json()
     assert (await client.get(f"/api/requirements/{req_id}")).status_code == 200
     assert (await client.get(f"/api/requirements/{req_id}/docs/{doc['id']}")).status_code == 200
 
+    # 已确认 / 已上线且由 owner 认领的需求：分别验证建任务与 Bug 反馈的权限
+    confirmed_id = await _mk_req(client, db, seeded, "已确认需求")
+    confirmed = await db.get(Requirement, confirmed_id)
+    confirmed.status = "confirmed"
+    confirmed.claimant_id = owner.id
+    online_id = await _mk_req(client, db, seeded, "已上线需求")
+    online = await db.get(Requirement, online_id)
+    online.status = "online"
+    online.claimant_id = owner.id
+    await db.commit()
+
     await _as(client, db, "peeker")
+    # 只读全部放开
     for path in (
         f"/api/requirements/{req_id}",
         f"/api/requirements/{req_id}/docs",
@@ -142,19 +159,44 @@ async def test_only_claimant_can_open_detail(client, db, seeded):
         f"/api/requirements/{req_id}/docs/{doc['id']}/download",
         f"/api/requirements/{req_id}/plan/messages",
         f"/api/requirements/{req_id}/plan-versions",
+        f"/api/requirements/{req_id}/plan/reviews",
+        f"/api/requirements/{req_id}/bug-rounds",
     ):
         r = await client.get(path)
-        assert r.status_code == 403, (path, r.status_code)
-    # SSE 在建流前就拒，前端才能立刻给出提示而不是干等空流
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app),
-        base_url="http://api.test",
-        headers=client.headers,
-    ) as rc:
-        assert (await rc.get(f"/api/requirements/{req_id}/plan/stream")).status_code == 403
+        assert r.status_code == 200, (path, r.status_code, r.text)
+    listed = {x["id"]: x for x in (await client.get("/api/requirements")).json()}
+    assert listed[req_id]["can_open"] is True
+    assert listed[free]["can_open"] is True
+
+    # 对话仍只认认领人
+    r = await client.post(f"/api/requirements/{req_id}/plan/messages", json={"content": "hi"})
+    assert r.status_code == 403 and "只有认领人可对话" in r.json()["detail"]
+
+    # 其他写操作仍只认认领人
+    files = {"file": ("x.md", b"# x", "text/markdown")}
+    denied = [
+        ("PUT", f"/api/requirements/{req_id}", {"json": {"title": "改名"}}),
+        ("PUT", f"/api/requirements/{req_id}/tags", {"json": {"tags": ["v1"]}}),
+        ("DELETE", f"/api/requirements/{req_id}", {}),
+        ("POST", f"/api/requirements/{req_id}/docs", {"files": files}),
+        ("POST", f"/api/requirements/{req_id}/docs/from-ai", {"json": {"content": "# x"}}),
+        ("POST", f"/api/requirements/{req_id}/docs/{doc['id']}/finalize", {}),
+        ("POST", f"/api/requirements/{req_id}/docs/{doc['id']}/unfinalize", {}),
+        ("DELETE", f"/api/requirements/{req_id}/docs/{doc['id']}", {}),
+        ("POST", f"/api/requirements/{req_id}/plan-versions", {"json": {"content": "# 方案"}}),
+        ("POST", f"/api/requirements/{req_id}/plan-versions/999/finalize", {}),
+        ("POST", f"/api/requirements/{req_id}/plan/attachments", {"files": files}),
+        ("POST", f"/api/requirements/{req_id}/plan/review", {"json": {"mode": "light"}}),
+        ("POST", f"/api/requirements/{req_id}/plan/stop", {}),
+        ("POST", f"/api/requirements/{req_id}/plan/clear", {"json": {"mode": "requirement"}}),
+        ("POST", f"/api/requirements/{confirmed_id}/tasks", {"json": {}}),
+        ("POST", f"/api/requirements/{online_id}/bug-feedback", {"json": {"content": "有 bug"}}),
+    ]
+    for method, path, kw in denied:
+        r = await client.request(method, path, **kw)
+        assert r.status_code == 403, (method, path, r.status_code, r.text)
 
     # 池中未认领的需求谁都能看（不看就没法认领）
-    free = await _mk_req(client, db, seeded, "池中可看")
     assert (await client.get(f"/api/requirements/{free}")).status_code == 200
 
     # 管理员不受限
@@ -162,6 +204,7 @@ async def test_only_claimant_can_open_detail(client, db, seeded):
         r = await ac.post("/api/auth/login", json={"username": "admin", "password": "admin-pass"})
         ac.headers["Authorization"] = f"Bearer {r.json()['token']}"
         assert (await ac.get(f"/api/requirements/{req_id}")).status_code == 200
+        assert (await ac.get(f"/api/requirements/{online_id}")).status_code == 200
 
 
 async def test_upload_doc_needs_claimant_once_claimed(client, db, seeded):

@@ -1025,6 +1025,7 @@ export const en = {
     tabPlan: "Plan",
     noMessages: "No messages yet",
     reqReadonlyNote: "Requirement discussion is finalized and read-only. Switch to Plan to continue chatting.",
+    onlyClaimantChat: "Only the claimant can chat with AI",
     clearConfirm: "Clear the current session?",
     clearDesc: "The chat history will be cleared and the next message starts a new session. Docs and plans are unaffected.",
     clear: "Clear",
