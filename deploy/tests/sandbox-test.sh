@@ -54,6 +54,7 @@ run_deploy() {
     DEPLOY_GIT_SHA=deadbeefcafe DEPLOY_CONF="$sb/no-such.env" \
     FAKE_STATE="$sb/state" \
     FAKE_SKIP_RUNNER="${FAKE_SKIP_RUNNER:-0}" FAKE_EXEC_FAIL="${FAKE_EXEC_FAIL:-}" \
+    FAKE_SKIP_SVC="${FAKE_SKIP_SVC:-}" \
     bash "$REPO/deploy/remote.sh" "$@" >"$sb/log" 2>&1
   echo $?
 }
@@ -137,6 +138,65 @@ sb=$(new_sandbox stale-release)
 rc=$(run_deploy "$sb" --yes)
 check_rc "$rc" 0 "带残留释放文件仍部署成功"
 check_grep "$sb/log" "一致性校验通过" "带残留释放文件仍完成校验"
+
+# 模拟已有运行中的三个容器，sha 均为指定值（用于 --services 部分构建场景）。
+seed_running() {
+  local sb=$1 sha=$2 svc
+  for svc in api runner web; do
+    touch "$sb/state/containers/$svc"
+    printf '%s\n' "$sha" >"$sb/state/sha/$svc"
+  done
+}
+
+echo "== 9. --services web：只构建/重启 web，其余按当前 sha 校验 =="
+sb=$(new_sandbox partial-web)
+seed_running "$sb" 1111111111
+rc=$(run_deploy "$sb" --yes --services web)
+check_rc "$rc" 0 "部分构建成功"
+check_grep "$sb/log" "构建服务: web" "打印构建服务"
+check_grep "$sb/log" "sandbox compose build: web (GIT_SHA=deadbeefcafe)" "只 build web"
+check_grep "$sb/log" "sandbox compose up: -d --no-deps web" "只 up web"
+check_grep "$sb/log" "一致性校验通过（按服务）：api=1111111111 runner=1111111111 web=deadbeefcafe" "按服务校验通过"
+[[ $(cat "$sb/state/sha/api") == 1111111111 && $(cat "$sb/state/sha/web") == deadbeefcafe ]] \
+  && ok "未重建服务镜像未变" || bad "未重建服务镜像未变"
+
+echo "== 10. --services web 但未重建容器缺失：构建前 fail-closed =="
+sb=$(new_sandbox partial-missing)
+seed_running "$sb" 1111111111
+rm -f "$sb/state/containers/api" "$sb/state/sha/api"
+rc=$(run_deploy "$sb" --yes --services web)
+check_rc "$rc" 1 "缺未重建容器时失败"
+check_grep "$sb/log" "未构建 api，但它的容器缺失或没有 VEGA_BUILD_SHA" "指出缺失服务"
+check_no_grep "$sb/log" "sandbox compose build" "失败前不构建"
+[[ $(cat "$sb/state/sha/web") == 1111111111 ]] && ok "失败前未改动 web" || bad "失败前未改动 web"
+
+echo "== 11. --services 非法/空服务名：参数校验失败、不部署 =="
+sb=$(new_sandbox bad-services)
+rc=$(run_deploy "$sb" --yes --services foo)
+check_rc "$rc" 2 "未知服务名退出码 2"
+check_grep "$sb/log" "未知服务: foo" "指出非法服务名"
+rc=$(run_deploy "$sb" --yes --services=)
+check_rc "$rc" 2 "空 --services 退出码 2"
+check_grep "$sb/log" "至少包含一个服务" "指出空服务列表"
+check_no_grep "$sb/log" "部署锁" "参数错误不进入部署"
+
+echo "== 12. --services 部分构建但重建服务校验失败：fail-closed =="
+sb=$(new_sandbox partial-mismatch)
+seed_running "$sb" 1111111111
+FAKE_SKIP_SVC=web
+rc=$(run_deploy "$sb" --yes --services web)
+unset FAKE_SKIP_SVC
+check_rc "$rc" 1 "部分构建校验失败退出"
+check_grep "$sb/log" "web    MISMATCH" "指出 web 不一致"
+check_grep "$sb/log" "expected=deadbeefcafe actual=1111111111" "按服务期望值校验"
+
+echo "== 13. --services dry-run：打印部分校验计划、不获取锁 =="
+sb=$(new_sandbox partial-dry-run)
+rc=$(run_deploy "$sb" --services web)
+check_rc "$rc" 0 "部分 dry-run 成功"
+check_grep "$sb/log" "verify-build-sha.sh 'deadbeefcafe' --expect 'api=<当前值> web=deadbeefcafe runner=<当前值>'" "dry-run 打印 --expect 占位"
+check_grep "$sb/log" "期望 VEGA_BUILD_SHA（按服务）：api=<当前值> web=deadbeefcafe runner=<当前值>" "dry-run 按服务期望列表"
+check_no_grep "$sb/log" "目标机锁已获取" "部分 dry-run 不获取锁"
 
 echo
 printf '通过 %d，失败 %d\n' "$passed" "$failed"

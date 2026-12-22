@@ -4,6 +4,9 @@
 # 防止「api 换了新代码、runner 还是旧镜像」这类交叉/漏构建。
 #
 #   bash deploy/verify-build-sha.sh <期望的短 sha>
+#   bash deploy/verify-build-sha.sh <期望的短 sha> --expect 'api=<sha> web=<sha> runner=<sha>'
+#     --expect 用于只重建部分服务（remote.sh --services）：重建的服务填新 sha，
+#     未重建的服务填它当前运行镜像的 sha；没列出的服务仍按第一个参数的期望校验。
 #
 # 任一容器缺失、docker exec 失败或 sha 不一致：打印 expected/actual 与镜像信息，
 # 以 1 退出（fail-closed）。由 deploy/remote.sh 在 up -d 之后调用。
@@ -14,14 +17,46 @@ cd "$ROOT"
 
 EXPECTED=${1:-}
 if [[ -z $EXPECTED ]]; then
-  echo "用法: bash deploy/verify-build-sha.sh <期望的 git sha>" >&2
+  echo "用法: bash deploy/verify-build-sha.sh <期望的 git sha> [--expect 'api=... web=... runner=...']" >&2
   exit 2
 fi
+shift
+
+EXPECT_MAP=""
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --expect)
+      if [[ $# -lt 2 || -z $2 ]]; then
+        echo "--expect 需要 'api=<sha> web=<sha> runner=<sha>' 形式的参数" >&2
+        exit 2
+      fi
+      EXPECT_MAP=$2
+      shift 2
+      ;;
+    *)
+      echo "未知参数: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+# 取某个服务的期望 sha：--expect 里显式给出的优先，否则用全局 EXPECTED。
+expect_for() {
+  local svc=$1 kv
+  for kv in $EXPECT_MAP; do
+    if [[ $kv == "$svc="* ]]; then
+      printf '%s' "${kv#*=}"
+      return 0
+    fi
+  done
+  printf '%s' "$EXPECTED"
+}
 
 DC="docker compose --profile runner"
 fail=0
 
 for svc in api runner web; do
+  want=$(expect_for "$svc")
   id=$($DC ps -q "$svc" 2>/dev/null | head -n1)
   if [[ -z $id ]]; then
     printf '   %-6s %-9s %s\n' "$svc" MISSING "容器不存在"
@@ -33,10 +68,10 @@ for svc in api runner web; do
   image=$(docker inspect -f '{{.Image}}' "$id" 2>/dev/null | cut -c1-19)
   created=$(docker inspect -f '{{.Created}}' "$id" 2>/dev/null)
   if [[ $rc -ne 0 ]]; then
-    printf '   %-6s %-9s expected=%s 原因=docker exec 失败\n' "$svc" EXECFAIL "$EXPECTED"
+    printf '   %-6s %-9s expected=%s 原因=docker exec 失败\n' "$svc" EXECFAIL "$want"
     fail=1
-  elif [[ $actual != "$EXPECTED" ]]; then
-    printf '   %-6s %-9s expected=%s actual=%s\n' "$svc" MISMATCH "$EXPECTED" "${actual:-<empty>}"
+  elif [[ $actual != "$want" ]]; then
+    printf '   %-6s %-9s expected=%s actual=%s\n' "$svc" MISMATCH "$want" "${actual:-<empty>}"
     fail=1
   else
     printf '   %-6s %-9s %s\n' "$svc" OK "$actual"
@@ -45,9 +80,23 @@ for svc in api runner web; do
 done
 
 if (( fail )); then
-  echo "   校验失败：容器内代码与本次提交（${EXPECTED}）不一致，部署不算完成。" >&2
-  echo "   常见原因：某个镜像没重建（例如 runner 未 build）、或手工 build 时没传 GIT_SHA。" >&2
+  echo "   校验失败：容器内代码与本次部署期望不一致，部署不算完成。" >&2
+  echo "   常见原因：某个镜像没重建（例如 runner 未 build）、或手工 build 时没传 GIT_SHA；" >&2
+  echo "   或 --services 跳过的服务容器已丢失/被替换，请改用全量构建。" >&2
   echo "   修复：GIT_SHA=$EXPECTED docker compose --profile runner build <服务> 后 up -d --no-deps 重建该服务。" >&2
   exit 1
 fi
-echo "   一致性校验通过：api/runner/web 均为 $EXPECTED"
+
+all_same=1
+for svc in api runner web; do
+  [[ $(expect_for "$svc") == "$EXPECTED" ]] || all_same=0
+done
+if (( all_same )); then
+  echo "   一致性校验通过：api/runner/web 均为 $EXPECTED"
+else
+  detail=""
+  for svc in api runner web; do
+    detail+="${detail:+ }$svc=$(expect_for "$svc")"
+  done
+  echo "   一致性校验通过（按服务）：$detail"
+fi

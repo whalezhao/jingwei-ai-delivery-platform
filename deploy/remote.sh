@@ -7,6 +7,7 @@
 #   bash deploy/remote.sh --check          # 只读健康检查（不动服务，不需要 --yes）
 #   bash deploy/remote.sh --rollback       # 预演回滚到上一个版本
 #   bash deploy/remote.sh --rollback --yes # 真正回滚
+#   bash deploy/remote.sh --yes --services web  # 只构建/重启指定服务（api,web,runner 逗号分隔；默认全部）
 #
 # 在 macOS/Linux 本机运行时通过 ssh + rsync 同步源码；直接在目标机上运行时跳过同步。
 #
@@ -54,6 +55,8 @@ conf_value() {
 
 ACTION=deploy
 ASSUME_YES=0
+SERVICES_ARG=""
+SERVICES_SET=0
 
 usage() {
   awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"
@@ -64,11 +67,37 @@ while [[ $# -gt 0 ]]; do
     --check)    ACTION=check ;;
     --rollback) ACTION=rollback ;;
     --yes|-y)   ASSUME_YES=1 ;;
+    --services)
+      [[ $# -ge 2 ]] || { echo "参数 --services 需要一个值（如 api,web）" >&2; exit 2; }
+      SERVICES_ARG=$2; SERVICES_SET=1; shift ;;
+    --services=*) SERVICES_ARG=${1#*=}; SERVICES_SET=1 ;;
     -h|--help)  usage; exit 0 ;;
     *) echo "未知参数: $1" >&2; usage >&2; exit 2 ;;
   esac
   shift
 done
+
+# --services：逗号分隔的服务子集；默认全部。校验后按 api web runner 固定顺序去重。
+SELECTED=()
+if [[ $SERVICES_SET -eq 1 ]]; then
+  for svc in $(printf '%s' "$SERVICES_ARG" | tr ',' ' '); do
+    case $svc in
+      api|web|runner) ;;
+      *) echo "未知服务: ${svc}（可选 api,web,runner）" >&2; exit 2 ;;
+    esac
+  done
+  for svc in api web runner; do
+    for req in $(printf '%s' "$SERVICES_ARG" | tr ',' ' '); do
+      if [[ $req == "$svc" ]]; then SELECTED+=("$svc"); break; fi
+    done
+  done
+  if (( ${#SELECTED[@]} == 0 )); then
+    echo "--services 至少包含一个服务（api,web,runner）" >&2
+    exit 2
+  fi
+else
+  SELECTED=(api web runner)
+fi
 
 # --check 只读，直接执行；部署/回滚默认 dry-run，--yes 才动手。
 DRY_RUN=1
@@ -153,6 +182,20 @@ capture_server() {
   else
     bash -c "$cmd"
   fi
+}
+
+# 读取某服务当前运行容器里的 VEGA_BUILD_SHA（--services 部分重建时校验未重建服务保持不变）。
+service_build_sha() {
+  local svc=$1
+  capture_server "id=\$($DC ps -q $svc 2>/dev/null | head -n1); if [ -n \"\$id\" ]; then docker exec \$id sh -c 'printf %s \"\${VEGA_BUILD_SHA:-}\"'; fi" 2>/dev/null || true
+}
+
+is_selected() {
+  local svc=$1 s
+  for s in "${SELECTED[@]}"; do
+    [[ $s == "$svc" ]] && return 0
+  done
+  return 1
 }
 
 # ---- 部署互斥锁 ----
@@ -308,11 +351,38 @@ preflight() {
 }
 
 deploy() {
-  local ts
+  local ts svc sha partial=0 expect_str=""
   ts=$(date +%Y%m%d-%H%M%S)
+
+  for svc in api web runner; do
+    is_selected "$svc" || partial=1
+  done
 
   step "部署信息"
   note "git sha: ${GIT_SHA:-<未知>}"
+  note "构建服务: ${SELECTED[*]}"
+  if (( partial )); then
+    # 未重建服务按当前容器里的 VEGA_BUILD_SHA 校验，先确认有值再动手（失败前不改任何状态）。
+    if [[ -n $GIT_SHA ]]; then
+      for svc in api web runner; do
+        if is_selected "$svc"; then
+          sha=$GIT_SHA
+        else
+          sha=$(service_build_sha "$svc")
+          if [[ -z $sha ]]; then
+            if [[ $DRY_RUN -eq 1 ]]; then
+              sha="<当前值>"
+            else
+              note "未构建 ${svc}，但它的容器缺失或没有 VEGA_BUILD_SHA；请去掉 --services 做全量构建"
+              exit 1
+            fi
+          fi
+        fi
+        expect_str+="${expect_str:+ }$svc=$sha"
+      done
+    fi
+    note "其余服务保持当前运行版本（--services 只构建/重启上面列出的服务）"
+  fi
   note "开始时间: $(date '+%F %T')"
 
   step "1/7 给当前镜像打回滚 tag（rollback-${ts}）"
@@ -335,19 +405,25 @@ deploy() {
     note "在目标机本机运行，跳过同步（构建 $ROOT 的当前源码）"
   fi
 
-  step "3/7 构建镜像（api web runner，不含 qa/db；GIT_SHA 经 compose build args 注入镜像）"
-  on_server "GIT_SHA='$GIT_SHA' $DC build api web runner"
+  step "3/7 构建镜像（${SELECTED[*]}，不含 qa/db；GIT_SHA 经 compose build args 注入镜像）"
+  on_server "GIT_SHA='$GIT_SHA' $DC build ${SELECTED[*]}"
 
   step "4/7 启动（--no-deps：不启动 db 等依赖，避免与外部数据库冲突）"
-  on_server "$DC up -d --no-deps api runner web"
+  on_server "$DC up -d --no-deps ${SELECTED[*]}"
 
   step "5/7 校验容器内代码与本次提交一致"
   if [[ -z $GIT_SHA ]]; then
     note "未取得本地 git sha（非 git 目录且未设 DEPLOY_GIT_SHA），跳过一致性校验"
   else
-    note "期望 VEGA_BUILD_SHA=$GIT_SHA"
-    on_server "bash deploy/verify-build-sha.sh '$GIT_SHA'" \
-      || { note "容器内代码与本次提交不一致（见上方 expected/actual）；修复后重试，或 --rollback --yes 回滚"; exit 1; }
+    if (( partial )); then
+      note "期望 VEGA_BUILD_SHA（按服务）：$expect_str"
+      on_server "bash deploy/verify-build-sha.sh '$GIT_SHA' --expect '$expect_str'" \
+        || { note "容器内代码与本次提交不一致（见上方 expected/actual）；修复后重试，或 --rollback --yes 回滚"; exit 1; }
+    else
+      note "期望 VEGA_BUILD_SHA=$GIT_SHA"
+      on_server "bash deploy/verify-build-sha.sh '$GIT_SHA'" \
+        || { note "容器内代码与本次提交不一致（见上方 expected/actual）；修复后重试，或 --rollback --yes 回滚"; exit 1; }
+    fi
   fi
 
   step "6/7 等待 api healthy"

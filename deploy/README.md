@@ -43,9 +43,14 @@ bash deploy/remote.sh --yes            # 真正部署
 bash deploy/remote.sh --check          # 只读健康检查，不动服务
 bash deploy/remote.sh --rollback       # 预演回滚到上一个版本
 bash deploy/remote.sh --rollback --yes # 真正回滚
+bash deploy/remote.sh --yes --services web # 只重建/重启指定服务（api,web,runner 逗号分隔）
 ```
 
 也可以直接在目标机上运行（非 macOS 时自动跳过 rsync，构建当前目录的源码）；`DEPLOY_MODE=ssh|local` 可强制模式。
+
+`--services` 只 build/up 列出的服务；未列出的服务保持当前运行容器不动，部署后一致性校验按服务分别比对（重建的服务须等于本次提交，未重建的须等于其当前容器里的 `VEGA_BUILD_SHA`，未重建服务容器缺失会 fail-closed）。只改前端可用 `--services web`；改 `api/`（含 runner 共用代码）用 `--services api,runner`；改 Dockerfile/compose 建议不带 `--services` 全量。默认全量，回滚逻辑不变。
+
+镜像层缓存：各 Dockerfile 的 `ARG GIT_SHA` 已移到依赖层之后，改业务代码不会让 apt/npm/uv/JDTLS 层缓存失效；首次使用新 Dockerfile 需重建一次依赖层，之后每次部署只重建代码层。
 
 ### 部署一致性与互斥
 

@@ -29,6 +29,7 @@ case $sub in
         for svc in "$@"; do
           case $svc in -*) continue ;; esac
           [[ ${FAKE_SKIP_RUNNER:-0} == 1 && $svc == runner ]] && continue
+          [[ ${FAKE_SKIP_SVC:-} == "$svc" ]] && continue
           printf '%s\n' "${GIT_SHA:-}" >"$S/sha/$svc"
         done
         printf 'sandbox compose build: %s (GIT_SHA=%s)\n' "$*" "${GIT_SHA:-}"
