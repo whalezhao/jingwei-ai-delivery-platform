@@ -104,7 +104,7 @@ def _scheduler_wanted() -> bool:
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="Vega 织女", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(title="经纬AI研发交付平台", version="1.0.0", lifespan=lifespan)
     origins, allow_credentials = _cors_config()
     app.add_middleware(
         CORSMiddleware,

@@ -613,7 +613,7 @@ async def _finish_egm_job(db: AsyncSession, task: RunnerTask, body: TaskResultIn
                         source=rep.branch,
                         target=project.default_branch,
                         title=f"docs: EGM bootstrap 生成目录 README（{project.path}）",
-                        description="由 Vega 的 EGM bootstrap 生成，审阅后合入。\n\n🤖 Generated with Vega",
+                        description="由经纬AI研发交付平台的 EGM bootstrap 生成，审阅后合入。\n\n🤖 Generated with 经纬AI研发交付平台",
                         assignee_usernames=reviewers,
                     )
                 rep.mr_url = mr.get("web_url")
@@ -680,7 +680,7 @@ async def _finish_dev_task(db: AsyncSession, task: RunnerTask, body: TaskResultI
                 description=(
                     f"任务 {dev.code}（需求 {req.code}）由 AI 完成。\n\n"
                     f"## 执行计划\n{req.plan_md or '（无）'}\n\n"
-                    "🤖 Generated with Vega"
+                    "🤖 Generated with 经纬AI研发交付平台"
                 ),
                 assignee_usernames=reviewers,
             )
@@ -703,7 +703,7 @@ async def _finish_dev_task(db: AsyncSession, task: RunnerTask, body: TaskResultI
 
 
 def _review_comment(review: MrReview, gate: str) -> str:
-    head = f"🤖 Vega AI 初审 · `{review.head_sha[:8]}` · 结论："
+    head = f"🤖 经纬AI研发交付平台 AI 初审 · `{review.head_sha[:8]}` · 结论："
     if review.verdict == "approve":
         ci = f"待 CI 转绿（{gate.removeprefix('ci:')}）后自动放行" if gate else "已通过或无 CI"
         return f"{head}✅ 可批准\n{review.summary or ''}\n（CI 门禁：{ci}）"

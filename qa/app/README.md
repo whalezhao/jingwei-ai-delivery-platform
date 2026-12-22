@@ -10,8 +10,8 @@ qa-api 的全部 Python 业务实现：FastAPI 装配、ORM 模型、鉴权、�
 - `main.py:lifespan` — 启动时跑 Alembic、检查密钥、启动 `assess_loop` / `cleanup_loop` / `model_health_loop`，关闭时取消并释放 engine。
 - `config.py:Settings` / `get_settings` — 从 `qa/.env` 读取 `VEGA_*` 前缀无关的配置（`database_url`、`vega_secret_key`、`runner_dir`、保留策略、octo、`qa_service_token`）。
 - `db.py:engine` / `SessionLocal` / `get_db` — async SQLAlchemy engine 与会话依赖，`expire_on_commit=False`。
-- `deps.py:parse_token` / `current_person` / `require_system_access` / `require_project_access` / `require_feature_access` / `require_case_access` / `require_task_access` — Vega token 校验与 `view/member/admin` 权限门。
-- `models.py` — 只读 Vega 表（Person、DevGroup、Project、System、SystemOwner、SystemQaOwner、Requirement…）与自有 `qa_*` 表（SystemModelConfig、ProjectEnvironment、Feature、TestCase、TestTask、RunBatch、Run、CaseResult、AiCall、CaseStability、AiCheck、AiTokenUsage、AppSetting、WorkerHeartbeat）。
+- `deps.py:parse_token` / `current_person` / `require_system_access` / `require_project_access` / `require_feature_access` / `require_case_access` / `require_task_access` — 经纬AI研发交付平台 token 校验与 `view/member/admin` 权限门。
+- `models.py` — 只读经纬AI研发交付平台表（Person、DevGroup、Project、System、SystemOwner、SystemQaOwner、Requirement…）与自有 `qa_*` 表（SystemModelConfig、ProjectEnvironment、Feature、TestCase、TestTask、RunBatch、Run、CaseResult、AiCall、CaseStability、AiCheck、AiTokenUsage、AppSetting、WorkerHeartbeat）。
 - `schemas.py` — 全部请求/响应 Pydantic 模型；写模型基类 `In` 使用 `extra="forbid"`。
 - `taskstatus.py:aggregate` / `refresh_task_status` — 任务派生状态的唯一规则与刷新入口。
 - `environments.py` — 项目环境与变量：`ensure_default_environment`、`resolve_run_environments`、`load_environment_variables`、密钥名校验。
@@ -36,7 +36,7 @@ qa-api 的全部 Python 业务实现：FastAPI 装配、ORM 模型、鉴权、�
 
 ## Invariants
 
-- Vega 表只读；只有 `qa_*` 表与 `notify_log` 可写。枚举一律用 text + CHECK，不用 PG 原生 enum [models.py:docstring]。
+- 经纬AI研发交付平台表只读；只有 `qa_*` 表与 `notify_log` 可写。枚举一律用 text + CHECK，不用 PG 原生 enum [models.py:docstring]。
 - `qa_case_results` 的身份是 `(run_id, midscene_document_id, case_index)`，解析必须幂等 upsert [models.py:CaseResult]。
 - 执行域（runs / case_results / ai_calls）是 midscene 产物的可重解析投影，`reparse` 先清空再重建 [models.py:docstring]。
 - `test_task.status` 只能派生：空→draft、任一活跃→running、任一成功→completed、全取消→cancelled、否则 failed [taskstatus.py:aggregate]。

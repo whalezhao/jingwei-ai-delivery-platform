@@ -27,7 +27,7 @@ export function LogoMark({
       height={size}
       viewBox="0 0 24 24"
       role="img"
-      aria-label="经纬"
+      aria-label="经纬AI研发交付平台"
       className={className ? `jw-mark ${className}` : "jw-mark"}
       style={style}
     >

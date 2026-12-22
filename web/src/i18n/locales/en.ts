@@ -4,9 +4,9 @@ import type { zh } from "./zh";
 /** English mirror of the Chinese source; compile-time shape parity via satisfies. */
 export const en = {
   app: {
-    brand: "JINGWEI",
+    brand: "JINGWEI AI R&D Delivery Platform",
     name: "AI R&D Delivery Platform",
-    title: "JINGWEI · AI R&D Delivery Platform",
+    title: "JINGWEI AI R&D Delivery Platform",
     tagline: "Weave work into release.",
     taglineDesc:
       "Requirement, plan, code, review, test, merge — one thread runs through it all.",

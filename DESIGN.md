@@ -1,6 +1,6 @@
-# 经纬 · 研发交付系统 · 技术选型与设计方案（v3）
+# 经纬AI研发交付平台 · 技术选型与设计方案（v3）
 
-> 系统定名：**经纬 / JINGWEI**（原名 Vega / 织女星）。「经」是流程与标准，「纬」是每一条需求；仓库/目录/服务名仍统一用 `vega`（vega-api / vega-web / vega-runner）。
+> 系统定名：**经纬AI研发交付平台**（英文 JINGWEI AI R&D Delivery Platform；原名 Vega / 织女星）。「经」是流程与标准，「纬」是每一条需求；仓库/目录/服务名仍统一用 `vega`（vega-api / vega-web / vega-runner）。
 >
 > 目标：一套承接「人员 → 研发组 → 项目 → 需求 → 计划 → AI 开发任务 → MR → CI → 通知」全流程的服务化系统，替换目前散落在 Hermes cron 里的脚本化自动化。
 >
@@ -309,7 +309,7 @@ runner 侧（领到 dev_task 后）：
   `task_progress`（携带 tool_use_id/description/subagent_type/usage）即**子代理
   实时进展**，按 tool_use_id 分组就是会话树的子节点（主 agent 开的每个子会话一行）。
 - **需求对话页 = Ant Design X 全家桶**（/reqs/{id}）：Bubble.List 每项用足
-  avatar（用户/Vega AI 头像）、header（署名）、messageRender（Markdown 渲染）、
+  avatar（用户/经纬AI研发交付平台 AI 头像）、header（署名）、messageRender（Markdown 渲染）、
   typing（流式回复打字机）、loadingRender（等待首字节的骨架加载泡）；过程区 =
   可折叠思考块（live token 计量 / 已思考）+ 子代理进展行（Explore · 描述 ·
   N 工具 · token 数，活跃行呼吸点）+ ThoughtChain 工具链；顶部「已引入」文件卡片

@@ -2,7 +2,7 @@
 
 ## System Overview
 
-独立测试服务（`qa-api` + `qa-worker`），与 vega 共库但只拥有 `qa_*` 表。职责链是：Vega web/部署事件创建任务与批次 → API 落 `qa_runs` 队列 → 独立 worker 认领并启动 midscene + Chromium 执行 YAML 用例 → 解析产物写回 `qa_case_results` / `qa_ai_calls` → 生成报告并 octo 通知。认证不建本地用户体系，只校验 Vega 签发的 HMAC token。
+独立测试服务（`qa-api` + `qa-worker`），与 vega 共库但只拥有 `qa_*` 表。职责链是：经纬AI研发交付平台 web/部署事件创建任务与批次 → API 落 `qa_runs` 队列 → 独立 worker 认领并启动 midscene + Chromium 执行 YAML 用例 → 解析产物写回 `qa_case_results` / `qa_ai_calls` → 生成报告并 octo 通知。认证不建本地用户体系，只校验经纬AI研发交付平台签发的 HMAC token。
 
 服务入口是 `app/main.py`（uvicorn）与 `worker.py`（必须独立进程，不能用 `--reload`）。
 
@@ -18,8 +18,8 @@
 
 ## Invariants
 
-- 与 Vega 共库：`person` / `dev_group` / `dev_system` / `requirement` / `project` 只读，写操作只允许 `qa_*` 表以及 Vega 的 `notify_log` [app/models.py:docstring]。
-- `VEGA_SECRET_KEY` 必须与 Vega 完全一致：token 格式 `person_id.exp.sig`，签名是 `HMAC-SHA256(key, "pid.exp")[:32]` [app/deps.py:parse_token]。
+- 与经纬AI研发交付平台共库：`person` / `dev_group` / `dev_system` / `requirement` / `project` 只读，写操作只允许 `qa_*` 表以及经纬AI研发交付平台的 `notify_log` [app/models.py:docstring]。
+- `VEGA_SECRET_KEY` 必须与经纬AI研发交付平台完全一致：token 格式 `person_id.exp.sig`，签名是 `HMAC-SHA256(key, "pid.exp")[:32]` [app/deps.py:parse_token]。
 - schema 的唯一来源是 Alembic `migrations/versions`，启动时自动 `upgrade head`，不使用 `create_all`；版本表隔离为 `qa_alembic_version` [app/migrate.py:run_migrations] [migrations/env.py:VERSION_TABLE]。
 - `test_task.status` 是派生值，只能由 `app/taskstatus.py:aggregate` 从 run 状态重算，禁止单独维护 [app/taskstatus.py:aggregate]。
 - 执行前必须校验每个系统都已配置模型（`model_name/base_url/api_key`），没有全局兜底模型；未配置直接拒绝执行 [app/modelconfig.py:assert_systems_configured]。
@@ -44,7 +44,7 @@
 - API 与 worker 是两个进程：worker 不并入 uvicorn，也不在 `--reload` 下运行 [CLAUDE.md]。
 - 用例按系统拆分执行：YAML 与 BASE_URL 都是系统级，跨系统任务必须拆 run [app/api/task_common.py:resolve_run_groups]。
 - 报告与截图属于执行产物，可重新解析（`reparse`）重建数据库投影 [app/models.py:docstring]。
-- 部署触发测试通过 Vega 共享密钥校验（`X-Vega-Service`），同名 `(deploy_event_id, requirement_id)` 只允许一个任务 [app/api/requirement_tests.py:internal_run_requirement_test] [migrations/versions/qa0005_deploy_trigger.py]。
+- 部署触发测试通过经纬AI研发交付平台共享密钥校验（`X-Vega-Service`），同名 `(deploy_event_id, requirement_id)` 只允许一个任务 [app/api/requirement_tests.py:internal_run_requirement_test] [migrations/versions/qa0005_deploy_trigger.py]。
 
 ## Global Side Effects
 

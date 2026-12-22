@@ -353,7 +353,7 @@ function AvatarMenu({
             {user}
           </div>
           <div className="text-[11px] text-muted-foreground">
-            {t("app.name")}
+            {t("app.brand")}
           </div>
         </div>
         <div className="pt-1">
@@ -443,7 +443,7 @@ function Shell() {
     >
       <AnimatedSidebar
         collapsible="icon"
-        ariaLabel={t("app.name")}
+        ariaLabel={t("app.brand")}
         panelClassName="bg-[#FBFAF6]"
       >
         <AnimatedSidebarHeader className="px-3 pb-1 pt-3">

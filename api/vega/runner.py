@@ -116,7 +116,7 @@ LIGHT_REVIEW_PROMPT = """你是资深架构评审，只做一轮设计评审（�
 - …
 """
 
-EGM_REVIEW_RULES = """[Vega 无头运行适配]
+EGM_REVIEW_RULES = """[经纬AI研发交付平台无头运行适配]
 1) 执行 preset 1（uninterrupted）：五个阶段一次跑完，全程不要向用户提问——这是无头运行，没有人能回答。
 2) 设计文档：{target}。代码库检出如下，需要核对实现时逐个读：
 {repo}
@@ -127,13 +127,13 @@ EGM_REVIEW_RULES = """[Vega 无头运行适配]
 5) 最后必须产出 consolidated_review_report.md（写在产物目录）。
 6) 任何评委读不到 persona / 标准 / 上下文时，按 EGM 规则如实报「未完成评审」，不要编造结论。"""
 
-EGM_DRIFT_RULES = """[Vega 无头运行适配]
+EGM_DRIFT_RULES = """[经纬AI研发交付平台无头运行适配]
 1) 设计文档目录：{target}。代码库当前检出在 {repo}，设计里的文件/符号都在这个目录下找。
 2) 报告写到产物目录 {art}，不要写进代码库；代码库只读，不要修改、不要 commit、不要 push。
 3) 无头运行，没有人能回答提问，也不要建议「补链接」之类的后续动作，直接把差异写进报告。
 4) 只报差异；完全一致就写 "No drift detected."。"""
 
-EGM_BOOTSTRAP_RULES = """[Vega 无头运行适配]
+EGM_BOOTSTRAP_RULES = """[经纬AI研发交付平台无头运行适配]
 1) 目标根目录：{target}（就是当前检出目录本身）。
 2) 目录清单已由平台预扫描确认未超过 15 个子目录，不会再有人回答范围问题，直接按整棵树执行。
 3) 产物就是目标目录下的 README.md 文件，直接写进当前检出；平台会把它提交成独立分支并开 MR，不要自己 commit / push。
@@ -1101,7 +1101,7 @@ class Runner:
             base_ref, base_is_tag = _resolve_base_ref(git_dir, base)
             _git("--git-dir", git_dir, "worktree", "add", "--detach", str(wt), base_ref)
 
-        _git("config", "user.name", "Vega Agent", cwd=str(wt))
+        _git("config", "user.name", "经纬AI研发交付平台 Agent", cwd=str(wt))
         _git("config", "user.email", "vega@runner.local", cwd=str(wt))
         cache_env = self._dev_cache_env(wd)
         # 仓库自带 .pre-commit-config.yaml 时先装 hooks：commit-msg / pre-commit 这些规则
@@ -1502,7 +1502,7 @@ class Runner:
                 raise RuntimeError(
                     f"顶层子目录 {len(dirs)} 个，超过 EGM 上限 {EGM_BOOTSTRAP_MAX_DIRS}，请先缩小范围再跑"
                 )
-            _git("config", "user.name", "Vega Agent", cwd=str(wt))
+            _git("config", "user.name", "经纬AI研发交付平台 Agent", cwd=str(wt))
             _git("config", "user.email", "vega@runner.local", cwd=str(wt))
             prompt = f"/egm:egm-bootstrap {wt}\n\n" + EGM_BOOTSTRAP_RULES.format(target=wt, repo=wt, art=art)
             args = egm_job_args(gen_session_id(), str(art), work_dir=str(wt))

@@ -2,7 +2,7 @@
 
 ## Overview
 
-qa-api 的全部 HTTP 路由，按领域拆成独立 `APIRouter`，统一在 `app/main.py` 注册。所有 `/api/*` 路由都要求 Vega Bearer token；权限级别为 `view`（只读）/ `member`（写）/ `admin`（删除与全局配置）。`/reports/*` 是报告静态资源，`/internal/*` 只认共享服务密钥。
+qa-api 的全部 HTTP 路由，按领域拆成独立 `APIRouter`，统一在 `app/main.py` 注册。所有 `/api/*` 路由都要求经纬AI研发交付平台 Bearer token；权限级别为 `view`（只读）/ `member`（写）/ `admin`（删除与全局配置）。`/reports/*` 是报告静态资源，`/internal/*` 只认共享服务密钥。
 
 ## Interface
 

@@ -2,7 +2,7 @@
 
 ## Overview
 
-The Python deployment unit of the 经纬 platform. One package (`vega`) ships two
+The Python deployment unit of the JINGWEI AI R&D Delivery Platform. One package (`vega`) ships two
 entry points: the FastAPI service `vega.main:app` (vega-api) and the long-polling
 runner `python -m vega.runner` (vega-runner). The root of this directory holds
 only build manifests, container definitions and runner prompt/config; all

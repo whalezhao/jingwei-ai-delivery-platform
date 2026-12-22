@@ -1,4 +1,4 @@
-# 经纬 · JINGWEI — AI 研发交付平台
+# 经纬AI研发交付平台
 
 [English](README.en.md) | 简体中文
 
@@ -117,7 +117,7 @@ docker compose up -d --build
 
 ## System Overview
 
-经纬是一套「人员 → 研发组 → 项目 → 需求 → 方案 → AI 开发任务 → MR → CI → 合入 → 功能测试 → 通知」的服务化交付系统。运行时由四个可独立部署的单元组成：`vega-api`（FastAPI 状态机与调度）、`vega-runner`（长轮询领任务、驱动 `claude -p`）、`vega-web`（React 工作台）、`qa-api` + `qa-worker`（独立测试服务）。所有 LLM 流量统一经 agent-memory proxy 出口，GitLab 与 octo 是外部事实源与通知通道。各单元的契约见下方子目录链接；整体架构图与组件技术栈见上文「架构」。
+经纬AI研发交付平台是一套「人员 → 研发组 → 项目 → 需求 → 方案 → AI 开发任务 → MR → CI → 合入 → 功能测试 → 通知」的服务化交付系统。运行时由四个可独立部署的单元组成：`vega-api`（FastAPI 状态机与调度）、`vega-runner`（长轮询领任务、驱动 `claude -p`）、`vega-web`（React 工作台）、`qa-api` + `qa-worker`（独立测试服务）。所有 LLM 流量统一经 agent-memory proxy 出口，GitLab 与 octo 是外部事实源与通知通道。各单元的契约见下方子目录链接；整体架构图与组件技术栈见上文「架构」。
 
 ## Local Interface & Invariants
 
@@ -132,7 +132,7 @@ docker compose up -d --build
 ## Subdirectories & System Boundaries
 
 - [api/README.md](api/README.md) — FastAPI 服务与 runner 两个入口、镜像构建、依赖与不变量；包内契约见 [api/vega/README.md](api/vega/README.md)，路由层见 [api/vega/routers/README.md](api/vega/routers/README.md)。
-- [qa/README.md](qa/README.md) — 独立测试服务：队列、worker、模型门禁、与 Vega 共库的边界。
+- [qa/README.md](qa/README.md) — 独立测试服务：队列、worker、模型门禁、与经纬AI研发交付平台共库的边界。
 - [web/README.md](web/README.md) — Vite/React SPA、同源代理约定与构建门；源码契约见 [web/src/README.md](web/src/README.md)。
 - [deploy/README.md](deploy/README.md) — 部署手册、nginx 反代与数据库/卷约定；迁移脚本契约见 [deploy/migrations/README.md](deploy/migrations/README.md)。
 - `docs/` — 对外介绍页与汇报材料，无代码契约；`data/` — 本地 SQLite/备份等运行时数据，不入契约。
@@ -145,11 +145,11 @@ docker compose up -d --build
 - 任务与需求都有显式状态机，终态只由后端推进；runner 回传事件全量落库，前端只读投影。
 - GitLab 13.12 的 webhook 是全局单址，按 `X-Gitlab-Token` 与组 secret 识别研发组；merge 事件不可信，由 `merge_poll` 轮询兜底。
 - 自动合入 fail-closed：项目未配置放行前缀时绝不自动合入，冲突必须通知人处理。
-- QA 与 Vega 共库但只写 `qa_*` 表与 `notify_log`，其余业务表只读；schema 只由 Alembic 迁移推进。
+- QA 与经纬AI研发交付平台共库但只写 `qa_*` 表与 `notify_log`，其余业务表只读；schema 只由 Alembic 迁移推进。
 
 ## Global Side Effects
 
-- 共享 PostgreSQL：Vega 业务表、QA 的 `qa_*` 表与 `notify_log` 同库；迁移会改动共享实例。
+- 共享 PostgreSQL：经纬AI研发交付平台业务表、QA 的 `qa_*` 表与 `notify_log` 同库；迁移会改动共享实例。
 - 外部系统：GitLab（分支、MR、CI）、octo 群（通知与 @ 人）、agent-memory proxy（LLM 与会话记忆）、CRG 嵌入服务（代码图谱向量）。
 - Runner 节点：在宿主机/worktree 写代码、推分支、创建 MR；容器卷保存 claude 配置、工作区与产物。
 - 通知失败只落 `notify_log.ok=false`，不回滚业务状态。

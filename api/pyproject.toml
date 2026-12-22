@@ -1,7 +1,7 @@
 [project]
 name = "vega-api"
 version = "1.0.0"
-description = "织女 · 研发流程自动化系统（api + runner 同仓两入口）"
+description = "经纬AI研发交付平台（api + runner 同仓两入口）"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",

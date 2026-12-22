@@ -71,7 +71,7 @@ async def lifespan(app: FastAPI):
     await asyncio.to_thread(run_migrations)
     s = get_settings()
     if len(s.vega_secret_key) < 32:
-        log.warning("VEGA_SECRET_KEY 未设置或过短，Vega token 将无法校验")
+        log.warning("VEGA_SECRET_KEY 未设置或过短，经纬AI研发交付平台 token 将无法校验")
     if s.environment_secret_key == "dev-environment-key-change-me":
         log.warning("未设置 ENVIRONMENT_SECRET_KEY，正在使用开发默认值")
     # AI 评估：worker 只入队，这里轮询认领、调模型
@@ -93,7 +93,7 @@ async def lifespan(app: FastAPI):
     await engine.dispose()
 
 
-app = FastAPI(title="Vega QA", lifespan=lifespan)
+app = FastAPI(title="经纬AI研发交付平台 QA", lifespan=lifespan)
 
 _origins = [item.strip() for item in get_settings().cors_origins.split(",") if item.strip()]
 

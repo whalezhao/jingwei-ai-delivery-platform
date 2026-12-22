@@ -1184,7 +1184,7 @@ def compose_report(a: dict, parsed: dict, meta: dict | None = None) -> str:
     target = meta.get("base") or mr.get("target_branch") or ""
     sha = str(mr.get("sha") or "")
 
-    lines = ["# 🤖 Vega AI MR 评审报告", ""]
+    lines = ["# 🤖 经纬AI研发交付平台 AI MR 评审报告", ""]
     lines.append(f"> **MR**：{mr_label}{mr.get('title') or ''}")
     lines.append(
         f"> **提交**：`{sha[:8]}` · `{mr.get('source_branch') or ''}` → `{target}` · "

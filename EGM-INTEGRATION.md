@@ -1,14 +1,14 @@
-# Vega × EGM 集成方案
+# 经纬AI研发交付平台 × EGM 集成方案
 
-> 目标：把 [google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model)（Apache-2.0）的**全部 7 个技能**接进 Vega 的「需求 → 方案 → 开发 → 评审 → 合入」链路，而不是只在聊天框里多一个 `/egm-draft`。
+> 目标：把 [google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model)（Apache-2.0）的**全部 7 个技能**接进经纬AI研发交付平台的「需求 → 方案 → 开发 → 评审 → 合入」链路，而不是只在聊天框里多一个 `/egm-draft`。
 >
-> 本文基于 EGM `main` 分支的实际 SKILL.md / 插件清单，以及 Vega 当前实现（`api/vega/runner.py`、`claude.py`、`routers/requirements.py`）。文中标 **[待验证]** 的条目是没有在真实 runner 上实测过的假设，落地前必须先用第 7 节的 spike 确认。
+> 本文基于 EGM `main` 分支的实际 SKILL.md / 插件清单，以及经纬AI研发交付平台当前实现（`api/vega/runner.py`、`claude.py`、`routers/requirements.py`）。文中标 **[待验证]** 的条目是没有在真实 runner 上实测过的假设，落地前必须先用第 7 节的 spike 确认。
 
 ---
 
 ## 0. 结论
 
-EGM 不是一个「更会写文档的提示词」，而是一套**用零上下文子代理做对抗性评审**的流程。Vega 里唯一缺的正是这一环：现在的方案由人和同一个 AI 对话定稿，评审只有 MR 阶段的一次**代码 diff 初审**，没有任何人对**设计本身**做独立审查。
+EGM 不是一个「更会写文档的提示词」，而是一套**用零上下文子代理做对抗性评审**的流程。经纬AI研发交付平台里唯一缺的正是这一环：现在的方案由人和同一个 AI 对话定稿，评审只有 MR 阶段的一次**代码 diff 初审**，没有任何人对**设计本身**做独立审查。
 
 因此集成的主线是：
 
@@ -17,7 +17,7 @@ EGM 不是一个「更会写文档的提示词」，而是一套**用零上下�
 3. **代码库上下文**（bootstrap）与**设计-代码漂移报告**（drift）作为项目级周期任务；
 4. EGM 插件随代理镜像分发，仅 EGM 任务加载，不污染普通开发/初审会话。
 
-EGM 是 Apache-2.0，Vega 是 MIT：插件原样 vendor 到独立目录、保留 LICENSE 与版权头即可，两边许可不冲突。
+EGM 是 Apache-2.0，经纬AI研发交付平台是 MIT：插件原样 vendor 到独立目录、保留 LICENSE 与版权头即可，两边许可不冲突。
 
 ---
 
@@ -45,7 +45,7 @@ EGM 是 Apache-2.0，Vega 是 MIT：插件原样 vendor 到独立目录、保留
 
 ---
 
-## 2. Vega 现状与缺口
+## 2. 经纬AI研发交付平台现状与缺口
 
 现有链路（`api/vega/routers/requirements.py`、`runner.py`）：
 
@@ -64,13 +64,13 @@ EGM 是 Apache-2.0，Vega 是 MIT：插件原样 vendor 到独立目录、保留
 | 方案没有独立评审 | 定稿即派发；只有 MR 阶段看 diff | review 的零上下文 5 阶段评审 + resolve 修复轮 |
 | 设计与代码会脱节 | 无任何机制 | drift-report 周期比对 |
 
-**EGM 不替代 Vega 的 MR 初审**：MR 初审看的是代码 diff 与事实，EGM 没有代码评审技能，别硬套。
+**EGM 不替代经纬AI研发交付平台的 MR 初审**：MR 初审看的是代码 diff 与事实，EGM 没有代码评审技能，别硬套。
 
 ---
 
 ## 3. 总体设计
 
-四层，逐层复用 Vega 已有机制：
+四层，逐层复用经纬AI研发交付平台已有机制：
 
 ```
 ┌─ 供给层 ────────────────────────────────────────────────┐
@@ -90,7 +90,7 @@ EGM 是 Apache-2.0，Vega 是 MIT：插件原样 vendor 到独立目录、保留
 └─────────────────────────────────────────────────────────┘
 ```
 
-设计原则：**方案仍然是「人拍板才成版」**（Vega 现有规则），EGM 只负责把材料做厚、把问题挑出来。
+设计原则：**方案仍然是「人拍板才成版」**（经纬AI研发交付平台现有规则），EGM 只负责把材料做厚、把问题挑出来。
 
 ---
 
@@ -100,14 +100,14 @@ EGM 是 Apache-2.0，Vega 是 MIT：插件原样 vendor 到独立目录、保留
 
 - 触发：方案讨论页的「先头脑风暴」按钮，或用户第一句就带 `/egm:egm-brainstorm`。
 - 运行：沿用 `plan_turn`，`mode=plan`，payload 加 `egm_skill="brainstorm"`；首轮 prompt 前置 `/egm:egm-brainstorm <需求标题+描述>`。
-- 交互：EGM 要求多轮开放式提问（禁止选择题），正好对上 Vega「一条用户消息 = 一轮 claude -p」的节奏；用户直接在聊天框回。
+- 交互：EGM 要求多轮开放式提问（禁止选择题），正好对上经纬AI研发交付平台「一条用户消息 = 一轮 claude -p」的节奏；用户直接在聊天框回。
 - 产物：`concepts_brief.md` 写到 artifact 目录，回合结束后 runner 读回内容，前端展示为「概念稿」卡片，可一键「据此起草设计」。
 
 ### 4.2 `egm-draft` — 方案讨论的「设计」阶段
 
 - 触发：概念稿卡片的「起草设计」，或方案页的「EGM 设计模式」开关。
 - 运行：同 `plan_turn`；首轮 prompt 前置 `/egm:egm-draft <concepts_brief 路径>`。
-- 分章节确认：EGM 每写完一节就停下等确认 —— Vega 天然支持（每轮一个 user message）。前端把「批准本节 / 要求修改」做成两个快捷回复，省得手打。
+- 分章节确认：EGM 每写完一节就停下等确认 —— 经纬AI研发交付平台天然支持（每轮一个 user message）。前端把「批准本节 / 要求修改」做成两个快捷回复，省得手打。
 - 产物：`design_draft.md` 每轮被整体改写；runner 每轮结束读回全文，生成一个 **候选** PlanVersion（不自动定稿），沿用现有「采用此方案」按钮。
 - 兼容：非 EGM 模式完全不变，仍走 `<!-- vega:plan:begin -->` 标记。
 
@@ -115,10 +115,10 @@ EGM 是 Apache-2.0，Vega 是 MIT：插件原样 vendor 到独立目录、保留
 
 - 触发：方案卡片上的「Goldfish 评审」。
 - 运行：**新 runner 任务类型 `egm_review`**，不进 plan 会话（评审必须零上下文，进已有会话就毁了前提）。
-- prompt：`/egm:egm-review <design 绝对路径> --step uninterrupted` + Vega 适配段（产物目录、只读要求、上下文清单）。`uninterrupted` = preset 1，一口气跑完 5 阶段，不做人工检查点——检查点交给 Vega 的 UI。
+- prompt：`/egm:egm-review <design 绝对路径> --step uninterrupted` + 经纬AI研发交付平台适配段（产物目录、只读要求、上下文清单）。`uninterrupted` = preset 1，一口气跑完 5 阶段，不做人工检查点——检查点交给经纬AI研发交付平台的 UI。
 - 权限：`Read,Grep,Glob,LS,Agent`，**不加写权限、不用 `--dangerously-skip-permissions`**（EGM 明确要求评委只读；写权限只给 artifact 目录）。
 - 产物：`consolidated_review_report.md` → 新表 `PlanReview.report_md`，前端按 finding 列表展示（若报告里带 JSON 块则结构化，否则原样 Markdown）。
-- 失败语义：评委会在读不到 persona/standard 时自报「未完成评审」——Vega 把这种结果记 `status=incomplete`，不当作「通过」。
+- 失败语义：评委会在读不到 persona/standard 时自报「未完成评审」——经纬AI研发交付平台把这种结果记 `status=incomplete`，不当作「通过」。
 
 ### 4.4 `egm-review-loop` — 评审的底层驱动 / 高级入口
 
@@ -228,7 +228,7 @@ class EgmReport(Base):
 | **CLI 版本** | `omitClaudeMd` 需要 Claude Code ≥ 2.1.271 | Dockerfile 固定 `@anthropic-ai/claude-code@<版本>`，不做 latest 漂移 |
 | **成本与时长** | 一次完整评审 ≈ 30 次子代理调用，27B 本地推理可能 10–40 分钟 | 队列低优先级、可停止（复用现有 stop 机制）、UI 显示阶段进度；提供「只跑单维度」的省 token 入口 |
 | **上游漂移** | vendor 的副本会过期 | 记录上游 commit sha + 版本号；升级走一次 PR，不自动跟随 |
-| **许可** | EGM 是 Apache-2.0，Vega 是 MIT | 独立目录保留 `LICENSE`、版权头与 NOTICE；不把 EGM 代码混进 Vega 源文件 |
+| **许可** | EGM 是 Apache-2.0，经纬AI研发交付平台是 MIT | 独立目录保留 `LICENSE`、版权头与 NOTICE；不把 EGM 代码混进经纬AI研发交付平台源文件 |
 
 **验证方式（不是「跑通测试」就算完）**：
 1. 单元层：`api/tests` 加 `egm_plan_args` / `egm_review_args` 的 argv 断言、artifact 目录越界写的失败用例；
@@ -264,7 +264,7 @@ class EgmReport(Base):
 ## 9. 明确不做
 
 - **不替换 MR 代码初审**：EGM 没有代码评审技能，硬套只会得到一份没有 diff 依据的空泛意见。
-- **不让 AI 自动定稿方案**：EGM 的分章节确认门、resolve 的 ESCALATE，最终都由人拍板——这与 Vega 现有「人点采用才成版」一致。
+- **不让 AI 自动定稿方案**：EGM 的分章节确认门、resolve 的 ESCALATE，最终都由人拍板——这与经纬AI研发交付平台现有「人点采用才成版」一致。
 - **不自动合并 bootstrap 产物**：README 树会改动大量文件，必须走 MR。
 - **不把 EGM 技能装进全局会话**：避免每个开发任务都背着七个技能的上下文。
 - **不跟进上游自动升级**：固定 sha，人工评审后升级。

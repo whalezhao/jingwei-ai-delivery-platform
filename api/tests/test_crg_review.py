@@ -216,7 +216,7 @@ def test_compose_report_merges_ai_issues_sorted_with_source():
         ],
     }
     report = cr.compose_report(a, parsed, {"mr": {"iid": 9, "title": "fix auth", "sha": "deadbeef", "source_branch": "f", "target_branch": "master"}, "base": "master", "project_path": "p/backend"})
-    assert report.startswith("# 🤖 Vega AI MR 评审报告")
+    assert report.startswith("# 🤖 经纬AI研发交付平台 AI MR 评审报告")
     assert "⚠️ 需修改（modify）" in report
     assert "绕过校验" in report and "来源：AI 评审" in report
     # 高严重度 AI 问题应排在低严重度之前

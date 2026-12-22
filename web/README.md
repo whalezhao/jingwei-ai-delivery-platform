@@ -1,8 +1,8 @@
-# vega-web (经纬前端 SPA)
+# vega-web (JINGWEI AI R&D Delivery Platform front-end SPA)
 
 ## Overview
 
-Single-page front end for the JINGWEI / 经纬 platform (repo and service names
+Single-page front end for the JINGWEI AI R&D Delivery Platform (repo and service names
 still say vega). Vite + React 19 + Tailwind v4, built as static assets and served
 by nginx. The app talks to vega-api through same-origin paths; qa-api is reached
 through `VITE_QA_API_BASE` (empty means same origin). All page, component, i18n

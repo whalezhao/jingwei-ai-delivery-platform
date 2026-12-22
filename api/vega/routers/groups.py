@@ -294,7 +294,7 @@ async def octo_test(
 ) -> dict:
     """发一条测试消息验证本组 bot 通道（组 token 优先，未配则全局）。"""
     group = await _get_group(db, group_id)
-    ok = await notify(db, group, f"✅ Vega 测试消息：研发组「{group.name}」bot 通道正常", reason="octo_test")
+    ok = await notify(db, group, f"✅ 经纬AI研发交付平台测试消息：研发组「{group.name}」bot 通道正常", reason="octo_test")
     return {"ok": ok, "dedicated": bool(group.octo_bot_token_enc)}
 
 

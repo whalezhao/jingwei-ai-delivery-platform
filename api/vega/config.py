@@ -1,4 +1,4 @@
-"""织女全局配置（环境变量前缀 VEGA_，见 pydantic-settings）。"""
+"""经纬AI研发交付平台全局配置（环境变量前缀 VEGA_，见 pydantic-settings）。"""
 
 from functools import lru_cache
 

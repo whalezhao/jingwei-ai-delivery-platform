@@ -348,7 +348,7 @@ async def _sync_gitlab_people(db: AsyncSession, group: DevGroup) -> tuple[int, i
 
 
 async def sync_members_and_match(db: AsyncSession, group: DevGroup) -> dict:
-    """三方对配：Vega 用户（手工 + GitLab 建档）↔ GitLab 账号（权威身份）↔ octo 群成员（仅人类，bot 已滤）。
+    """三方对配：经纬AI研发交付平台用户（手工 + GitLab 建档）↔ GitLab 账号（权威身份）↔ octo 群成员（仅人类，bot 已滤）。
     对配后群里仍未被认领的人自动建档兜底。"""
     members, m_err = await octo.agroup_members_ex(
         group.octo_group_no or "",

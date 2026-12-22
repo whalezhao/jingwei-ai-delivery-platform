@@ -2,7 +2,7 @@
 
 ## Overview
 
-`api/vega` 是经纬 / JINGWEI（仓库名沿用 vega）API 与 runner 的同包实现：FastAPI 应用负责
+`api/vega` 是经纬AI研发交付平台（JINGWEI，仓库名沿用 vega）API 与 runner 的同包实现：FastAPI 应用负责
 需求、方案会话、开发任务、MR 评审/自动放行、代码统计、定时任务与通知；`runner.py` 是另一入口，
 在独立节点上长轮询领任务并本地执行 `claude -p`。队列直接落在数据库表 `runner_task`，不引入
 MQ；所有 LLM 流量经 agent-memory proxy。`routers/` 只做 HTTP 适配与编排，业务实现集中在本层。

@@ -178,7 +178,7 @@ LoopForge 到 code review / PR 为止。我们的链路是 **需求 → 方案 �
 | 方向 | 现状 |
 | --- | --- |
 | 多 agent 编排 | 它的「角色群协作」已退役；我们只有 Claude 子代理。双方都没有真正的多 agent 协议 |
-| 成本核算 | QA 侧有 token 流水与月配额；Vega 侧只展示上下文用量，无按任务成本 |
+| 成本核算 | QA 侧有 token 流水与月配额；经纬AI研发交付平台侧只展示上下文用量，无按任务成本 |
 | 需求/文档级 RAG | LoopForge 的知识库未联调；我们有 AM 记忆与 code graph，但需求文档仍是整段注入，没有做检索 |
 | 完整 DAG DSL | 我们**不建议**引入：流程稳定、参与方固定，改成可编排只会把复杂度转嫁给使用者 |
 
@@ -188,7 +188,7 @@ LoopForge 到 code review / PR 为止。我们的链路是 **需求 → 方案 �
 
 | 优先级 | 动作 | 为什么现在做 | 估时 |
 | --- | --- | --- | --- |
-| P0 | 安全：每任务独立 HOME + `git` 报错抹 token（已修）+ QA 侧 `api_key` 加密对齐 Vega | 这是真实风险，不是架构问题 | 1 天 |
+| P0 | 安全：每任务独立 HOME + `git` 报错抹 token（已修）+ QA 侧 `api_key` 加密对齐经纬AI研发交付平台 | 这是真实风险，不是架构问题 | 1 天 |
 | P1 | MR head SHA 校验 | 堵住「评审被追加提交绕过」，改动最小 | 0.5 天 |
 | P2 | 「打回方案」+ 返工上限 | 让错误能在正确的层被修正，而不是重跑同一个任务 | 1\~2 天 |
 | P3 | 运行快照（模型/prompt/参数） | 让历史结果可解释，为后续 A/B 打底 | 0.5 天 |
@@ -215,5 +215,5 @@ LoopForge 到 code review / PR 为止。我们的链路是 **需求 → 方案 �
 调研过程中在两个仓库里发现的真实问题：
 
 1. **（已修）** `api/vega/runner.py::_git` 失败时把带 token 的远端 URL 写进异常串，会进日志、任务结果与群通知。 已加 `_scrub`（`oauth2:***@`），并补了 `api/tests/test_runner_scrub.py`。
-2. **（待修）** `qa/app/models.py` 的 `SystemModelConfig.api_key` 明文落库，与 Vega 侧 Fernet 加密不一致。 建议与 P0 一起做，注意历史数据迁移。
+2. **（待修）** `qa/app/models.py` 的 `SystemModelConfig.api_key` 明文落库，与经纬AI研发交付平台侧 Fernet 加密不一致。 建议与 P0 一起做，注意历史数据迁移。
 3. **（待清理）** 死状态：`planned/archived`、`pushed/cicd` 从不写入却仍在模型注释与前端渲染，容易误判流程。

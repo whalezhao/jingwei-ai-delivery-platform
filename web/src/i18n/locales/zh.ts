@@ -1,9 +1,9 @@
 /** 中文语言包：所有界面文案的源头，en 必须保持同构。 */
 export const zh = {
   app: {
-    brand: "经纬",
+    brand: "经纬AI研发交付平台",
     name: "AI 研发交付平台",
-    title: "经纬 · AI 研发交付平台",
+    title: "经纬AI研发交付平台",
     tagline: "一线织到底",
     taglineDesc: "需求、方案、代码、评审、测试、合入，由同一条线贯穿。",
     account: "账号",

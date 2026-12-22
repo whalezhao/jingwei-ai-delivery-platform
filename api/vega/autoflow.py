@@ -130,7 +130,7 @@ async def try_autoflow(
             client,
             project.gitlab_project_id,
             review.mr_iid,
-            f"🤖 Vega 自动放行：改动全部命中放行前缀、CI 已绿、初审可批准，已按 `{review.head_sha[:8]}` 自动合并。",
+            f"🤖 经纬AI研发交付平台自动放行：改动全部命中放行前缀、CI 已绿、初审可批准，已按 `{review.head_sha[:8]}` 自动合并。",
         )
     except Exception:  # noqa: BLE001 合并已成，评论失败只留日志
         log.warning("autoflow merged-note failed for !%s", review.mr_iid, exc_info=True)
@@ -151,7 +151,7 @@ async def _conflict(
     await db.commit()
     try:
         await gl.add_mr_note(
-            client, project.gitlab_project_id, review.mr_iid, f"⚠️ Vega 自动放行中止：{reason}，需人工处理。"
+            client, project.gitlab_project_id, review.mr_iid, f"⚠️ 经纬AI研发交付平台自动放行中止：{reason}，需人工处理。"
         )
     except Exception:  # noqa: BLE001
         log.warning("autoflow conflict-note failed for !%s", review.mr_iid, exc_info=True)
