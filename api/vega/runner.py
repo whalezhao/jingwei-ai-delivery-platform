@@ -239,6 +239,9 @@ def _resolve_base_ref(git_dir: str, base: str) -> tuple[str, bool]:
     raise RuntimeError(f"基准分支/tag 不存在：{base}")
 
 
+_SHA_REF_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+
+
 def _resolve_commit_ref(git_dir: str, ref: str) -> str:
     """把分支名/tag 名/commit sha 解析成可用于 worktree 检出的 ref；分支优先于 tag。"""
     for prefix in ("refs/heads/", "refs/tags/"):
@@ -1462,10 +1465,19 @@ class Runner:
             if new_branch:
                 _git("--git-dir", git_dir, "worktree", "add", "-B", new_branch, str(wt), f"refs/heads/{ref}")
             else:
-                # ref 可以是分支名、tag 名，也可以是 commit sha：统一解析后再 detach 检出
+                # ref 可以是分支名、tag 名，也可以是 commit sha：统一解析后再 detach 检出。
+                # 上一轮 MR 的 head sha 可能已不在任何本地 ref 上（强推/删分支），
+                # 此时像开发任务一样从带 token 的远端按 sha 拉取，再重新解析检出。
+                try:
+                    resolved = _resolve_commit_ref(git_dir, ref)
+                except RuntimeError:
+                    if not _SHA_REF_RE.fullmatch(str(ref or "").strip()):
+                        raise
+                    await self._ensure_commit(repo, git_dir, payload, ref)
+                    resolved = _resolve_commit_ref(git_dir, ref)
                 _git(
                     "--git-dir", git_dir, "worktree", "add", "--detach", str(wt),
-                    _resolve_commit_ref(git_dir, ref),
+                    resolved,
                 )
         try:
             yield wt, repo

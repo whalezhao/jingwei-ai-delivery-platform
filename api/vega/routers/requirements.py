@@ -5,6 +5,7 @@ import contextlib
 import json
 import logging
 import re
+import time
 from datetime import timedelta
 from typing import Literal
 
@@ -1206,6 +1207,28 @@ async def _plan_context(db: AsyncSession, req: Requirement) -> str:
     return "\n".join(parts)
 
 
+# 方案评审/返工派发在请求链路内查 GitLab：单次查询与每仓总预算都设短超时，
+# 避免断网时（connect 10s + retry 退避）把请求挂几分钟；超时按降级路径处理。
+GITLAB_REPO_QUERY_TIMEOUT_S = 8.0
+REPO_BASELINE_BUDGET_S = 10.0
+
+
+async def _gitlab_query(factory, timeout: float, label: str):
+    """短超时包装 GitLab 查询：超时/异常返回 None，由调用方走既有降级路径。"""
+    if timeout <= 0:
+        log.warning("%s：每仓基线查询预算已用尽，跳过", label)
+        return None
+    budget = min(timeout, GITLAB_REPO_QUERY_TIMEOUT_S)
+    try:
+        return await asyncio.wait_for(factory(), timeout=budget)
+    except asyncio.TimeoutError:
+        log.warning("%s 超时（>%.1fs），按降级处理", label, budget)
+        return None
+    except Exception:  # noqa: BLE001 查询失败按既有降级路径处理
+        log.warning("%s 失败，按降级处理", label, exc_info=True)
+        return None
+
+
 async def _repo_payloads(
     db: AsyncSession, req: Requirement, group: DevGroup, *, resolve_baseline: bool = True
 ) -> list[dict]:
@@ -1213,6 +1236,7 @@ async def _repo_payloads(
 
     resolve_baseline=True（方案评审等）时为每仓固定 base_ref/base_sha，并在返工时附上
     上一轮 MR 摘要（改动文件清单），避免评审按默认分支 HEAD 误判「已落地」。
+    GitLab 查询受单次 8s / 每仓 10s 总预算约束，超时降级为无基线/空改动清单。
     """
     base = (group.gitlab_base_url or "").rstrip("/")
     systems = await _linked_systems(db, req)
@@ -1230,6 +1254,7 @@ async def _repo_payloads(
     async with contextlib.AsyncExitStack() as stack:
         client = await stack.enter_async_context(client_ctx()) if gl else None
         for s in systems:
+            deadline = time.monotonic() + REPO_BASELINE_BUDGET_S
             item = {
                 "system_id": s.id,
                 "name": s.name,
@@ -1243,27 +1268,39 @@ async def _repo_payloads(
                 item["base_sha"] = None
                 out.append(item)
                 continue
-            baseline = await previous_mr_baseline(db, req, s, group)
+            remaining = deadline - time.monotonic()
+            baseline = None
+            if remaining > 0:
+                try:
+                    baseline = await asyncio.wait_for(
+                        previous_mr_baseline(db, req, s, group),
+                        timeout=max(0.05, remaining),
+                    )
+                except asyncio.TimeoutError:
+                    log.warning(
+                        "解析仓库 %s 上一轮 MR 基线超时（每仓预算 %.1fs），按无历史基线处理",
+                        s.path,
+                        REPO_BASELINE_BUDGET_S,
+                    )
+                    baseline = None
+            else:
+                log.warning("解析仓库 %s 上一轮 MR 基线：每仓预算已用尽，跳过", s.path)
             if baseline:
                 base_ref = baseline.get("base_branch") or task_base_branch(req, s)
                 base_sha = baseline.get("base_sha")
                 mr_iid = baseline.get("mr_iid") or baseline.get("merged_mr_iid")
                 changed_files: list[str] = []
                 if gl and client and mr_iid:
-                    try:
-                        changes = await gl.mr_changes(client, s.gitlab_project_id, mr_iid)
-                        for c in changes or []:
-                            path = c.get("new_path") or c.get("old_path")
-                            if path and path not in changed_files:
-                                changed_files.append(path)
-                    except Exception:  # noqa: BLE001 改动清单取不到不阻塞评审
-                        log.warning(
-                            "查询上一轮 MR !%s 改动文件失败（req=%s project=%s）",
-                            mr_iid,
-                            req.id,
-                            s.path,
-                            exc_info=True,
-                        )
+                    remaining = deadline - time.monotonic()
+                    changes = await _gitlab_query(
+                        lambda: gl.mr_changes(client, s.gitlab_project_id, mr_iid),
+                        remaining,
+                        f"查询上一轮 MR !{mr_iid} 改动文件（req={req.id} project={s.path}）",
+                    )
+                    for c in changes or []:
+                        path = c.get("new_path") or c.get("old_path")
+                        if path and path not in changed_files:
+                            changed_files.append(path)
                 item["base_ref"] = base_ref
                 item["base_sha"] = base_sha
                 item["previous_mr"] = {
@@ -1276,19 +1313,14 @@ async def _repo_payloads(
                 base_ref = task_base_branch(req, s)
                 base_sha = None
                 if gl and client:
-                    try:
-                        base_sha = await gl.branch_head_sha(
+                    remaining = deadline - time.monotonic()
+                    base_sha = await _gitlab_query(
+                        lambda: gl.branch_head_sha(
                             client, s.gitlab_project_id, base_ref
-                        )
-                    except Exception:  # noqa: BLE001 查询失败退回 runner 默认分支
-                        log.warning(
-                            "查询基线分支 %s@%s head 失败（req=%s）",
-                            s.path,
-                            base_ref,
-                            req.id,
-                            exc_info=True,
-                        )
-                        base_sha = None
+                        ),
+                        remaining,
+                        f"查询基线分支 {s.path}@{base_ref} head（req={req.id}）",
+                    )
                 item["base_ref"] = base_ref
                 item["base_sha"] = base_sha
             out.append(item)

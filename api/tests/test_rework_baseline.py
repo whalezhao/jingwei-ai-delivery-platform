@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
+import time
 import uuid
 from pathlib import Path
 
@@ -10,6 +12,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 
+from vega import bug_feedback as bug_feedback_mod
 from vega import runner as runner_mod
 from vega.bug_feedback import previous_mr_baseline, task_base_branch
 from vega.gitlab import GitlabClient
@@ -20,6 +23,7 @@ from vega.models import (
     Requirement,
     RunnerTask,
 )
+from vega.routers import requirements as requirements_mod
 from vega.routers.requirements import _enqueue_plan_review, _repo_payloads
 from vega.routers.runner_api import _finish_dev_task
 from vega.routers.tasks import enqueue_dev_task
@@ -770,3 +774,184 @@ def test_review_and_plan_prompts_require_baseline_evidence():
     assert "声称已落地/保留的改动必须指出所在分支/commit 或文件证据；不得假设" in _prompt(
         req, "发现"
     )
+
+
+# ---------- GitLab 查询短超时兜底 ----------
+
+
+async def test_previous_mr_baseline_timeout_falls_back(db, seeded, monkeypatch, caplog):
+    project = seeded["project"]
+    req, _old = await _seed_req_task(db, seeded, mr_iid=85)
+
+    async def slow_detail(self, client, project_id, mr_iid):
+        await asyncio.sleep(5)
+        return {"state": "opened", "source_branch": "feature/slow", "sha": SHA1}
+
+    monkeypatch.setattr(GitlabClient, "mr_detail", slow_detail)
+    monkeypatch.setattr(bug_feedback_mod, "GITLAB_BASELINE_TIMEOUT_S", 0.05)
+
+    started = time.monotonic()
+    result = await previous_mr_baseline(db, req, project, seeded["group"])
+    elapsed = time.monotonic() - started
+    assert result is None
+    assert elapsed < 1.0
+    assert any("超时" in r.message for r in caplog.records)
+
+
+async def test_repo_payloads_branch_head_sha_timeout_degrades(db, seeded, monkeypatch):
+    project = seeded["project"]
+    req = Requirement(
+        system_id=project.id,
+        code=_code(),
+        title="分支 head 超时",
+        status="confirmed",
+        claimant_id=seeded["person"].id,
+    )
+    db.add(req)
+    await db.flush()
+
+    async def slow_head(self, client, project_id, ref):
+        await asyncio.sleep(5)
+        return SHA1
+
+    monkeypatch.setattr(GitlabClient, "branch_head_sha", slow_head)
+    monkeypatch.setattr(requirements_mod, "GITLAB_REPO_QUERY_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(requirements_mod, "REPO_BASELINE_BUDGET_S", 0.2)
+
+    started = time.monotonic()
+    payloads = await _repo_payloads(db, req, seeded["group"])
+    assert time.monotonic() - started < 1.0
+    assert payloads[0]["base_ref"] == task_base_branch(req, project)
+    assert payloads[0]["base_sha"] is None
+
+
+async def test_repo_payloads_mr_changes_timeout_degrades(db, seeded, monkeypatch):
+    project = seeded["project"]
+    req, _old = await _seed_req_task(db, seeded, mr_iid=86)
+
+    async def fake_detail(self, client, project_id, mr_iid):
+        return {"state": "opened", "source_branch": "feature/slow-changes", "sha": SHA1}
+
+    async def slow_changes(self, client, project_id, mr_iid):
+        await asyncio.sleep(5)
+        return [{"new_path": "never.py"}]
+
+    monkeypatch.setattr(GitlabClient, "mr_detail", fake_detail)
+    monkeypatch.setattr(GitlabClient, "mr_changes", slow_changes)
+    monkeypatch.setattr(requirements_mod, "GITLAB_REPO_QUERY_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(requirements_mod, "REPO_BASELINE_BUDGET_S", 0.2)
+
+    started = time.monotonic()
+    payloads = await _repo_payloads(db, req, seeded["group"])
+    assert time.monotonic() - started < 1.0
+    pm = payloads[0]["previous_mr"]
+    assert pm["mr_iid"] == 86
+    assert pm["changed_files"] == []
+    assert payloads[0]["base_sha"] == SHA1
+
+
+# ---------- EGM 评审按 base_sha 检出：本地缺失时 fetch ----------
+
+
+def _seed_hidden_commit_repo(root: Path) -> tuple[Path, str, str]:
+    """裸仓里存在一个不在任何 ref 上的 commit（模拟上轮 MR head 被强推/删分支）。"""
+    seed = root / "seed"
+    seed.mkdir(parents=True)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(["git", "init", "-q", "-b", "master", str(seed)], check=True)
+    (seed / "README.md").write_text("# repo\n", encoding="utf-8")
+    subprocess.run([*git, "add", "-A"], cwd=seed, check=True)
+    subprocess.run([*git, "commit", "-qm", "init"], cwd=seed, check=True)
+    subprocess.run([*git, "checkout", "-qb", "feature/old"], cwd=seed, check=True)
+    (seed / "old.txt").write_text("committed\n", encoding="utf-8")
+    subprocess.run([*git, "add", "-A"], cwd=seed, check=True)
+    subprocess.run([*git, "commit", "-qm", "old head"], cwd=seed, check=True)
+    hidden = _rev(seed, "HEAD")
+    subprocess.run(
+        [*git, "reset", "--hard", "HEAD~1"],
+        cwd=seed,
+        check=True,
+        capture_output=True,
+    )
+    kept = _rev(seed, "HEAD")
+    bare = root / "repo.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(bare)], check=True)
+    # clone 前已 reset，bare 收不到 hidden 对象；把 seed 的 hidden 对象推成临时分支再删 ref，
+    # 让对象留在 bare 对象库里但没有任何 ref 可达。
+    subprocess.run(
+        [*git, "push", "-q", str(bare), f"{hidden}:refs/heads/__hidden"],
+        cwd=seed,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "--git-dir", str(bare), "update-ref", "-d", "refs/heads/__hidden"], check=True
+    )
+    subprocess.run(
+        ["git", "--git-dir", str(bare), "config", "uploadpack.allowAnySHA1InWant", "true"],
+        check=True,
+    )
+    return bare, kept, hidden
+
+
+async def test_exec_egm_review_fetches_missing_base_sha(tmp_path, monkeypatch):
+    bare, _kept, hidden = _seed_hidden_commit_repo(tmp_path)
+    _patch_runner_side_effects(monkeypatch)
+    seen: dict = {}
+
+    async def fake_claude(args, env, *, cwd=None, prompt=None, partial=False):
+        seen["head"] = _rev(Path(cwd), "HEAD")
+        seen["prompt"] = prompt
+        yield {"kind": "result", "text": ""}
+
+    monkeypatch.setattr(runner_mod, "run_claude", fake_claude)
+
+    runner = Runner(workdir=tmp_path / "home")
+    results: list[tuple] = []
+
+    async def fake_result(task_id, status, error=None, data=None):
+        results.append((status, error, data))
+
+    monkeypatch.setattr(runner, "_result", fake_result)
+    payload = {
+        "requirement_id": 9601,
+        "egm_review_id": 1,
+        "design_md": "# 方案\n",
+        "review_mode": "light",
+        "claude_env": {},
+        "git_http_url": f"file://{bare}",
+        "git_token": "",
+        "default_branch": "master",
+        "repos": [
+            {
+                "system_id": 1,
+                "name": "repo",
+                "path": "team/repo",
+                "role": "primary",
+                "git_http_url": f"file://{bare}",
+                "default_branch": "master",
+                "base_ref": "feature/old",
+                "base_sha": hidden,
+            }
+        ],
+    }
+    art = runner._egm_dir(payload, "review-8")
+
+    async def fake_claude_with_report(args, env, *, cwd=None, prompt=None, partial=False):
+        (art / "consolidated_review_report.md").write_text(
+            "# 评审结论\n\n## 阻塞项\n- 无\n", encoding="utf-8"
+        )
+        (art / "findings.json").write_text(
+            '{"verdict":"pass","blockers":[],"suggestions":[]}', encoding="utf-8"
+        )
+        async for evt in fake_claude(args, env, cwd=cwd, prompt=prompt, partial=partial):
+            yield evt
+
+    monkeypatch.setattr(runner_mod, "run_claude", fake_claude_with_report)
+
+    await runner._exec_egm_review(8, payload)
+
+    assert seen["head"] == hidden
+    assert f"team/repo@{hidden}" in seen["prompt"]
+    status, _error, data = results[0]
+    assert status == "done" and data["status"] == "reviewed"
+    assert data["report_md"].startswith(f"评审基线：team/repo@{hidden}\n\n")

@@ -6,6 +6,7 @@ Bug 反馈子需求（req_type="bug"）复用现有 bug 链路，但开发基准
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from sqlalchemy import func, or_, select
@@ -17,6 +18,10 @@ from .gitlab import GitlabClient, client_ctx
 from .models import DevGroup, DevTask, Requirement, RequirementSystem, System
 
 log = logging.getLogger(__name__)
+
+# GitLab 查询总预算：默认 httpx connect 10s + GET 重试退避 1+2+4s 会拖到 ~47s/次，
+# 派发/评审入队是同步请求链路，必须用短超时兜底降级（None/回退基准分支）
+GITLAB_BASELINE_TIMEOUT_S = 8.0
 
 
 def iteration_branch(req: Requirement, system_id: int | None) -> str | None:
@@ -56,14 +61,19 @@ def mr_target_branch(req: Requirement | None, project: System) -> str:
 
 
 async def previous_mr_baseline(
-    db: AsyncSession, req: Requirement, project: System, group: DevGroup | None
+    db: AsyncSession,
+    req: Requirement,
+    project: System,
+    group: DevGroup | None,
+    *,
+    timeout: float | None = None,
 ) -> dict | None:
     """返工接续基线：该需求该仓最近一个带 MR 的 DevTask 决定本轮开发基线。
 
     - 上轮 MR 仍 opened → 复用其 source_branch @ sha（增量改在上一轮分支之上）；
     - 上轮 MR 已 merged → 用 MR 目标分支当前 head；
-    - 已 closed / 无历史 MR / 无 GitLab 配置或查询失败 → 返回 None，调用方回落 task_base_branch。
-    不阻塞派发：任何查询异常只记日志。
+    - 已 closed / 无历史 MR / 无 GitLab 配置、查询失败或超时 → 返回 None，调用方回落 task_base_branch。
+    不阻塞派发：任何查询异常/超时只记日志。
     """
     cond = DevTask.system_id == project.id
     if project.id == req.system_id:
@@ -87,7 +97,11 @@ async def previous_mr_baseline(
     if not token:
         return None
     gl = GitlabClient(group.gitlab_base_url, token)
-    try:
+    budget = GITLAB_BASELINE_TIMEOUT_S if timeout is None else max(
+        0.05, min(timeout, GITLAB_BASELINE_TIMEOUT_S)
+    )
+
+    async def _query() -> dict | None:
         async with client_ctx() as client:
             mr = await gl.mr_detail(client, project.gitlab_project_id, task.mr_iid)
             state = (mr or {}).get("state")
@@ -124,6 +138,18 @@ async def previous_mr_baseline(
                 }
             # closed 或其他状态：忽略，调用方回落 task_base_branch
             return None
+
+    try:
+        return await asyncio.wait_for(_query(), timeout=budget)
+    except asyncio.TimeoutError:
+        log.warning(
+            "查询上一轮 MR 基线超时（>%.1fs，req=%s project=%s mr=!%s），回落到基准分支",
+            budget,
+            req.id,
+            project.path,
+            task.mr_iid,
+        )
+        return None
     except Exception:  # noqa: BLE001 GitLab 不可达不阻塞派发
         log.warning(
             "查询上一轮 MR 基线失败（req=%s project=%s mr=!%s），回落到基准分支",
