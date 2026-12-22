@@ -82,24 +82,11 @@ async def test_system_save_rejects_missing_target_branch(admin_client, seeded, m
     assert "nightly_test" in r.text and "不存在" in r.text
 
 
-async def test_system_save_rejects_base_target_mismatch_and_allows_explicit_divergence(
+async def test_system_save_allows_base_target_divergence_and_tag_base(
     admin_client, seeded, monkeypatch
 ):
     _patch_refs(monkeypatch, ["master", "develop", "nightly"], ["v1.0"])
-    r = await admin_client.post(
-        "/api/systems",
-        json=_system_payload(
-            seeded["group"].id,
-            default_branch="master",
-            mr_target_branch="nightly",
-            dev_base_branch="develop",
-        ),
-    )
-    assert r.status_code == 400, r.text
-    assert "AI 开发基准分支必须与 MR 目标分支一致（或留空）" in r.text
-
-    # 显式环境变量放行后，分支或 tag 都可以作为开发基准
-    monkeypatch.setenv("VEGA_ALLOW_BASE_TARGET_DIVERGE", "1")
+    # AI 开发基准分支允许与 MR 目标分支不一致（无需环境变量）
     r = await admin_client.post(
         "/api/systems",
         json=_system_payload(
@@ -112,6 +99,7 @@ async def test_system_save_rejects_base_target_mismatch_and_allows_explicit_dive
     assert r.status_code == 200, r.text
     assert r.json()["dev_base_branch"] == "develop"
 
+    # tag 也可以作为开发基准
     r = await admin_client.post(
         "/api/systems",
         json=_system_payload(
@@ -165,11 +153,7 @@ async def test_system_save_update_validates_branch_fields(admin_client, seeded, 
 # ---------- F3: 入队前分支配置校验 + expect_change ----------
 
 
-async def test_enqueue_dev_task_branch_mismatch_not_enqueued(db, seeded, monkeypatch):
-    async def fake_tags(self, client, project_id):
-        return []
-
-    monkeypatch.setattr(GitlabClient, "list_tags", fake_tags)
+async def test_enqueue_dev_task_branch_mismatch_allowed(db, seeded):
     project = seeded["project"]
     project.dev_base_branch = "develop"
     project.mr_target_branch = "nightly"
@@ -177,7 +161,7 @@ async def test_enqueue_dev_task_branch_mismatch_not_enqueued(db, seeded, monkeyp
     req = Requirement(
         system_id=project.id,
         code=f"REQ-BR-{suffix}",
-        title="分支错配",
+        title="分支基准不同",
         status="confirmed",
     )
     db.add(req)
@@ -193,14 +177,20 @@ async def test_enqueue_dev_task_branch_mismatch_not_enqueued(db, seeded, monkeyp
     await db.flush()
 
     branch, err = await enqueue_dev_task(db, task, req, project, seeded["group"])
-    assert branch is None
-    assert err and err.startswith("分支配置错误：")
-    assert task.dispatch_error == err
-    assert task.status == "pending"
-    assert (
-        await db.scalar(select(RunnerTask).where(RunnerTask.dev_task_id == task.id))
-    ) is None
-    await db.rollback()
+    assert err is None and branch
+    rt = await db.scalar(
+        select(RunnerTask)
+        .where(RunnerTask.dev_task_id == task.id)
+        .order_by(RunnerTask.id.desc())
+    )
+    assert rt and rt.payload["base_branch"] == "develop"
+
+    await db.delete(rt)
+    await db.delete(task)
+    await db.delete(req)
+    project.dev_base_branch = None
+    project.mr_target_branch = "nightly"
+    await db.commit()
 
 
 async def test_enqueue_dev_task_tag_base_with_divergent_target_allowed(

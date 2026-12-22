@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import os
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -138,11 +137,6 @@ async def list_projects(
     return out
 
 
-def _allow_base_target_diverge() -> bool:
-    """显式放行 AI 开发基准分支与 MR 目标分支不一致（主要用于 tag 基准）。"""
-    return os.environ.get("VEGA_ALLOW_BASE_TARGET_DIVERGE") == "1"
-
-
 async def _gitlab_refs(
     db: AsyncSession, group_id: int, gitlab_project_id: int
 ) -> tuple[set[str], set[str]]:
@@ -177,7 +171,7 @@ async def _validate_branch_config(
     mr_target_branch: str,
     dev_base_branch: str | None,
 ) -> None:
-    """保存系统前的分支防呆：分支真实存在，且开发基准与 MR 目标同源。"""
+    """保存系统前的分支防呆：分支真实存在。"""
     branches, tags = await _gitlab_refs(db, group_id, gitlab_project_id)
     if default_branch not in branches:
         raise HTTPException(400, f"默认分支 {default_branch} 不存在")
@@ -186,8 +180,6 @@ async def _validate_branch_config(
     dev = (dev_base_branch or "").strip()
     if not dev:
         return
-    if dev != mr_target_branch and not _allow_base_target_diverge():
-        raise HTTPException(400, "AI 开发基准分支必须与 MR 目标分支一致（或留空）")
     if dev not in branches and dev not in tags:
         raise HTTPException(400, f"AI 开发基准分支 {dev} 不存在（分支或 tag）")
 
