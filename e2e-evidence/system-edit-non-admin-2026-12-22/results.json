@@ -1,0 +1,118 @@
+{
+  "generatedAt": "2026-12-22T02:55:43.291Z",
+  "api": "http://127.0.0.1:8180",
+  "web": "http://127.0.0.1:5173",
+  "seeded": {
+    "group_id": 1,
+    "system_id": 1,
+    "system_name": "E2E权限系统_mxy435x7",
+    "admin_id": 1,
+    "owner": {
+      "id": 2,
+      "username": "owner_mxy435x7"
+    },
+    "tech_lead": {
+      "id": 3,
+      "username": "tech_mxy435x7"
+    },
+    "qa_owner": {
+      "id": 4,
+      "username": "qa_mxy435x7"
+    },
+    "outsider": {
+      "id": 5,
+      "username": "outsider_mxy435x7"
+    }
+  },
+  "apiChecks": {
+    "list_can_edit_admin": {
+      "expected": true,
+      "can_edit": true
+    },
+    "list_can_edit_owner": {
+      "expected": true,
+      "can_edit": true
+    },
+    "list_can_edit_tech_lead": {
+      "expected": true,
+      "can_edit": true
+    },
+    "list_can_edit_qa_owner": {
+      "expected": true,
+      "can_edit": true
+    },
+    "list_can_edit_outsider": {
+      "expected": false,
+      "can_edit": false
+    },
+    "outsider_put": {
+      "status": 403,
+      "detail": "需要管理员或该系统负责人/技术负责人/测试负责人权限"
+    },
+    "admin_put": {
+      "status": 200,
+      "name": "E2E权限系统_mxy435x7-admin改",
+      "can_edit": true
+    },
+    "tech_lead_put": {
+      "status": 200,
+      "can_edit": true
+    },
+    "tech_lead_persisted": {
+      "dev_base_branch": "e2e-dev-base",
+      "mr_target_branch": "e2e-mr-target",
+      "audit_prefixes": [
+        "api/"
+      ],
+      "auto_approve_prefixes": [
+        "api/"
+      ],
+      "tech_lead_person_ids": [
+        3,
+        2
+      ]
+    },
+    "qa_owner_put": {
+      "status": 200,
+      "can_edit": true
+    },
+    "qa_owner_persisted": {
+      "am_agent_id": "e2e-qa-agent",
+      "qa_owner_person_ids": [
+        4,
+        2
+      ]
+    },
+    "owner_put": {
+      "status": 200,
+      "can_edit": true
+    },
+    "owner_persisted": {
+      "deploy_refs": [
+        "nightly",
+        "release"
+      ],
+      "deploy_env_map": [
+        {
+          "gitlab_env": "staging",
+          "qa_env": "qa-staging"
+        }
+      ],
+      "am_team_id": "e2e-team"
+    }
+  },
+  "uiChecks": {
+    "owner": {
+      "edit_button_visible": true,
+      "put_status": 200,
+      "put_response_can_edit": true,
+      "saved_name": "E2E权限系统_mxy435x7-owner改",
+      "modal_reopened_value": "E2E权限系统_mxy435x7-owner改",
+      "page_errors": []
+    },
+    "outsider": {
+      "edit_button_count": 0,
+      "row_text": "e2e/perm-mxy435x7\tE2E权限组_mxy435x7\t—\t971024\tE2E\tmain → e2e-mr-target\tE2E技术负责人、E2E系统负责人\tE2E系统负责人\tE2E测试负责人、E2E系统负责人\t\n审 1\n放 1\n\t\n功能测试\n定稿时间线\nEGM 报告\n\t"
+    }
+  }
+}

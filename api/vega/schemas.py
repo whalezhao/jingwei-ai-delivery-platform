@@ -302,6 +302,8 @@ class SystemOut(BaseModel):
     deploy_refs: list[str] | None = None
     am_team_id: str | None = None
     am_agent_id: str | None = None
+    # 当前登录人是否可编辑该系统（管理员 / 系统负责人 / 技术负责人 / 测试负责人）
+    can_edit: bool = False
 
 
 class RequirementIn(BaseModel):

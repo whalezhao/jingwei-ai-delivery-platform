@@ -39,11 +39,27 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/systems", tags=["systems"])
 
 
+async def can_edit_system(db: AsyncSession, me: Person, system_id: int) -> bool:
+    """管理员或该系统的系统负责人/技术负责人/测试负责人可编辑系统配置。"""
+    if me.is_admin:
+        return True
+    for model in (SystemOwner, SystemPM, SystemQaOwner):
+        hit = await db.scalar(
+            select(model.id)
+            .where(model.system_id == system_id, model.person_id == me.id)
+            .limit(1)
+        )
+        if hit is not None:
+            return True
+    return False
+
+
 def system_to_out(
     p: System,
     tech_lead_ids: list[int],
     owner_ids: list[int],
     qa_owner_ids: list[int],
+    can_edit: bool = False,
 ) -> dict:
     return {
         "id": p.id,
@@ -64,6 +80,7 @@ def system_to_out(
         "deploy_refs": p.deploy_refs,
         "am_team_id": p.am_team_id,
         "am_agent_id": p.am_agent_id,
+        "can_edit": can_edit,
     }
 
 
@@ -103,15 +120,21 @@ async def list_projects(
     leads = await _person_ids_by_system(db, SystemPM, ids)
     owners = await _person_ids_by_system(db, SystemOwner, ids)
     qa_owners = await _person_ids_by_system(db, SystemQaOwner, ids)
-    return [
-        system_to_out(
-            p,
-            leads.get(p.id, []),
-            owners.get(p.id, []),
-            qa_owners.get(p.id, []),
+    out: list[SystemOut] = []
+    for p in rows:
+        lead = leads.get(p.id, [])
+        owner = owners.get(p.id, [])
+        qa = qa_owners.get(p.id, [])
+        out.append(
+            system_to_out(
+                p,
+                lead,
+                owner,
+                qa,
+                can_edit=me.is_admin or me.id in lead or me.id in owner or me.id in qa,
+            )
         )
-        for p in rows
-    ]
+    return out
 
 
 @router.post("", response_model=SystemOut)
@@ -159,6 +182,7 @@ async def create_project(
         body.tech_lead_person_ids,
         body.owner_person_ids,
         body.qa_owner_person_ids,
+        can_edit=True,
     )
     if body.run_egm_bootstrap:
         # 项目已建成：投递失败不能让建项目失败，最多日志里留一笔
@@ -178,8 +202,10 @@ async def update_project(
     system_id: int,
     body: SystemUpd,
     db: AsyncSession = Depends(get_db),
-    admin: Person = Depends(require_admin),
+    me: Person = Depends(current_person),
 ) -> SystemOut:
+    if not await can_edit_system(db, me, system_id):
+        raise HTTPException(403, "需要管理员或该系统负责人/技术负责人/测试负责人权限")
     project = await db.get(System, system_id)
     if not project:
         raise HTTPException(404, "系统不存在")
@@ -217,6 +243,7 @@ async def update_project(
         await person_ids(db, SystemPM, system_id=project.id),
         await person_ids(db, SystemOwner, system_id=project.id),
         await person_ids(db, SystemQaOwner, system_id=project.id),
+        can_edit=await can_edit_system(db, me, project.id),
     )
 
 

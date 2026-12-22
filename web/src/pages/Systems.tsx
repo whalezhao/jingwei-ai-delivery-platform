@@ -53,6 +53,7 @@ interface System {
   deploy_refs: string[] | null;
   am_team_id: string | null;
   am_agent_id: string | null;
+  can_edit: boolean;
 }
 
 /** 前缀规则在界面上是一个字符串：多个前缀用分号隔开，* = 匹配全部文件
@@ -406,9 +407,11 @@ export default function Systems() {
           >
             {t("systemDetail.timeline")}
           </button>
-          <button type="button" className={linkClass} onClick={() => open(r)}>
-            {t("common.edit")}
-          </button>
+          {r.can_edit || isAdmin() ? (
+            <button type="button" className={linkClass} onClick={() => open(r)}>
+              {t("common.edit")}
+            </button>
+          ) : null}
           <button type="button" className={linkClass} onClick={() => setEgmFor(r)}>
             {t("systems.egmReports")}
           </button>
