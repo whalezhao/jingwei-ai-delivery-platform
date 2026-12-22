@@ -63,7 +63,20 @@ _CRG_PROMPT = (
 # branch/worktree/submodule/stash/reflog/tag/remote/config 只精确放行列举/查询形式，
 # 写标志（-d/-D/-m/-M/-c/-C/-f/-u/--delete/--move/--copy/--set-upstream-to 等）绝不进白名单。
 # 尤其不能写 `Bash(git branch *)`：它同时匹配 `git branch -D foo`、`git branch new`。
+# branch/tag 的列表/过滤选项与 -d/-D/-m/-c/-f 互斥，实测 git 直接报 usage/ fatal 拒绝
+# （`branch -l -D x`、`branch --merged HEAD -D other`、`tag --contains HEAD -d v1`、
+# `tag -l --delete v1` 均非 0 退出且不删分支/标签），所以 `branch -l *`/`tag --list *`
+# 这类前缀通配不会借道写操作。
 # 不放 git grep：-O/--open-files-in-pager 可执行任意命令（test_plan_query_dir 有断言守着）。
+# cat-file 不放裸通配：--textconv/--filters 会执行外部过滤器，只放 -t/-s/-p 三种只读查询。
+# Claude Code 2.1.355 实测的 allowedTools 匹配规则：
+#   - 复合命令按 &&/;/| 分段，每段各自匹配白名单；
+#   - 只有单一结尾 ` *` 的规则是前缀匹配、参数可省略（`git log *` 匹配 `git log`）；
+#     含中间 `*` 的规则必须命中中间空格，`git -C * <cmd> *` 匹配不到无参数的
+#     `git -C <dir> <cmd>`，所以每个子命令同时生成带参数与无参数（精确）两种形式；
+#   - cd 到工作目录内后跑 git 放行，cd 到其他目录后跑 git 会被 CLI 内置安全规则
+#     拦下（"changes directory before running a version-control command"），加
+#     `Bash(cd *)` 也不放行，跨仓必须用 `git -C <目录>`。
 _GIT_READ_CMDS = (
     "status",
     "log",
@@ -77,10 +90,14 @@ _GIT_READ_CMDS = (
     "describe",
     "merge-base",
     "name-rev",
-    "cat-file",
     "for-each-ref",
     "show-ref",
     "shortlog",
+)
+_GIT_CAT_FILE_READ = (
+    "cat-file -t *",
+    "cat-file -s *",
+    "cat-file -p *",
 )
 # branch 只放只读标志的精确形式（列表/过滤模式与 -D/-m 互斥，见 git branch 解析）；
 # 带过滤参数的 --list/--contains/--merged 才允许尾随通配。
@@ -119,23 +136,60 @@ _GIT_BRANCH_READ = (
     "branch -r -l *",
     "branch -r --list",
     "branch -r --list *",
+    "branch --contains",
     "branch --contains *",
+    "branch --contains=*",
+    "branch --no-contains",
     "branch --no-contains *",
+    "branch --no-contains=*",
+    "branch -a --contains",
     "branch -a --contains *",
+    "branch -a --contains=*",
+    "branch -r --contains",
     "branch -r --contains *",
+    "branch -r --contains=*",
+    "branch -a --no-contains",
     "branch -a --no-contains *",
+    "branch -a --no-contains=*",
+    "branch -r --no-contains",
     "branch -r --no-contains *",
+    "branch -r --no-contains=*",
     "branch --merged",
     "branch --merged *",
+    "branch --merged=*",
     "branch --no-merged",
     "branch --no-merged *",
+    "branch --no-merged=*",
     "branch -a --merged",
     "branch -a --merged *",
+    "branch -a --merged=*",
     "branch -r --merged",
     "branch -r --merged *",
+    "branch -r --merged=*",
     "branch -a --no-merged",
     "branch -a --no-merged *",
+    "branch -a --no-merged=*",
+    "branch -r --no-merged",
+    "branch -r --no-merged *",
+    "branch -r --no-merged=*",
+    "branch --points-at",
     "branch --points-at *",
+    "branch --points-at=*",
+    "branch -a --points-at",
+    "branch -a --points-at *",
+    "branch -a --points-at=*",
+    "branch -r --points-at",
+    "branch -r --points-at *",
+    "branch -r --points-at=*",
+    "branch -v --contains *",
+    "branch -vv --contains *",
+    "branch -a -v --contains *",
+    "branch -a -vv --contains *",
+    "branch -r -v --contains *",
+    "branch -r -vv --contains *",
+    "branch -v --points-at *",
+    "branch -a -v --points-at *",
+    "branch -r -v --points-at *",
 )
 _GIT_CONFIG_READ = tuple(
     f"config {scope}{mode}"
@@ -143,7 +197,9 @@ _GIT_CONFIG_READ = tuple(
     for mode in ("--get *", "--get-all *", "--list", "--list *")
 )
 _GIT_READ_FORMS = (
+    *(_GIT_READ_CMDS),
     *(f"{cmd} *" for cmd in _GIT_READ_CMDS),
+    *_GIT_CAT_FILE_READ,
     *_GIT_BRANCH_READ,
     "reflog",
     "reflog show",
@@ -164,7 +220,15 @@ _GIT_READ_FORMS = (
     "tag -l *",
     "tag --list",
     "tag --list *",
+    "tag --contains",
     "tag --contains *",
+    "tag --contains=*",
+    "tag --no-contains",
+    "tag --no-contains *",
+    "tag --no-contains=*",
+    "tag --points-at",
+    "tag --points-at *",
+    "tag --points-at=*",
 )
 # 多仓时关联仓不在 cwd，git 只能带 -C 指定仓库路径；两种形式同时生成
 _GIT_READ = ",".join(
@@ -175,8 +239,10 @@ _GIT_READ = ",".join(
 )
 
 # 评审/方案只读场景的基础 Bash 白名单：无头会话里不在白名单的复合命令会被权限
-# 审批直接拒绝并空耗轮次。只放只读基础命令与 _GIT_READ；不放 cd（改用 git -C）、
-# curl、tee、env/awk/python -c/node -e 及能写文件的命令，sed 只允许 -n 打印（拒绝 -i）。
+# 审批直接拒绝并空耗轮次。只放只读基础命令与 _GIT_READ；不放 curl、tee、
+# env/awk/python -c/node -e 及能写文件的命令，sed 只允许 -n 打印（拒绝 -i）。
+# 不单列 `Bash(cd *)`：cd 到工作区内后跑非 git 只读命令自动放行；cd 后跑 git 会被
+# CLI 内置安全规则拒绝（见 _GIT_READ_CMDS 上方实测），git 一律用 git -C。
 # 重定向写文件靠提示词禁止。
 # shortcut: sort -o / uniq 双参数 / tree -o / xxd 双参数 / date -s 等个别写参数无法用
 # 前缀通配排除，依赖只读提示词约束，升级为命令白名单层校验时再收口。
@@ -293,10 +359,16 @@ _DIALOG_TOOLS_PROMPT = (
     "再用平台只读入口解析：python -m vega.office_read docx <路径>（xlsx/pptx/pdf 同理）；"
     "它固定只输出到 stdout，不接受 -o、重定向、管道或临时文件，也不要直接调用 pandoc/markitdown。"
     "不要用 Bash 做目录遍历、检索或读文件（ls/find/grep/cat/sed/wc/head/tail 等），"
-    "不要写 for/while 循环，不要 cd，也不要用 && 或 ; 把多条命令拼在一起——"
-    "无头会话里这些会被权限审批拒绝并白耗轮次。Bash 仅用于上面的文档解析命令、"
-    "调用 <knowledge_tools>/<skill_tools> 的 curl，或单条只读 git 命令"
-    "（git log/show/diff/status/branch -a；跨仓用 git -C <仓路径> log ...）。"
+    "不要写 for/while 循环、不要用 find -exec（会被 CLI 拒绝），也不要在 cd 后跑 git"
+    "（Claude Code 内置安全规则会拒绝在 cd 后运行 git，即使命令在白名单里；"
+    "跨仓/跨目录一律用 git -C <仓路径> <子命令>）。"
+    "可以用 ;/&& 串联多条白名单内的只读命令（每段都要命中白名单），"
+    "无头会话里白名单外的命令会被权限审批拒绝并白耗轮次。"
+    "Bash 仅用于上面的文档解析命令、调用 <knowledge_tools>/<skill_tools> 的 curl，"
+    "或只读 git 命令（git log/show/diff/status/rev-parse/ls-files、"
+    "branch -a/--contains/--points-at/--merged、show-ref、cat-file -t/-s/-p、"
+    "tag -l/--points-at/--contains、merge-base --is-ancestor 等；"
+    "跨仓用 git -C <仓路径> <子命令>）。"
     "\n声称已落地/保留的改动必须指出所在分支/commit 或文件证据；不得假设。"
 )
 

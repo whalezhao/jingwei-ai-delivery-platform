@@ -132,9 +132,13 @@ LIGHT_REVIEW_PROMPT = """你是资深架构评审，只做一轮设计评审（�
 {repo}
    设计跨多个仓库时，逐个仓核对实现，并检查「接口契约」在各仓之间是否一致
    （字段名、调用方向、兼容策略）；只核对了部分仓的结论要标注未核实。
-2. 允许使用只读 Bash（白名单：grep / ls / cat / head / tail / sed -n / wc / find / diff / stat / file / pwd / echo / realpath / 只读 git），
-   用 Write/Edit 工具写产物文件；禁止写/改代码、禁止重定向写文件、禁止 `cd ... && git ...`（多仓用 `git -C <仓库路径> git子命令`）、
-   尽量不要用 `;`/`&&` 拼多条命令、不要读 `~/.m2` 等仓库外依赖缓存、review 中不要调用 skill-bridge 的 curl。
+2. 允许使用只读 Bash（白名单：grep / ls / cat / head / tail / sed -n / wc / find / diff / stat / file / pwd / echo / realpath / 只读 git，含 branch --contains/--points-at/--merged、cat-file -t/-s/-p、show-ref、tag -l/--points-at/--contains、merge-base --is-ancestor 等），
+   用 Write/Edit 工具写产物文件；禁止写/改代码、禁止重定向写文件、禁止 `cd ... && git ...`
+   （Claude Code 内置安全规则会拒绝在 cd 后运行 git，即使该命令在只读白名单里；多仓/跨目录一律用 `git -C <仓库路径> git子命令`，
+   例如 `git -C <仓库路径> cat-file -p HEAD:<path>`）；
+   可用 `;`/`&&` 串联多条白名单内的只读命令（每段都要命中白名单；非 git 只读命令可 `cd <工作区内目录> && 命令`），
+   不要写 for/while 循环、不要用 `find -exec`（会被 CLI 拒绝，改用 `rg` 或 `git -C <仓库路径> cat-file -p`）、
+   不要读 `~/.m2` 等仓库外依赖缓存、review 中不要调用 skill-bridge 的 curl。
 3. 找出两类问题（阻塞项口径从严收窄，不要把「可以更完善」当作阻塞）：
    - 阻塞项：仅限不定死就不能开工的契约级问题——跨仓契约/接口不一致（字段名、调用方向、兼容策略）、
      数据/表结构迁移或状态写入错误、与现网/旧客户端/旧数据的兼容性、安全漏洞、遗漏或违背需求文档的核心功能。
@@ -164,7 +168,7 @@ EGM_REVIEW_RULES = """[经纬AI研发交付平台无头运行适配]
    （字段名、调用方向、兼容策略）；只核对了部分仓的结论要标注未核实。
 3) 所有报告写到产物目录 {art}，不要写进代码库；代码库只读，不要修改、不要 commit、不要 push。
 4) 检索顺序：优先 code-review-graph 的 MCP 工具（mcp__code-review-graph__*：mcp__code-review-graph__get_minimal_context_tool / mcp__code-review-graph__semantic_search_nodes_tool / mcp__code-review-graph__query_graph_tool / mcp__code-review-graph__get_impact_radius_tool；多仓时传 repo_root=<该仓基线路径>），符号级定位用 LSP；只有 CRG/LSP 报错或明确不可用时才降级 Grep/Glob/Read，并在报告里说明降级原因与未覆盖范围。
-5) 允许使用只读 Bash（白名单：grep / ls / cat / head / tail / sed -n / wc / find / diff / stat / file / pwd / echo / realpath / 只读 git），并用产物目录的 Write/Edit 写报告；禁止写/改代码、禁止重定向写文件、禁止 `cd ... && git ...`（多仓用 `git -C <仓库路径> git子命令`）、尽量不要用 `;`/`&&` 拼多条命令、不要读 `~/.m2` 等仓库外依赖缓存、review 中不要调用 skill-bridge 的 curl。
+5) 允许使用只读 Bash（白名单：grep / ls / cat / head / tail / sed -n / wc / find / diff / stat / file / pwd / echo / realpath / 只读 git，含 branch --contains/--points-at/--merged、cat-file -t/-s/-p、show-ref、tag -l/--points-at/--contains、merge-base --is-ancestor 等），并用产物目录的 Write/Edit 写报告；禁止写/改代码、禁止重定向写文件、禁止 `cd ... && git ...`（Claude Code 内置安全规则会拒绝在 cd 后运行 git，即使该命令在只读白名单里；多仓/跨目录一律用 `git -C <仓库路径> git子命令`，例如 `git -C <仓库路径> cat-file -p HEAD:<path>`）；可用 `;`/`&&` 串联多条白名单内的只读命令（每段都要命中白名单；非 git 只读命令可 `cd <工作区内目录> && 命令`），不要写 for/while 循环、不要用 `find -exec`（会被 CLI 拒绝，改用 `rg` 或 `git -C <仓库路径> cat-file -p`）、不要读 `~/.m2` 等仓库外依赖缓存、review 中不要调用 skill-bridge 的 curl。
 6) 最后必须产出 consolidated_review_report.md（写在产物目录）。
 7) 任何评委读不到 persona / 标准 / 上下文时，按 EGM 规则如实报「未完成评审」，不要编造结论。
 8) 阻塞项口径（覆盖 preset 的默认分级）：阻塞项仅限「跨仓契约/接口不一致、数据/表结构迁移或状态写入错误、与现网/旧客户端/旧数据的兼容性、安全漏洞、遗漏或违背需求文档的核心功能」这类不定死就不能开工的问题；伪代码级细节（空指针/边界条件/参数顺序/函数签名/命名/结构/补充测试/性能微调/示例代码写法）一律列为建议，不得计入阻塞项，不要因为可以更完善就阻塞。修订版方案（rework 版本）评审时，只把本轮修订新引入的同类契约级问题列为阻塞项，不重复追细节建议。报告仍需分别列出阻塞项（blocking）与建议（suggestions）。"""

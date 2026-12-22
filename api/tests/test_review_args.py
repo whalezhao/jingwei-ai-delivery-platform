@@ -218,11 +218,20 @@ def test_egm_review_rules_prefer_crg_lsp_and_restrict_bash():
 
 
 def _bash_rule_matches(tool: str, cmd: str) -> bool:
-    """按 Claude Code Bash 权限规则语义匹配：Bash(...) 内是整串通配，* 匹配任意字符。"""
+    """按 Claude Code 2.1.355 实测的 Bash 权限规则语义匹配。
+
+    复合命令对外层先按 &&/;/| 分段、每段单独匹配（这里只匹配单条命令）。
+    只有单一结尾 ` *` 的规则是前缀匹配、参数可省略（`git log *` 匹配 `git log`）；
+    含中间 `*` 的规则按通配但字面空格必须存在（`git -C * show-ref *` 不匹配裸
+    `git -C <dir> show-ref`）。
+    """
     if not (tool.startswith("Bash(") and tool.endswith(")")):
         return False
     pattern = tool[len("Bash(") : -1]
-    rx = "^" + re.escape(pattern).replace(r"\*", ".*") + "$"
+    if pattern.endswith(" *") and pattern.count("*") == 1:
+        rx = "^" + re.escape(pattern[:-2]) + "( .*)?$"
+    else:
+        rx = "^" + re.escape(pattern).replace(r"\*", ".*") + "$"
     return re.match(rx, cmd) is not None
 
 
@@ -248,6 +257,35 @@ READONLY_GIT_BRANCH = [
     "git -C /tmp/repo branch -r --contains origin/main",
     "git branch --merged origin/main",
     "git branch -a --no-merged",
+    "git branch --contains",
+    "git branch --contains=HEAD",
+    "git branch -a --contains=HEAD",
+    "git branch --points-at",
+    "git branch --points-at HEAD",
+    "git branch --points-at=HEAD",
+    "git branch -a --points-at HEAD",
+    "git branch -r --points-at HEAD",
+    "git branch -a -v --contains HEAD",
+    "git branch --merged=origin/main",
+    "git -C /tmp/repo branch --no-merged",
+    "git -C /tmp/repo branch -r --no-merged origin/main",
+    "git -C /tmp/repo tag -l",
+    "git -C /tmp/repo tag --points-at HEAD",
+    "git -C /tmp/repo tag --points-at=HEAD",
+    "git -C /tmp/repo tag --contains HEAD",
+    "git -C /tmp/repo tag --contains=HEAD",
+    "git -C /tmp/repo tag --no-contains HEAD",
+    "git -C /tmp/repo show-ref",
+    "git -C /tmp/repo show-ref --head",
+    "git -C /tmp/repo cat-file -t HEAD",
+    "git -C /tmp/repo cat-file -s HEAD",
+    "git -C /tmp/repo cat-file -p HEAD:f.txt",
+    "git cat-file -t HEAD",
+    "git cat-file -p HEAD",
+    "git merge-base --is-ancestor main HEAD",
+    "git -C /tmp/repo merge-base --is-ancestor main HEAD",
+    "git -C /tmp/repo status",
+    "git -C /tmp/repo log",
 ]
 
 WRITE_GIT_COMMANDS = [
@@ -271,7 +309,14 @@ WRITE_GIT_COMMANDS = [
     "git worktree add /tmp/wt main",
     "git worktree prune",
     "git tag -d v1",
+    "git tag -a v1 -m x",
+    "git tag -f v1",
     "git tag v1",
+    "git cat-file --textconv HEAD:f.txt",
+    "git cat-file --filters HEAD:f.txt",
+    "git cat-file -e HEAD",
+    "git grep -O vim foo",
+    "git -C /tmp/repo grep -O vim foo",
     "git remote add origin https://example.com/r.git",
     "git remote set-url origin https://example.com/r.git",
     "git remote remove origin",
@@ -351,8 +396,19 @@ def test_readonly_git_bash_allowed_and_writes_denied():
         # branch 规则绝不能是开放通配 `git branch *`，否则 `git branch -D x` 也会放行
         assert "Bash(git branch *)" not in tools
         assert "Bash(git -C * branch *)" not in tools
+        # git grep 的 -O/--open-files-in-pager 可执行任意命令，不能有任何 grep 规则进白名单
+        assert not any(
+            t.startswith("Bash(") and "grep" in t.split(")")[0] and "git" in t
+            for t in tools
+        )
+        # 实测 cd 后执行 git 会被 Claude Code 内置安全规则拦截，加 Bash(cd *) 也没用，不放开
+        assert "Bash(cd *)" not in tools
         for cmd in WRITE_GIT_COMMANDS:
             assert not _any_bash_rule_matches(tools, cmd), cmd
+        # 注：`git branch -l -D x` / `git branch --merged HEAD -D foo` / `git branch --contains HEAD -D foo`
+        # / `git tag -l --delete v1` / `git tag --points-at HEAD -d v1` 这类组合会命中列表/过滤
+        # 前缀通配，但实测 git 本身以 usage/fatal 拒绝（列表/过滤选项与 -d/-D/-m/-f 互斥），
+        # 不会真的删分支或标签；`git cat-file -e` 也不放行（只放 -t/-s/-p）。
 
 
 def test_readonly_shell_commands_allowed_and_dangerous_denied():
