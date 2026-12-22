@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from "react";
+import { Fragment, useState, type CSSProperties, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Combobox } from "../components/motion/combobox/context";
 import { ComboboxContent } from "../components/motion/combobox/content";
@@ -9,7 +9,9 @@ import {
 } from "../components/motion/combobox/trigger";
 import {
   ComboboxEmpty,
+  ComboboxGroup,
   ComboboxItem,
+  ComboboxLabel,
   ComboboxList,
 } from "../components/motion/combobox/list";
 import { cn } from "@/lib/utils";
@@ -20,6 +22,8 @@ const CLEAR = "__clear__";
 export interface SearchSelectOption {
   value: string | number;
   label: string;
+  /** 可选分组名（如下拉里区分分支 / 标签），同组项连续展示并带组标题。 */
+  group?: string;
 }
 
 /** 表单里的单选下拉：可搜索、可清空，值保持原始 number/string。 */
@@ -28,7 +32,9 @@ export default function SearchSelect({
   onChange,
   options,
   placeholder,
+  searchPlaceholder,
   clearable = false,
+  allowCustom = false,
   disabled = false,
   onOpen,
   leftIcon,
@@ -39,7 +45,10 @@ export default function SearchSelect({
   onChange: (value: string | number | null) => void;
   options: SearchSelectOption[];
   placeholder?: string;
+  searchPlaceholder?: string;
   clearable?: boolean;
+  /** 允许把搜索框里的任意输入作为值（回车/点击「使用 …」），兼容手输。 */
+  allowCustom?: boolean;
   disabled?: boolean;
   onOpen?: () => void;
   leftIcon?: ReactNode;
@@ -47,6 +56,27 @@ export default function SearchSelect({
   style?: CSSProperties;
 }) {
   const { t } = useTranslation();
+  const [query, setQuery] = useState("");
+  const grouped = new Map<string | undefined, SearchSelectOption[]>();
+  for (const option of options) {
+    const list = grouped.get(option.group);
+    if (list) list.push(option);
+    else grouped.set(option.group, [option]);
+  }
+  const custom = query.trim();
+  const showCustom =
+    allowCustom &&
+    custom.length > 0 &&
+    !options.some((o) => String(o.value) === custom);
+  const renderOption = (option: SearchSelectOption) => (
+    <ComboboxItem
+      key={String(option.value)}
+      value={String(option.value)}
+      textValue={option.label}
+    >
+      {option.label}
+    </ComboboxItem>
+  );
   return (
     <div className="min-w-0" style={style}>
       <Combobox
@@ -56,6 +86,8 @@ export default function SearchSelect({
           const option = options.find((o) => String(o.value) === v);
           onChange(option ? option.value : v);
         }}
+        query={query}
+        onQueryChange={setQuery}
         onOpenChange={(open) => open && onOpen?.()}
         disabled={disabled}
       >
@@ -87,7 +119,9 @@ export default function SearchSelect({
         <ComboboxContent>
           <div className="border-b border-border p-1.5">
             <ComboboxInput
-              placeholder={placeholder ?? t("common.search")}
+              placeholder={
+                searchPlaceholder ?? placeholder ?? t("common.search")
+              }
               wrapperClassName="rounded-lg bg-muted/50 px-2"
               className="h-8 text-sm outline-none placeholder:text-muted-foreground"
             />
@@ -98,15 +132,26 @@ export default function SearchSelect({
                 {t("common.clear")}
               </ComboboxItem>
             ) : null}
-            {options.map((option) => (
+            {Array.from(grouped, ([group, items]) =>
+              group ? (
+                <ComboboxGroup key={group}>
+                  <ComboboxLabel>{group}</ComboboxLabel>
+                  {items.map(renderOption)}
+                </ComboboxGroup>
+              ) : (
+                <Fragment key="__ungrouped__">{items.map(renderOption)}</Fragment>
+              ),
+            )}
+            {showCustom ? (
               <ComboboxItem
-                key={String(option.value)}
-                value={String(option.value)}
-                textValue={option.label}
+                key="__custom__"
+                value={custom}
+                textValue={custom}
+                keywords={[custom]}
               >
-                {option.label}
+                {t("common.useValue", { value: custom })}
               </ComboboxItem>
-            ))}
+            ) : null}
             <ComboboxEmpty>{t("common.noData")}</ComboboxEmpty>
           </ComboboxList>
         </ComboboxContent>

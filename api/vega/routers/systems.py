@@ -243,6 +243,39 @@ async def list_gitlab_environments(
     return [r["name"] for r in rows if r.get("name")]
 
 
+@router.get("/gitlab-refs")
+async def list_gitlab_refs(
+    group_id: int | None = None,
+    gitlab_project_id: int | None = None,
+    db: AsyncSession = Depends(get_db),
+    _me: Person = Depends(current_person),
+) -> dict:
+    """列项目分支与 tag 供系统弹窗下拉；不可用时返回可读错误（空列表），弹窗仍可手输。"""
+    def fail(error: str) -> dict:
+        return {"branches": [], "tags": [], "error": error}
+
+    if not group_id or not gitlab_project_id:
+        return fail("请先选择研发组并填写 GitLab 项目 ID")
+    group = await db.get(DevGroup, group_id)
+    if not group:
+        return fail("研发组不存在")
+    token = decrypt(get_settings().secret_key, group.gitlab_token_enc) if group.gitlab_token_enc else None
+    if not group.gitlab_base_url or not token:
+        return fail("研发组未配置 GitLab")
+    gl = GitlabClient(group.gitlab_base_url, token)
+    try:
+        async with client_ctx() as client:
+            branches = await gl.list_branches(client, gitlab_project_id)
+            tags = await gl.list_tags(client, gitlab_project_id)
+    except httpx.HTTPError as e:
+        return fail(f"读取 GitLab 分支失败：{e}")
+    names = [b["name"] for b in branches if b.get("name")]
+    seen = set(names)
+    # 同名 branch 与 tag：执行链路按分支解析，下拉也不再重复列 tag
+    tag_names = [t["name"] for t in tags if t.get("name") and t["name"] not in seen]
+    return {"branches": names, "tags": tag_names, "error": None}
+
+
 # ---------- EGM 项目级任务 ----------
 
 

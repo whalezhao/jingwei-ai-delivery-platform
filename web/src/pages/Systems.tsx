@@ -124,6 +124,12 @@ export default function Systems() {
   const [saving, setSaving] = useState(false);
   // 保存失败时在弹窗内展示，避免只依赖全局 toast（z-index 低于模态框会被遮挡）
   const [saveError, setSaveError] = useState<string | null>(null);
+  // 弹窗分支下拉：按研发组 + GitLab 项目 ID 拉分支与 tag（失败不阻塞手输）
+  const [branchRefs, setBranchRefs] = useState<{
+    branches: string[];
+    tags: string[];
+  }>({ branches: [], tags: [] });
+  const [branchRefsError, setBranchRefsError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -150,6 +156,40 @@ export default function Systems() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    const gid = form.values.group_id;
+    const pid = form.values.gitlab_project_id.trim();
+    if (!editing || !gid || !pid) {
+      setBranchRefs({ branches: [], tags: [] });
+      setBranchRefsError(null);
+      return;
+    }
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      const p = new URLSearchParams({
+        group_id: String(gid),
+        gitlab_project_id: pid,
+      });
+      api<{ branches: string[]; tags: string[]; error: string | null }>(
+        `/api/systems/gitlab-refs?${p}`,
+      )
+        .then((res) => {
+          if (!alive) return;
+          setBranchRefs({ branches: res.branches || [], tags: res.tags || [] });
+          setBranchRefsError(res.error || null);
+        })
+        .catch((e: any) => {
+          if (!alive) return;
+          setBranchRefs({ branches: [], tags: [] });
+          setBranchRefsError(e?.message || t("common.loadFailed"));
+        });
+    }, 300);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [editing, form.values.group_id, form.values.gitlab_project_id, t]);
 
   // QA 侧统计一次批量取回；QA 不可达时只是不显示数字，不阻塞系统列表
   useEffect(() => {
@@ -275,6 +315,19 @@ export default function Systems() {
   
   const gname = (gid: number) => groups.find((g) => g.id === gid)?.name || gid;
   const pname = (pid: number) => people.find((p) => p.id === pid)?.name || pid;
+  const branchOptions = branchRefs.branches.map((b) => ({
+    value: b,
+    label: b,
+    group: t("systems.branchGroupBranches"),
+  }));
+  const devBaseOptions = [
+    ...branchOptions,
+    ...branchRefs.tags.map((tag) => ({
+      value: tag,
+      label: tag,
+      group: t("systems.branchGroupTags"),
+    })),
+  ];
   const term = keyword.trim().toLowerCase();
   const shown = term
     ? rows.filter((r) =>
@@ -536,33 +589,54 @@ export default function Systems() {
                 error={form.errors.code_prefix}
                 classNames={{ field: "rounded-lg" }}
               />
-              <Input
-                label={t("systems.defaultBranch")}
-                value={form.values.default_branch}
-                onChange={(v) => form.set("default_branch", v)}
-                classNames={{ field: "rounded-lg" }}
-              />
+              <Field label={t("systems.defaultBranch")}>
+                <SearchSelect
+                  value={form.values.default_branch}
+                  onChange={(v) =>
+                    form.set("default_branch", v == null ? "" : String(v))
+                  }
+                  options={branchOptions}
+                  placeholder="master"
+                  searchPlaceholder={t("systems.branchSearch")}
+                  allowCustom
+                />
+              </Field>
               <Field
                 label={t("systems.devBaseBranch")}
                 hint={t("systems.devBaseBranchHint")}
               >
-                <Input
+                <SearchSelect
                   value={form.values.dev_base_branch}
-                  onChange={(v) => form.set("dev_base_branch", v)}
+                  onChange={(v) =>
+                    form.set("dev_base_branch", v == null ? "" : String(v))
+                  }
+                  options={devBaseOptions}
                   placeholder={form.values.default_branch || "master"}
-                  classNames={{ field: "rounded-lg" }}
+                  searchPlaceholder={t("systems.branchTagSearch")}
+                  clearable
+                  allowCustom
                 />
               </Field>
               <Field
                 label={t("systems.mrTarget")}
                 tip={t("systems.mrTargetTooltip")}
               >
-                <Input
+                <SearchSelect
                   value={form.values.mr_target_branch}
-                  onChange={(v) => form.set("mr_target_branch", v)}
-                  classNames={{ field: "rounded-lg" }}
+                  onChange={(v) =>
+                    form.set("mr_target_branch", v == null ? "" : String(v))
+                  }
+                  options={branchOptions}
+                  placeholder="nightly"
+                  searchPlaceholder={t("systems.branchSearch")}
+                  allowCustom
                 />
               </Field>
+              {branchRefsError ? (
+                <p className="m-0 px-1 text-[12px] text-muted-foreground sm:col-span-2">
+                  {t("systems.branchRefsError", { msg: branchRefsError })}
+                </p>
+              ) : null}
 
               <div className="sm:col-span-2">
                 <div className="text-[13px] font-medium text-foreground">

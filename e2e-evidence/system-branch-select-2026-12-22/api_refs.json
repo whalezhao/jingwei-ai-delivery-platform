@@ -1,0 +1,39 @@
+{
+  "refs": {
+    "status": 200,
+    "body": {
+      "branches": [
+        "master",
+        "develop",
+        "release/2026",
+        "feature/ai-base"
+      ],
+      "tags": [
+        "v1.0.0",
+        "v2.3.1",
+        "baseline-2026-12"
+      ],
+      "error": null
+    }
+  },
+  "refsNoGl": {
+    "status": 200,
+    "body": {
+      "branches": [],
+      "tags": [],
+      "error": "研发组未配置 GitLab"
+    }
+  },
+  "putCalls": [
+    {
+      "url": "/api/systems/1",
+      "status": 200
+    },
+    {
+      "url": "/api/systems/1",
+      "status": 200
+    }
+  ],
+  "failed": [],
+  "consoleErrors": []
+}

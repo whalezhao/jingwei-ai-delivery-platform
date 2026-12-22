@@ -186,6 +186,31 @@ class GitlabClient:
         r.raise_for_status()
         return r.json()
 
+    async def _list_paged(self, client: httpx.AsyncClient, url: str) -> list[dict]:
+        """按 per_page=100 翻页（最多 20 页），列表接口共用。"""
+        out: list[dict] = []
+        page = 1
+        while True:
+            r = await self._get(client, url, params={"per_page": 100, "page": page}, headers=self._headers())
+            r.raise_for_status()
+            batch = r.json()
+            out.extend(batch)
+            if len(batch) < 100 or page >= 20:
+                return out
+            page += 1
+
+    async def list_branches(self, client: httpx.AsyncClient, project_id: int) -> list[dict]:
+        """项目分支列表（系统弹窗的分支下拉）。"""
+        return await self._list_paged(
+            client, f"{self.api}/projects/{project_id}/repository/branches"
+        )
+
+    async def list_tags(self, client: httpx.AsyncClient, project_id: int) -> list[dict]:
+        """项目 tag 列表（AI 开发基准分支下拉）。"""
+        return await self._list_paged(
+            client, f"{self.api}/projects/{project_id}/repository/tags"
+        )
+
     async def create_mr(
         self,
         client: httpx.AsyncClient,

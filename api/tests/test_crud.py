@@ -176,6 +176,73 @@ async def test_system_dev_base_branch_create_update_clear(admin_client, seeded):
     assert r.json()["dev_base_branch"] is None
 
 
+async def test_system_gitlab_refs_endpoint(admin_client, db, seeded, monkeypatch):
+    """分支下拉接口：返回分支+tag（同名 tag 去重），各种不可用场景返回可读 error 不抛错。"""
+    import uuid
+
+    import httpx
+
+    from vega.gitlab import GitlabClient
+    from vega.models import DevGroup
+
+    async def fake_branches(self, client, project_id):
+        assert project_id == 1001
+        assert self.token == "gl-token"
+        return [{"name": "master"}, {"name": "develop"}, {"name": "v1.0"}]
+
+    async def fake_tags(self, client, project_id):
+        assert project_id == 1001
+        return [{"name": "v1.0"}, {"name": "v2.0"}]
+
+    monkeypatch.setattr(GitlabClient, "list_branches", fake_branches)
+    monkeypatch.setattr(GitlabClient, "list_tags", fake_tags)
+
+    r = await admin_client.get(
+        "/api/systems/gitlab-refs",
+        params={"group_id": seeded["group"].id, "gitlab_project_id": 1001},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json() == {
+        "branches": ["master", "develop", "v1.0"],
+        "tags": ["v2.0"],
+        "error": None,
+    }
+
+    # 缺参数：可读错误 + 空列表
+    r = await admin_client.get("/api/systems/gitlab-refs", params={"group_id": seeded["group"].id})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["branches"] == [] and body["tags"] == [] and "GitLab 项目 ID" in body["error"]
+
+    # 组不存在 / 未配置 GitLab
+    r = await admin_client.get(
+        "/api/systems/gitlab-refs", params={"group_id": 999_999, "gitlab_project_id": 1}
+    )
+    assert r.json()["error"] == "研发组不存在"
+    group = DevGroup(name=f"nogl-{uuid.uuid4().hex[:6]}", webhook_secret=uuid.uuid4().hex)
+    db.add(group)
+    await db.commit()
+    r = await admin_client.get(
+        "/api/systems/gitlab-refs", params={"group_id": group.id, "gitlab_project_id": 1}
+    )
+    assert r.status_code == 200
+    assert r.json()["branches"] == [] and "未配置 GitLab" in r.json()["error"]
+
+    # GitLab 不可达：错误文案进 error，不阻塞弹窗
+    async def boom(self, client, project_id):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(GitlabClient, "list_branches", boom)
+    r = await admin_client.get(
+        "/api/systems/gitlab-refs",
+        params={"group_id": seeded["group"].id, "gitlab_project_id": 1001},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["branches"] == [] and body["tags"] == []
+    assert "读取 GitLab 分支失败" in body["error"]
+
+
 async def test_requirement_tags_and_iteration_status(client, db, seeded):
     """迭代版本标签去重归一；已上线的需求迭代状态自动是「正式」，标签仍可改。"""
     from vega.models import Requirement

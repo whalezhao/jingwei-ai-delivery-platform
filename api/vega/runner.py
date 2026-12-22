@@ -217,6 +217,15 @@ def _git(
     return r.stdout
 
 
+def _resolve_base_ref(git_dir: str, base: str) -> tuple[str, bool]:
+    """把基准名解析成 git ref；同名分支优先于 tag，返回 (ref, 是否 tag)。"""
+    for prefix, is_tag in (("refs/heads/", False), ("refs/tags/", True)):
+        ref = f"{prefix}{base}"
+        if _git("--git-dir", git_dir, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False).strip():
+            return ref, is_tag
+    raise RuntimeError(f"基准分支/tag 不存在：{base}")
+
+
 def _claude_config_dir() -> str:
     # 与 llm.py build_claude_env 保持同一来源：runner 侧装插件也必须落在同一个配置目录
     return os.environ.get("VEGA_CLAUDE_CONFIG_DIR", os.path.expanduser("~/.claude-vega"))
@@ -1025,7 +1034,11 @@ class Runner:
                 return repo
         authed = self._with_token(url, payload["git_token"])
         if (repo / ".git").exists():
-            _git("fetch", "--prune", authed, "+refs/heads/*:refs/heads/*", cwd=repo)
+            # 开发基准可能是 tag，tags 与 heads 一起同步
+            _git(
+                "fetch", "--prune", authed,
+                "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*", cwd=repo,
+            )
         else:
             _git("clone", authed, str(repo))
             _git("remote", "set-url", "origin", url, cwd=repo)
@@ -1034,7 +1047,10 @@ class Runner:
             # 否则 fetch 会拒绝更新「已检出」的分支，远端 HEAD 不是默认分支时
             # 默认分支根本不在本地（首轮评审/开发任务会直接找不到 ref）
             _git("checkout", "-q", "--detach", "HEAD", cwd=repo)
-            _git("fetch", "--prune", authed, "+refs/heads/*:refs/heads/*", cwd=repo)
+            _git(
+                "fetch", "--prune", authed,
+                "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*", cwd=repo,
+            )
         # -f：共享基线是只读副本，但 serena/手工调试会在里面留下改动和未跟踪文件；
         # 不清掉的话 checkout 直接 Abort，所有 EGM/开发任务一起失败。
         _git("checkout", "-q", "--detach", "-f", f"refs/heads/{payload['default_branch']}", cwd=repo)
@@ -1080,8 +1096,10 @@ class Runner:
             await self._ensure_project_repo(payload)
 
             # ③ worktree 用 detached HEAD：并发任务的 worktree 各自锁着分支的话，
-            #    常驻仓库 fetch --prune 全部 heads 会被 git 以「branch checked out」拒绝
-            _git("--git-dir", git_dir, "worktree", "add", "--detach", str(wt), f"refs/heads/{base}")
+            #    常驻仓库 fetch --prune 全部 heads 会被 git 以「branch checked out」拒绝。
+            #    基准既可能是分支也可能是 tag（同名优先分支），解析成完整 ref 再检出
+            base_ref, base_is_tag = _resolve_base_ref(git_dir, base)
+            _git("--git-dir", git_dir, "worktree", "add", "--detach", str(wt), base_ref)
 
         _git("config", "user.name", "Vega Agent", cwd=str(wt))
         _git("config", "user.email", "vega@runner.local", cwd=str(wt))
@@ -1116,20 +1134,22 @@ class Runner:
             shutil.rmtree(home, ignore_errors=True)
 
         # ⑤ 校验产出 + rebase 到基线最新 + push（确定性动作，AI 只负责 commit）
-        commits = _git("log", "--oneline", f"refs/heads/{base}..HEAD", cwd=str(wt)).strip()
+        commits = _git("log", "--oneline", f"{base_ref}..HEAD", cwd=str(wt)).strip()
         if not commits:
             raise RuntimeError("claude 执行完但分支上没有新提交")
         # 任务跑几十份，基线可能在期间前进；仓库的 Git-Lint 要求 feature/* 与基线同步，
-        # 这里先 rebase 再推，冲突就带着明确原因失败，而不是等 CI 报「落后 N 个提交」
+        # 这里先 rebase 再推，冲突就带着明确原因失败，而不是等 CI 报「落后 N 个提交」。
+        # 基准是 tag 时提交不会前进，跳过 fetch/rebase。
         authed = self._with_token(payload["git_http_url"], payload["git_token"])
-        _git("fetch", authed, base, cwd=str(wt))
-        try:
-            _git("rebase", "FETCH_HEAD", cwd=str(wt))
-        except RuntimeError as exc:
-            _git("rebase", "--abort", cwd=str(wt), check=False)
-            raise RuntimeError(
-                f"基线 {base} 已前进，自动 rebase 出现冲突，本次改动未推送；需要人工或重跑任务处理"
-            ) from exc
+        if not base_is_tag:
+            _git("fetch", authed, base, cwd=str(wt))
+            try:
+                _git("rebase", "FETCH_HEAD", cwd=str(wt))
+            except RuntimeError as exc:
+                _git("rebase", "--abort", cwd=str(wt), check=False)
+                raise RuntimeError(
+                    f"基线 {base} 已前进，自动 rebase 出现冲突，本次改动未推送；需要人工或重跑任务处理"
+                ) from exc
         # 推送时把凭据放进临时 credential store：仓库装了 pre-commit 的 pre-push 钩子，
         # 钩子内部会自己 fetch origin/master，没有凭据就会以「比 master 新/旧」为由拒推
         cred_dir = Path(tempfile.mkdtemp(prefix=f"vega-cred-{task_id}-"))

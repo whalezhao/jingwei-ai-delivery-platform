@@ -1,0 +1,92 @@
+{
+  "base": "http://localhost:5173",
+  "checks": {
+    "devBaseGroups": [
+      "分支",
+      "标签（tag）"
+    ],
+    "devBaseOptions": [
+      "清除",
+      "master",
+      "develop",
+      "release/2026",
+      "feature/ai-base",
+      "v1.0.0",
+      "v2.3.1",
+      "baseline-2026-12"
+    ],
+    "devBaseSearchV2": [
+      "v2.3.1",
+      "使用 “v2”"
+    ],
+    "devBasePicked": "v2.3.1",
+    "defaultGroups": [
+      "分支"
+    ],
+    "defaultOptions": [
+      "master",
+      "develop",
+      "release/2026",
+      "feature/ai-base"
+    ],
+    "defaultCustomOption": [
+      "使用 “hotfix/manual-branch”"
+    ],
+    "defaultPicked": "hotfix/manual-branch",
+    "mrTargetOptions": [
+      "master",
+      "develop",
+      "release/2026",
+      "feature/ai-base"
+    ],
+    "mrTargetPicked": "release/2026",
+    "saved": {
+      "dev_base_branch": "v2.3.1",
+      "default_branch": "hotfix/manual-branch",
+      "mr_target_branch": "release/2026"
+    },
+    "reopen": {
+      "devBase": "v2.3.1",
+      "defaultBranch": "hotfix/manual-branch",
+      "mrTarget": "release/2026"
+    },
+    "clearedPlaceholder": "hotfix/manual-branch",
+    "cleared": {
+      "dev_base_branch": null,
+      "default_branch": "hotfix/manual-branch",
+      "mr_target_branch": "release/2026"
+    },
+    "apiRefs": {
+      "branches": [
+        "master",
+        "develop",
+        "release/2026",
+        "feature/ai-base"
+      ],
+      "tags": [
+        "v1.0.0",
+        "v2.3.1",
+        "baseline-2026-12"
+      ],
+      "error": null
+    },
+    "apiRefsNoGl": {
+      "branches": [],
+      "tags": [],
+      "error": "研发组未配置 GitLab"
+    }
+  },
+  "putCalls": [
+    {
+      "url": "/api/systems/1",
+      "status": 200
+    },
+    {
+      "url": "/api/systems/1",
+      "status": 200
+    }
+  ],
+  "failed": [],
+  "consoleErrors": [],
+  "ok": true
+}

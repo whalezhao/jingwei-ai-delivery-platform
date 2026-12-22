@@ -225,6 +225,69 @@ async def test_dev_task_rerun_with_leftover_worktree(claude_stub, monkeypatch):
     assert not wt.exists()
 
 
+async def test_dev_task_base_branch_tag(claude_stub, monkeypatch):
+    """基准可以是 tag（clone 之后才在远端打 tag）：fetch tags 后从 tag 提交拉出 feature 分支。"""
+    import shutil
+
+    monkeypatch.setattr(Runner, "_daemon_register", lambda self, repo: None)
+    remote = TMP / "tagbase-remote"
+    if remote.exists():
+        shutil.rmtree(remote)
+    work = remote / "work"
+    work.mkdir(parents=True)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(["git", "init", "-q", "-b", "master", str(work)], check=True)
+    (work / "README.md").write_text("base\n", encoding="utf-8")
+    subprocess.run([*git, "add", "-A"], cwd=work, check=True)
+    subprocess.run([*git, "commit", "-qm", "base"], cwd=work, check=True)
+    tag_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, capture_output=True, text=True).stdout.strip()
+    (work / "README.md").write_text("base\nmaster ahead\n", encoding="utf-8")
+    subprocess.run([*git, "commit", "-qam", "master ahead"], cwd=work, check=True)
+    bare = remote / "repo.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(work), str(bare)], check=True)
+    url = f"file://{bare}"
+
+    home = TMP / "runner-home-tagbase"
+    runner = Runner(workdir=home)
+    runner.client = _StubClient()
+    # 先建常驻仓（此时远端没有 tag），随后远端才打 tag
+    await runner._ensure_project_repo({"git_http_url": url, "git_token": "t", "default_branch": "master"})
+    subprocess.run(["git", "--git-dir", str(bare), "update-ref", "refs/tags/v1.0", tag_sha], check=True)
+
+    payload = {
+        "dev_task_id": 1001,
+        "requirement_id": 1,
+        "prompt": "实现需求",
+        "docs": [],
+        "session_id": "s-tagbase-test",
+        "git_http_url": url,
+        "git_token": "gl-token",
+        "default_branch": "master",
+        "base_branch": "v1.0",
+        "branch": "feature/test/tagbase/dev",
+        "claude_env": {},
+    }
+    await runner._exec_dev_task(1, payload)
+
+    # 分支的新提交直接以 tag 指向的提交为父（不是 master 尖端）
+    parents = subprocess.run(
+        ["git", "--git-dir", str(bare), "rev-list", "--parents", "-n", "1", payload["branch"]],
+        capture_output=True, text=True, check=True,
+    ).stdout.split()
+    assert parents[1] == tag_sha
+    log = subprocess.run(
+        ["git", "--git-dir", str(bare), "log", "--oneline", f"{tag_sha}..{payload['branch']}"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    assert "stub" in log
+    assert not (home / "worktrees" / "task-1001").exists()
+
+    # 基准既不是分支也不是 tag：可读报错
+    payload2 = {**payload, "dev_task_id": 1002, "base_branch": "no-such-ref"}
+    with pytest.raises(RuntimeError, match="基准分支/tag 不存在"):
+        await runner._exec_dev_task(2, payload2)
+
+
 async def test_dev_task_events_persisted(admin_client, client, db, seeded):
     """runner 过程事件落库留痕：跨批次 seq 续增、回放接口按序返回、节点计数含执行中任务。"""
     import httpx

@@ -42,6 +42,38 @@ async def test_list_project_members_paginates():
     assert seen == [(100, 1), (100, 2)]
 
 
+async def test_list_branches_and_tags_paginate():
+    """系统弹窗分支下拉的数据源：分支 / tag 都要翻页取全。"""
+    import httpx
+
+    from vega.gitlab import GitlabClient
+
+    branches = [{"name": f"b{i}"} for i in range(1, 121)]
+    tags = [{"name": f"v{i}"} for i in range(1, 102)]
+    seen: list[tuple[str, int, int]] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        per = int(req.url.params.get("per_page", 20))
+        page = int(req.url.params.get("page", 1))
+        kind = "branches" if req.url.path.endswith("/repository/branches") else "tags"
+        seen.append((kind, per, page))
+        rows = branches if kind == "branches" else tags
+        return httpx.Response(200, json=rows[(page - 1) * per : page * per])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        gl = GitlabClient("https://gl.test", "t")
+        bs = await gl.list_branches(c, 7)
+        ts = await gl.list_tags(c, 7)
+    assert len(bs) == 120 and bs[-1]["name"] == "b120"
+    assert len(ts) == 101 and ts[-1]["name"] == "v101"
+    assert seen == [
+        ("branches", 100, 1),
+        ("branches", 100, 2),
+        ("tags", 100, 1),
+        ("tags", 100, 2),
+    ]
+
+
 def test_crypto_roundtrip():
     s = get_settings().secret_key
     assert decrypt(s, encrypt(s, "sk-abc-123")) == "sk-abc-123"
