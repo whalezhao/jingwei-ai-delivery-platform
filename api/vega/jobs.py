@@ -8,7 +8,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -869,16 +869,139 @@ async def review_watchdog(db: AsyncSession) -> dict:
 
 
 PENDING_DISPATCH_BATCH = 50
+# 可恢复失败（网络/权限/超时）自动重试：最多 3 次，间隔 10/20/40 分钟
+FAILED_RETRY_MAX = 3
+FAILED_RETRY_BASE_MINUTES = 10
+FAILED_RETRY_BATCH = 50
+
+_RETRYABLE_HINTS = (
+    "git fetch",
+    "git clone",
+    "could not resolve host",
+    "connection refused",
+    "connection reset",
+    "connection timed out",
+    "operation timed out",
+    "timed out",
+    "timeout",
+    "超时",
+    "not allowed",
+    "permission",
+    "unauthorized",
+    "forbidden",
+    "not found",
+    "unable to access",
+    "rpc failed",
+    "early eof",
+    "remote end hung up",
+    "temporary failure in name resolution",
+    "ssl",
+    "tls",
+    "无权限",
+    "权限",
+    "401",
+    "403",
+    "404",
+    "429",
+    "500",
+    "502",
+    "503",
+    "504",
+)
+_NON_RETRYABLE_HINTS = (
+    "claude -p 退出码",
+    "claude 执行完但分支上没有新提交",
+    "自动 rebase 出现冲突",
+    "mr 创建失败",
+    "研发组 gitlab 配置缺失",
+)
+
+
+def is_retryable_dev_error(error: str | None) -> bool:
+    """失败原因是否属于可自动重试的临时故障（git fetch/clone、权限、网络、超时）。"""
+    if not error:
+        return False
+    low = error.lower()
+    if any(h in low for h in _NON_RETRYABLE_HINTS):
+        return False
+    return any(h in low for h in _RETRYABLE_HINTS)
+
+
+async def _claim_dev_task(
+    db: AsyncSession, task_id: int, from_status: str, *, inc_retry: bool = False
+) -> bool:
+    """原子认领待派发任务（条件 UPDATE 标 queued）；不 commit，让 enqueue() 的提交
+    与认领同事务，异常 rollback 会一并撤销。抢不到说明已被其他扫描/流程处理。"""
+    stmt = update(DevTask).where(DevTask.id == task_id, DevTask.status == from_status)
+    values: dict = {"status": "queued", "updated_at": utcnow()}
+    if inc_retry:
+        stmt = stmt.where(DevTask.retry_count < FAILED_RETRY_MAX)
+        values["retry_count"] = DevTask.retry_count + 1
+    result = await db.execute(
+        stmt.values(**values).execution_options(synchronize_session=False)
+    )
+    return result.rowcount == 1
+
+
+async def _release_dev_task(
+    db: AsyncSession, task_id: int, to_status: str, *, dec_retry: bool = False
+) -> None:
+    """enqueue 因缺凭证早退时撤销认领；不用 rollback，避免把调用方持有的 ORM 对象全部过期。"""
+    values: dict = {"status": to_status, "updated_at": utcnow()}
+    if dec_retry:
+        values["retry_count"] = DevTask.retry_count - 1
+    await db.execute(
+        update(DevTask)
+        .where(DevTask.id == task_id)
+        .values(**values)
+        .execution_options(synchronize_session=False)
+    )
+
+
+async def _dispatch_dev_task(
+    db: AsyncSession, task_id: int, *, from_status: str, inc_retry: bool = False
+) -> str:
+    """单任务派发：返回 succeeded / failed / skipped；单任务异常不拖垮整批。"""
+    from .routers.tasks import enqueue_dev_task
+
+    task = await db.get(DevTask, task_id)
+    if not task or task.status != from_status:
+        return "skipped"  # rollback 后状态可能已被其它流程改动
+    req = await db.get(Requirement, task.requirement_id)
+    if not req or req.status in ("pool", "archived"):
+        return "skipped"
+    project = await db.get(System, task.system_id or req.system_id)
+    group = await db.get(DevGroup, project.group_id) if project else None
+    creator = await db.get(Person, task.creator_id)
+    if not project or not group or not creator:
+        task.dispatch_error = "任务关联的项目、研发组或创建人不存在"
+        await db.commit()
+        return "failed"
+    try:
+        if not await _claim_dev_task(db, task_id, from_status, inc_retry=inc_retry):
+            return "skipped"
+        _branch, err = await enqueue_dev_task(db, task, req, project, group)
+        if err:
+            await _release_dev_task(db, task_id, from_status, dec_retry=inc_retry)
+            task.dispatch_error = err
+            await db.commit()
+            return "failed"
+        await db.commit()
+        return "succeeded"
+    except Exception:  # noqa: BLE001 单任务失败不拖垮整批
+        log.exception("dispatch_dev_task %s failed", task_id)
+        await db.rollback()
+        return "failed"
 
 
 async def dispatch_pending_tasks(db: AsyncSession) -> dict:
-    """补派 pending 任务：定稿时创建人未绑定本组 GitLab 身份/token 的任务会留在
-    pending 并写 dispatch_error；凭证补齐后由定时扫描重新走 enqueue_dev_task 同一路径。
-    需求不存在或已回池/归档的跳过；单任务异常隔离，批量上限 PENDING_DISPATCH_BATCH。
+    """定时补派：
+    - pending：凭证补齐后重新走 enqueue_dev_task；
+    - failed：可恢复失败（git fetch/clone/权限/网络/超时）按退避间隔自动重试，最多
+      FAILED_RETRY_MAX 次，耗尽后保持 failed 并在 error 里保留原因。
+    需求不存在或已回池/归档的跳过；进行中的任务不重跑；原子认领防并发重复入队。
     """
-    from .routers.tasks import enqueue_dev_task
-
-    ids = list(
+    pending_ids = list(
         (
             await db.scalars(
                 select(DevTask.id)
@@ -893,42 +1016,92 @@ async def dispatch_pending_tasks(db: AsyncSession) -> dict:
         ).all()
     )
     attempted = succeeded = failed = skipped = 0
-    for task_id in ids:
-        task = await db.get(DevTask, task_id)
-        if not task or task.status != "pending":
-            continue  # rollback 后状态可能已被其它流程改动
-        req = await db.get(Requirement, task.requirement_id)
-        if not req or req.status in ("pool", "archived"):
-            skipped += 1
-            continue
-        attempted += 1
-        try:
-            project = await db.get(System, task.system_id or req.system_id)
-            group = await db.get(DevGroup, project.group_id) if project else None
-            creator = await db.get(Person, task.creator_id)
-            if not project or not group or not creator:
-                task.dispatch_error = "任务关联的项目、研发组或创建人不存在"
-                await db.commit()
-                failed += 1
-                continue
-            _branch, err = await enqueue_dev_task(db, task, req, project, group)
-            await db.commit()
-            if err:
-                failed += 1
-            else:
-                succeeded += 1
-        except Exception:  # noqa: BLE001 单任务失败不拖垮整批
-            log.exception("dispatch_pending task %s failed", task_id)
-            await db.rollback()
+    for task_id in pending_ids:
+        result = await _dispatch_dev_task(db, task_id, from_status="pending")
+        if result != "skipped":
+            attempted += 1
+        if result == "succeeded":
+            succeeded += 1
+        elif result == "failed":
             failed += 1
+        else:
+            skipped += 1
+
+    retry_hints = or_(*(DevTask.error.ilike(f"%{h}%") for h in _RETRYABLE_HINTS))
+    non_retry_hints = or_(*(DevTask.error.ilike(f"%{h}%") for h in _NON_RETRYABLE_HINTS))
+    base_cutoff = utcnow() - timedelta(minutes=FAILED_RETRY_BASE_MINUTES)
+    retry_ids = list(
+        (
+            await db.scalars(
+                select(DevTask.id)
+                .join(Requirement, DevTask.requirement_id == Requirement.id)
+                .where(
+                    DevTask.status == "failed",
+                    DevTask.retry_count < FAILED_RETRY_MAX,
+                    DevTask.error.is_not(None),
+                    DevTask.updated_at <= base_cutoff,
+                    retry_hints,
+                    ~non_retry_hints,
+                    Requirement.status.notin_(("pool", "archived")),
+                )
+                .order_by(DevTask.id)
+                .limit(FAILED_RETRY_BATCH)
+            )
+        ).all()
+    )
+    retried = retry_failed = retry_skipped = 0
+    for task_id in retry_ids:
+        task = await db.get(DevTask, task_id)
+        if not task or task.status != "failed" or task.retry_count >= FAILED_RETRY_MAX:
+            continue
+        if not is_retryable_dev_error(task.error):
+            retry_skipped += 1
+            continue
+        updated = task.updated_at
+        if updated is not None and updated.tzinfo is None:
+            updated = updated.replace(tzinfo=timezone.utc)
+        interval = FAILED_RETRY_BASE_MINUTES * (2 ** (task.retry_count or 0))
+        if updated is not None and utcnow() - updated < timedelta(minutes=interval):
+            retry_skipped += 1
+            continue
+        active = await db.scalar(
+            select(func.count())
+            .select_from(RunnerTask)
+            .where(
+                RunnerTask.dev_task_id == task_id,
+                RunnerTask.status.in_(("queued", "claimed", "running")),
+            )
+        )
+        if active:
+            retry_skipped += 1
+            continue
+        result = await _dispatch_dev_task(db, task_id, from_status="failed", inc_retry=True)
+        if result == "succeeded":
+            retried += 1
+        elif result == "failed":
+            retry_failed += 1
+        else:
+            retry_skipped += 1
     log.info(
-        "dispatch_pending attempted=%s succeeded=%s failed=%s skipped=%s",
+        "dispatch_pending attempted=%s succeeded=%s failed=%s skipped=%s "
+        "retried=%s retry_failed=%s retry_skipped=%s",
         attempted,
         succeeded,
         failed,
         skipped,
+        retried,
+        retry_failed,
+        retry_skipped,
     )
-    return {"attempted": attempted, "succeeded": succeeded, "failed": failed, "skipped": skipped}
+    return {
+        "attempted": attempted,
+        "succeeded": succeeded,
+        "failed": failed,
+        "skipped": skipped,
+        "retried": retried,
+        "retry_failed": retry_failed,
+        "retry_skipped": retry_skipped,
+    }
 
 
 async def merge_poll(db: AsyncSession) -> dict:

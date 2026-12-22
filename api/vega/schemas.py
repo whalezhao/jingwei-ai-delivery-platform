@@ -487,6 +487,8 @@ class DevTaskOut(BaseModel):
     error: str | None
     # 派发失败的原因（例如未绑定 GitLab 账号）；有值说明任务还在 pending
     dispatch_error: str | None = None
+    # 自动重试次数（仅可恢复失败）；耗尽后保持 failed，原因见 error
+    retry_count: int = 0
     created_at: str | None = None
     # 任务本身在池子里人人可见，但详情里的需求文档/方案只有认领人能看
     can_open: bool = True

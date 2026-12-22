@@ -397,6 +397,8 @@ class DevTask(Base):
     rework_round: Mapped[int] = mapped_column(Integer, default=0)
     # 为什么没派发出去（例如认领人没绑定本组的 GitLab 账号）；派发成功时清空
     dispatch_error: Mapped[str | None] = mapped_column(Text)
+    # 自动重试次数（仅可恢复失败）；耗尽后保持 failed，原因见 error
+    retry_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     requirement: Mapped[Requirement] = relationship(back_populates="tasks")
 

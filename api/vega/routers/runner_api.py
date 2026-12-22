@@ -23,7 +23,7 @@ from ..autoflow import try_autoflow
 from ..bug_feedback import mr_target_branch
 from ..db import get_db
 from ..gitlab import GitlabClient, client_ctx
-from ..jobs import _gitlab
+from ..jobs import FAILED_RETRY_MAX, _gitlab, is_retryable_dev_error
 from ..person_links import gitlab_username_for
 from ..models import (
     DevGroup,
@@ -650,7 +650,10 @@ async def _finish_dev_task(db: AsyncSession, task: RunnerTask, body: TaskResultI
 
     if body.status != "done" or body.data.get("status") != "pushed":
         dev.status = "failed"
-        dev.error = scrub_token(body.error or body.data.get("error") or "执行失败")
+        err_text = scrub_token(body.error or body.data.get("error") or "执行失败")
+        if is_retryable_dev_error(err_text) and dev.retry_count >= FAILED_RETRY_MAX:
+            err_text = f"{err_text}（已自动重试 {dev.retry_count} 次，达到上限，不再自动重试）"
+        dev.error = err_text
         await notify(
             db,
             group,
@@ -696,6 +699,7 @@ async def _finish_dev_task(db: AsyncSession, task: RunnerTask, body: TaskResultI
     dev.mr_iid = mr["iid"]
     dev.mr_url = mr.get("web_url")
     dev.status = "mr_created"
+    dev.retry_count = 0
 
 
 def _review_comment(review: MrReview, gate: str) -> str:

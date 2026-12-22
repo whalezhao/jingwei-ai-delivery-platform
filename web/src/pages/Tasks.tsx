@@ -32,6 +32,8 @@ interface Task {
   error: string | null;
   /** 派发失败的原因（未绑定 GitLab 等）；有值说明任务还停在 pending */
   dispatch_error?: string | null;
+  /** 自动重试次数（仅可恢复失败）；耗尽后保持 failed，原因见 error */
+  retry_count?: number;
   created_at: string | null;
   /** 详情页含需求文档/方案正文，非认领人后端 403 —— 入口直接灰掉 */
   can_open: boolean;
@@ -158,7 +160,7 @@ export default function Tasks() {
       width: 112,
       render: (v, r) => {
         const pair = STATUS[v];
-        const blocked = v === "pending" && !!r.dispatch_error;
+        const blocked = (v === "pending" || v === "failed") && !!r.dispatch_error;
         return (
           <span className="flex flex-col gap-0.5">
             <Badge tone={blocked ? "danger" : (pair?.[0] ?? "neutral")}>

@@ -56,6 +56,7 @@ async def init_db() -> None:
         await conn.run_sync(_migrate_llm_auto_compact)
         await conn.run_sync(_migrate_bug_feedback)
         await conn.run_sync(_migrate_system_dev_base_branch)
+        await conn.run_sync(_migrate_dev_task_retry)
 
 
 def _migrate_multi_repo(conn) -> None:
@@ -144,6 +145,16 @@ def _migrate_system_dev_base_branch(conn) -> None:
     columns = {c["name"] for c in inspect(conn).get_columns("dev_system")}
     if "dev_base_branch" not in columns:
         conn.execute(text("ALTER TABLE dev_system ADD COLUMN dev_base_branch VARCHAR(64)"))
+
+
+def _migrate_dev_task_retry(conn) -> None:
+    """失败任务自动重试次数列（deploy/migrations/2026-12-22-dev-task-retry.sql）：
+    幂等补列，SQLite/PG 通用。"""
+    from sqlalchemy import inspect, text
+
+    columns = {c["name"] for c in inspect(conn).get_columns("dev_task")}
+    if "retry_count" not in columns:
+        conn.execute(text("ALTER TABLE dev_task ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0"))
 
 
 async def backup_sqlite_db(keep: int = 7) -> str | None:

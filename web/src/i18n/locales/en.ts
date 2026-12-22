@@ -78,6 +78,7 @@ export const en = {
     created: "Created {{time}}",
     scope: "Task scope:",
     error: "Error:",
+    retryCount: "Auto retry count:",
     finalPlan: "Final plan",
     version: " (v{{version}})",
     noPlan: "No final plan yet for this requirement",

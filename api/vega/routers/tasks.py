@@ -73,6 +73,7 @@ def task_to_out(
         runner_name=runner_name,
         error=t.error,
         dispatch_error=t.dispatch_error,
+        retry_count=t.retry_count or 0,
         created_at=str(t.created_at) if t.created_at else None,
         can_open=can_open,
     ).model_dump()
@@ -126,6 +127,7 @@ async def list_tasks(
             DevTask.mr_url,
             DevTask.error,
             DevTask.dispatch_error,
+            DevTask.retry_count,
             DevTask.created_at,
         )
     ).order_by(DevTask.id.desc())
@@ -469,6 +471,7 @@ async def enqueue_dev_task(
     task.branch = branch
     task.status = "queued"
     task.dispatch_error = None
+    task.error = None
     # 运行快照：模型/prompt/AM 绑定固定下来，事后才能解释「为什么这次是这个结果」
     task.snapshot = {
         "model": target.model or "",
@@ -510,6 +513,8 @@ async def dispatch_task(
     if err:
         raise HTTPException(400, err)
 
+    # 人工重派给一轮新的自动重试预算
+    task.retry_count = 0
     branch, err = await enqueue_dev_task(db, task, req, project, group)
     await db.commit()
     if err:

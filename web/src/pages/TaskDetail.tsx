@@ -388,6 +388,12 @@ export default function TaskDetail() {
             {task.error}
           </div>
         )}
+        {task.retry_count > 0 && (
+          <div className="td-scope">
+            <b>{t("taskDetail.retryCount")}</b>
+            {task.retry_count}
+          </div>
+        )}
       </div>
 
       <div className="td-docs">

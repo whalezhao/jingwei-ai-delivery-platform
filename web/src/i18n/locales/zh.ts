@@ -74,6 +74,7 @@ export const zh = {
     created: "创建 {{time}}",
     scope: "本任务范围：",
     error: "错误：",
+    retryCount: "已自动重试次数：",
     finalPlan: "定稿方案",
     version: "（v{{version}}）",
     noPlan: "该需求尚未定稿方案",
