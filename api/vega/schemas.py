@@ -184,7 +184,7 @@ class GitlabAccountIn(BaseModel):
 class GitlabAccountOut(BaseModel):
     id: int
     base_url: str
-    gitlab_user_id: int
+    gitlab_user_id: int | None = None
     username: str
     name: str = ""
     email: str = ""

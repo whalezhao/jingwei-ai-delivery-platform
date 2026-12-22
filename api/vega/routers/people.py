@@ -4,7 +4,8 @@ import random
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import current_person, hash_password, require_admin
@@ -207,22 +208,40 @@ async def add_gitlab_account(
     except httpx.HTTPError as e:
         raise HTTPException(400, f"连不上 GitLab：{e}") from e
     uid = int(info["id"])
-    holder = await db.scalar(
-        select(PersonGitlabAccount).where(
-            PersonGitlabAccount.base_url == base_url,
-            PersonGitlabAccount.gitlab_user_id == uid,
+    username = str(info.get("username") or "")
+    # 唯一键是 (base_url, username)；成员名单自动建档的行可能没有 gitlab_user_id，
+    # 所以按 uid 和 username 两个维度一起查。命中他人的记录报 409，不能抢过来。
+    rows = (
+        await db.scalars(
+            select(PersonGitlabAccount)
+            .where(
+                PersonGitlabAccount.base_url == base_url,
+                or_(
+                    PersonGitlabAccount.gitlab_user_id == uid,
+                    PersonGitlabAccount.username == username,
+                ),
+            )
+            .order_by(PersonGitlabAccount.id)
         )
-    )
-    if holder and holder.person_id != person_id:
-        raise HTTPException(400, "该 GitLab 账号已属于其他人")
-    acc = holder or PersonGitlabAccount(person_id=person_id, base_url=base_url, gitlab_user_id=uid)
-    acc.username = str(info.get("username") or "")
+    ).all()
+    if any(a.person_id != person_id for a in rows):
+        raise HTTPException(409, "该 GitLab 账号已属于其他人")
+    # 本人名下命中多行（改过用户名等历史数据）时优先复用唯一键那行
+    acc = next((a for a in rows if a.username == username), None) or (rows[0] if rows else None)
+    if acc is None:
+        acc = PersonGitlabAccount(person_id=person_id, base_url=base_url)
+        db.add(acc)
+    acc.gitlab_user_id = uid
+    acc.username = username
     acc.name = str(info.get("name") or "")
     acc.email = str(info.get("email") or "")
     acc.token_enc = encrypt(get_settings().secret_key, body.token)
-    if not holder:
-        db.add(acc)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as e:
+        # 并发添加同一个账号时仍可能撞唯一键，转成可读 409 而不是 500
+        await db.rollback()
+        raise HTTPException(409, "该 GitLab 账号已被占用，请刷新后重试") from e
     await db.refresh(acc)
     return _account_out(acc)
 

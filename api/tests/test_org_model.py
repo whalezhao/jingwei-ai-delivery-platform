@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from sqlalchemy import select
+
+from vega.config import get_settings
+from vega.crypto import decrypt
 from vega.gitlab import GitlabClient
 from vega.models import GroupMember, Person, PersonGitlabAccount
 
@@ -103,3 +107,104 @@ async def test_person_accounts_and_member_selection(admin_client, db, seeded, mo
     gm = await db.get(GroupMember, me["id"])
     await db.refresh(gm)
     assert gm.gitlab_account_id is None
+
+
+async def test_add_gitlab_account_upserts_by_username_when_uid_missing(
+    admin_client, db, seeded, monkeypatch
+):
+    """成员名单自动建档的行（gitlab_user_id 为空）补录 token：按 (base_url, username) 更新，不撞唯一键 500。"""
+    pid = seeded["person"].id
+
+    async def fake_whoami(self, client):
+        return {"id": 9101, "username": "13793884805", "name": "王克", "email": "wk@test.cn"}
+
+    monkeypatch.setattr(GitlabClient, "whoami", fake_whoami)
+    acc = PersonGitlabAccount(
+        person_id=pid, base_url="http://gitlab.test", username="13793884805", token_enc=None
+    )
+    db.add(acc)
+    await db.commit()
+    acc_id = acc.id
+
+    # 列表接口能容忍 gitlab_user_id 为空
+    r = await admin_client.get(f"/api/people/{pid}/gitlab-accounts")
+    assert r.status_code == 200, r.text
+    assert any(a["id"] == acc_id and a["gitlab_user_id"] is None for a in r.json())
+
+    r = await admin_client.post(
+        f"/api/people/{pid}/gitlab-accounts",
+        json={"base_url": "http://gitlab.test/", "token": "new-token"},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["id"] == acc_id
+    assert body["gitlab_user_id"] == 9101 and body["has_token"] is True
+
+    await db.refresh(acc)
+    assert acc.gitlab_user_id == 9101
+    assert acc.name == "王克" and acc.email == "wk@test.cn"
+    assert decrypt(get_settings().secret_key, acc.token_enc) == "new-token"
+    rows = (
+        await db.scalars(
+            select(PersonGitlabAccount).where(PersonGitlabAccount.username == "13793884805")
+        )
+    ).all()
+    assert len(rows) == 1
+
+
+async def test_add_gitlab_account_conflict_with_other_person(
+    admin_client, db, seeded, monkeypatch
+):
+    """(base_url, username) 或 gitlab_user_id 被他人占用时返回 409，不抢他人记录也不新建。"""
+    pid = seeded["person"].id
+    other = Person(name="别人", username=f"other-acc-{pid}")
+    db.add(other)
+    await db.flush()
+    db.add(
+        PersonGitlabAccount(person_id=other.id, base_url="http://gitlab.test", username="taken-name")
+    )
+    db.add(
+        PersonGitlabAccount(
+            person_id=other.id,
+            base_url="http://gitlab.test",
+            username="renamed-old",
+            gitlab_user_id=9202,
+        )
+    )
+    await db.commit()
+
+    async def fake_whoami_same_username(self, client):
+        return {"id": 9201, "username": "taken-name", "name": "x", "email": ""}
+
+    monkeypatch.setattr(GitlabClient, "whoami", fake_whoami_same_username)
+    r = await admin_client.post(
+        f"/api/people/{pid}/gitlab-accounts",
+        json={"base_url": "http://gitlab.test", "token": "t"},
+    )
+    assert r.status_code == 409 and "已属于其他人" in r.json()["detail"]
+
+    # GitLab 侧改了用户名，但 uid 仍属于别人
+    async def fake_whoami_same_uid(self, client):
+        return {"id": 9202, "username": "renamed-new", "name": "x", "email": ""}
+
+    monkeypatch.setattr(GitlabClient, "whoami", fake_whoami_same_uid)
+    r = await admin_client.post(
+        f"/api/people/{pid}/gitlab-accounts",
+        json={"base_url": "http://gitlab.test", "token": "t"},
+    )
+    assert r.status_code == 409 and "已属于其他人" in r.json()["detail"]
+
+    rows = (
+        await db.scalars(select(PersonGitlabAccount).where(PersonGitlabAccount.person_id == other.id))
+    ).all()
+    assert {a.username for a in rows} == {"taken-name", "renamed-old"}
+    assert all(a.token_enc is None for a in rows)
+    mine = (
+        await db.scalars(
+            select(PersonGitlabAccount).where(
+                PersonGitlabAccount.person_id == pid,
+                PersonGitlabAccount.username.in_(["taken-name", "renamed-new"]),
+            )
+        )
+    ).all()
+    assert mine == []

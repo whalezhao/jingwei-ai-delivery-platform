@@ -351,7 +351,7 @@ def _member_out(
             {
                 "id": a.id,
                 "base_url": a.base_url,
-                "gitlab_user_id": a.gitlab_user_id or 0,
+                "gitlab_user_id": a.gitlab_user_id,
                 "username": a.username,
                 "name": a.name,
                 "email": a.email,
