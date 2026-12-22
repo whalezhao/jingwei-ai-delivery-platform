@@ -454,6 +454,21 @@ def _crg_only_mcp_config(url: str | None = None) -> str | None:
     return json.dumps({"mcpServers": {"code-review-graph": server}}, ensure_ascii=False)
 
 
+def _am_curl_rules(am_url: str | None = None) -> list[str]:
+    """agent-memory proxy 注入的只读检索 curl 白名单（方案/评审档共用）。
+
+    memory-bridge（记忆）、skill-bridge（技能检索，proxy 默认只注入只读工具）、
+    知识服务 /v3/tools（Wiki/CodeGraph 只读）。只精确放行这三个地址前缀，不放行任意 host。
+    """
+    am = (am_url or get_settings().am_base_url).rstrip("/")
+    kn = get_settings().am_knowledge_base_url.rstrip("/")
+    return [
+        f"Bash(curl *{am}/memory-bridge/*)",
+        f"Bash(curl *{am}/skill-bridge/*)",
+        f"Bash(curl *{kn}/v3/tools/*)",
+    ]
+
+
 def plan_args(
     session_id: str,
     resume: bool,
@@ -472,15 +487,21 @@ def plan_args(
     # 需求文档/附件目录在 cwd（基线仓库）之外，必须 --add-dir 才能被 Read；
     # 白名单里没有 Write/Edit/Bash 写命令，基线仓库依旧不可写。
     # am_url 由 runner 从任务 payload 的 claude_env 推出来，跟集成中心配置保持一致。
-    am = (am_url or get_settings().am_base_url).rstrip("/")
-    kn = get_settings().am_knowledge_base_url.rstrip("/")
     argv = [
         "--allowedTools",
-        (
-            f"Read,Grep,Glob,LS,LSP,Skill,{_CRG_READ_TOOLS},{_GIT_READ},{_OFFICE_READ},"
-            f"Bash(curl *{am}/memory-bridge/*),"
-            f"Bash(curl *{am}/skill-bridge/*),"
-            f"Bash(curl *{kn}/v3/tools/*)"
+        ",".join(
+            [
+                "Read",
+                "Grep",
+                "Glob",
+                "LS",
+                "LSP",
+                "Skill",
+                _CRG_READ_TOOLS,
+                _GIT_READ,
+                _OFFICE_READ,
+                *_am_curl_rules(am_url),
+            ]
         ),
         *_SETTING_SOURCES,
         "--max-turns",
@@ -551,8 +572,6 @@ def egm_plan_args(
     git status 断言兜底。
     """
     flag = "--resume" if resume else "--session-id"
-    am = (am_url or get_settings().am_base_url).rstrip("/")
-    kn = get_settings().am_knowledge_base_url.rstrip("/")
     art = _rule_path(artifact_dir)
     return [
         "--allowedTools",
@@ -569,9 +588,7 @@ def egm_plan_args(
                 f"Write({art}/**)",
                 f"Edit({art}/**)",
                 # 与 plan_args 同理：proxy 注入的检索通道都用 Bash curl
-                f"Bash(curl *{am}/memory-bridge/*)",
-                f"Bash(curl *{am}/skill-bridge/*)",
-                f"Bash(curl *{kn}/v3/tools/*)",
+                *_am_curl_rules(am_url),
             ]
         ),
         *_SETTING_SOURCES,
@@ -600,6 +617,7 @@ def egm_review_args(
     session_id: str,
     artifact_dir: str,
     extra_dirs: list[str] | None = None,
+    am_url: str | None = None,
 ) -> list[str]:
     """Goldfish 评审：只读 + 子代理，不写仓库，Bash 仅限只读白名单。
 
@@ -611,7 +629,21 @@ def egm_review_args(
     art = _rule_path(artifact_dir)
     return [
         "--allowedTools",
-        f"Read,Grep,Glob,LS,LSP,Agent,{_CRG_READ_TOOLS},{_READONLY_BASH},Write({art}/**),Edit({art}/**)",
+        ",".join(
+            [
+                "Read",
+                "Grep",
+                "Glob",
+                "LS",
+                "LSP",
+                "Agent",
+                _CRG_READ_TOOLS,
+                _READONLY_BASH,
+                f"Write({art}/**)",
+                f"Edit({art}/**)",
+                *_am_curl_rules(am_url),
+            ]
+        ),
         *_SETTING_SOURCES,
         "--append-system-prompt",
         f"EGM artifact directory: {artifact_dir.rstrip('/')}\n{_CRG_PROMPT}",
@@ -633,6 +665,7 @@ def light_review_args(
     session_id: str,
     artifact_dir: str,
     extra_dirs: list[str] | None = None,
+    am_url: str | None = None,
 ) -> list[str]:
     """轻量方案评审：单评委一轮直评，不加载 EGM 插件。
 
@@ -643,7 +676,20 @@ def light_review_args(
     art = _rule_path(artifact_dir)
     return [
         "--allowedTools",
-        f"Read,Grep,Glob,LS,LSP,{_CRG_READ_TOOLS},{_READONLY_BASH},Write({art}/**),Edit({art}/**)",
+        ",".join(
+            [
+                "Read",
+                "Grep",
+                "Glob",
+                "LS",
+                "LSP",
+                _CRG_READ_TOOLS,
+                _READONLY_BASH,
+                f"Write({art}/**)",
+                f"Edit({art}/**)",
+                *_am_curl_rules(am_url),
+            ]
+        ),
         *_SETTING_SOURCES,
         "--append-system-prompt",
         f"EGM artifact directory: {artifact_dir.rstrip('/')}\n{_CRG_PROMPT}",

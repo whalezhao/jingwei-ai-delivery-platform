@@ -1730,10 +1730,15 @@ class Runner:
                 env = {**env, "CRG_REPO_ROOT": primary["repo"]}
             # 关联仓的 worktree 不在主仓 cwd 下：不显式 --add-dir，Bash 只读命令会被工作目录白名单拦
             extra_dirs = [p["wt"] for p in prepared]
+            am_url = self._am_base(payload)
             args = (
-                light_review_args(gen_session_id(), str(art), extra_dirs=extra_dirs)
+                light_review_args(
+                    gen_session_id(), str(art), extra_dirs=extra_dirs, am_url=am_url
+                )
                 if light
-                else egm_review_args(gen_session_id(), str(art), extra_dirs=extra_dirs)
+                else egm_review_args(
+                    gen_session_id(), str(art), extra_dirs=extra_dirs, am_url=am_url
+                )
             )
             async for evt in run_claude(args, env, cwd=str(cwd), prompt=prompt):
                 if evt["kind"] == "text" and not evt.get("parent"):

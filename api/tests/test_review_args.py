@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from vega.claude import egm_plan_args, egm_review_args, light_review_args
+from vega.config import get_settings
 from vega.runner import EGM_REVIEW_RULES, LIGHT_REVIEW_PROMPT
 
 MCP_READ_TOOLS = [
@@ -73,6 +74,46 @@ def test_egm_plan_args_also_get_readonly_bash():
         assert rule in tools, rule
     for rule in FORBIDDEN_BASH:
         assert rule not in tools, rule
+
+
+def test_review_args_allow_am_curl_only():
+    """评审两档放行 AM 注入的只读检索 curl，且地址跟随配置、不放行其他 host。"""
+    settings = get_settings()
+    am = settings.am_base_url.rstrip("/")
+    kn = settings.am_knowledge_base_url.rstrip("/")
+    expected = [
+        f"Bash(curl *{am}/memory-bridge/*)",
+        f"Bash(curl *{am}/skill-bridge/*)",
+        f"Bash(curl *{kn}/v3/tools/*)",
+    ]
+    for args in (
+        egm_review_args("sid", "/tmp/art"),
+        light_review_args("sid", "/tmp/art", extra_dirs=["/tmp/wt"]),
+    ):
+        tools = _tools(args)
+        for rule in expected:
+            assert rule in tools, rule
+        curls = [t for t in tools if "curl" in t]
+        assert sorted(curls) == sorted(expected), curls
+        assert "Bash" not in tools
+        assert "Bash(curl *)" not in tools
+        # 只放行配置的 AM/知识服务 host，不给任意 host
+        for rule in curls:
+            assert am in rule or kn in rule, rule
+        assert not any(
+            t.startswith("Bash(") and "curl" in t and "example.com" in t for t in tools
+        )
+
+
+def test_review_args_am_curl_follows_override():
+    tools = _tools(egm_review_args("sid", "/tmp/art", am_url="http://am.internal:9000/"))
+    assert "Bash(curl *http://am.internal:9000/memory-bridge/*)" in tools
+    assert "Bash(curl *http://am.internal:9000/skill-bridge/*)" in tools
+    assert "Bash(curl *)" not in tools
+    tools = _tools(light_review_args("sid", "/tmp/art", am_url="http://am.internal:9000/"))
+    assert "Bash(curl *http://am.internal:9000/memory-bridge/*)" in tools
+    assert "Bash(curl *http://am.internal:9000/skill-bridge/*)" in tools
+    assert "Bash(curl *)" not in tools
 
 
 def test_light_review_max_turns_raised():
