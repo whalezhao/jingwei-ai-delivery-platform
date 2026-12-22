@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from vega.claude import egm_plan_args, egm_review_args, light_review_args
+import re
+
+from vega.claude import egm_plan_args, egm_review_args, light_review_args, plan_args
 from vega.config import get_settings
 from vega.runner import EGM_REVIEW_RULES, LIGHT_REVIEW_PROMPT
 
@@ -178,3 +180,154 @@ def test_egm_review_rules_prefer_crg_lsp_and_restrict_bash():
         "阻塞项（blocking）与建议（suggestions）",
     ):
         assert kw in text, kw
+
+
+def _bash_rule_matches(tool: str, cmd: str) -> bool:
+    """按 Claude Code Bash 权限规则语义匹配：Bash(...) 内是整串通配，* 匹配任意字符。"""
+    if not (tool.startswith("Bash(") and tool.endswith(")")):
+        return False
+    pattern = tool[len("Bash(") : -1]
+    rx = "^" + re.escape(pattern).replace(r"\*", ".*") + "$"
+    return re.match(rx, cmd) is not None
+
+
+def _any_bash_rule_matches(tools: list[str], cmd: str) -> bool:
+    return any(_bash_rule_matches(t, cmd) for t in tools)
+
+
+READONLY_GIT_BRANCH = [
+    "git branch",
+    "git branch -a",
+    "git branch -r",
+    "git branch -vv",
+    "git branch -a -vv",
+    "git branch -avv",
+    "git branch -a --no-color",
+    "git -C /tmp/repo branch -a --no-color",
+    "git branch --show-current",
+    "git -C /tmp/repo branch --show-current",
+    "git branch --list 'feature/*'",
+    "git branch -a --list 'feature/*'",
+    "git branch --contains HEAD",
+    "git branch -a --contains origin/main",
+    "git -C /tmp/repo branch -r --contains origin/main",
+    "git branch --merged origin/main",
+    "git branch -a --no-merged",
+]
+
+WRITE_GIT_COMMANDS = [
+    "git branch -d foo",
+    "git branch -D foo",
+    "git branch -m old new",
+    "git branch -M old new",
+    "git branch -c old new",
+    "git branch -C old new",
+    "git branch -f foo HEAD",
+    "git branch -u origin/main",
+    "git branch --delete foo",
+    "git branch --move old new",
+    "git branch --copy old new",
+    "git branch --set-upstream-to=origin/main",
+    "git branch --unset-upstream",
+    "git branch new-branch",
+    "git -C /tmp/repo branch -D foo",
+    "git -C /tmp/repo branch -m old new",
+    "git worktree remove /tmp/wt",
+    "git worktree add /tmp/wt main",
+    "git worktree prune",
+    "git tag -d v1",
+    "git tag v1",
+    "git remote add origin https://example.com/r.git",
+    "git remote set-url origin https://example.com/r.git",
+    "git remote remove origin",
+    "git remote prune origin",
+    "git config user.name hacker",
+    "git config --set user.name hacker",
+    "git config --unset user.name",
+    "git config --add foo.bar baz",
+    "git reflog expire --all",
+    "git reflog delete HEAD@{1}",
+    "git stash pop",
+    "git stash drop",
+    "git submodule update --init",
+    "git fetch",
+    "git checkout main",
+    "git switch main",
+    "git pull",
+    "git push",
+    "git commit -m x",
+    "git reset --hard",
+    "git clean -fd",
+    "rm -rf /tmp/x",
+    "sed -i 's/a/b/' f",
+    "tee /tmp/out",
+    "cd /tmp",
+]
+
+READONLY_SHELL = [
+    "rg TODO src",
+    "tree -L 2",
+    "du -sh .",
+    "sort -u f",
+    "uniq -c f",
+    "cut -d: -f1 f",
+    "tr a-z A-Z",
+    "nl -ba f",
+    "tac f",
+    "jq '.a' x.json",
+    "which git",
+    "basename /a/b",
+    "dirname /a/b",
+    "readlink -f /a/b",
+    "xxd f",
+    "od -c f",
+    "strings f",
+    "sha256sum f",
+    "md5sum f",
+    "date +%s",
+    "uname -a",
+    "column -t f",
+    "cmp a b",
+]
+
+FORBIDDEN_SHELL = [
+    "env",
+    "printenv",
+    "python -c 'print(1)'",
+    "python3 -c 'print(1)'",
+    "node -e 'console.log(1)'",
+    "awk '{print}' f",
+    "curl http://example.com/x",
+]
+
+
+def test_readonly_git_bash_allowed_and_writes_denied():
+    """branch 等只读 git 查询放行；写分支/标签/远端/配置与常用写命令不被任何规则匹配。"""
+    all_args = (
+        egm_review_args("sid", "/tmp/art"),
+        light_review_args("sid", "/tmp/art", extra_dirs=["/tmp/wt"]),
+        egm_plan_args("sid", False, "/tmp/art"),
+        plan_args("sid", False),
+    )
+    for args in all_args:
+        tools = _tools(args)
+        for cmd in READONLY_GIT_BRANCH:
+            assert _any_bash_rule_matches(tools, cmd), cmd
+        # branch 规则绝不能是开放通配 `git branch *`，否则 `git branch -D x` 也会放行
+        assert "Bash(git branch *)" not in tools
+        assert "Bash(git -C * branch *)" not in tools
+        for cmd in WRITE_GIT_COMMANDS:
+            assert not _any_bash_rule_matches(tools, cmd), cmd
+
+
+def test_readonly_shell_commands_allowed_and_dangerous_denied():
+    for args in (
+        egm_review_args("sid", "/tmp/art"),
+        light_review_args("sid", "/tmp/art", extra_dirs=["/tmp/wt"]),
+        egm_plan_args("sid", False, "/tmp/art"),
+    ):
+        tools = _tools(args)
+        for cmd in READONLY_SHELL:
+            assert _any_bash_rule_matches(tools, cmd), cmd
+        for cmd in FORBIDDEN_SHELL:
+            assert not _any_bash_rule_matches(tools, cmd), cmd

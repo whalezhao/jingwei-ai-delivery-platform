@@ -58,33 +58,128 @@ _CRG_PROMPT = (
     "符号级定位补查可用 LSP（定义/引用/类型）；图谱里的路径是基线仓，按行审阅/修改一律以当前工作区为准。"
 )
 
-# 方案轮查历史/跨分支只能靠 git。只放到只读子命令：
-# 不放 git grep（-O 可执行任意命令）、不放 git config/branch/checkout（会写）。
+# 方案轮查历史/跨分支只能靠 git。只放只读子命令与只读形式：
+# 不放 checkout/switch/fetch/pull/push/commit/reset/clean 等会写的命令；
+# branch/worktree/submodule/stash/reflog/tag/remote/config 只精确放行列举/查询形式，
+# 写标志（-d/-D/-m/-M/-c/-C/-f/-u/--delete/--move/--copy/--set-upstream-to 等）绝不进白名单。
+# 尤其不能写 `Bash(git branch *)`：它同时匹配 `git branch -D foo`、`git branch new`。
+# 不放 git grep：-O/--open-files-in-pager 可执行任意命令（test_plan_query_dir 有断言守着）。
+_GIT_READ_CMDS = (
+    "status",
+    "log",
+    "show",
+    "diff",
+    "blame",
+    "rev-parse",
+    "ls-files",
+    "ls-tree",
+    "rev-list",
+    "describe",
+    "merge-base",
+    "name-rev",
+    "cat-file",
+    "for-each-ref",
+    "show-ref",
+    "shortlog",
+)
+# branch 只放只读标志的精确形式（列表/过滤模式与 -D/-m 互斥，见 git branch 解析）；
+# 带过滤参数的 --list/--contains/--merged 才允许尾随通配。
+_GIT_BRANCH_READ = (
+    "branch",
+    "branch -a",
+    "branch -r",
+    "branch -v",
+    "branch -vv",
+    "branch --all",
+    "branch --remotes",
+    "branch --verbose",
+    "branch --show-current",
+    "branch --no-color",
+    "branch -a --no-color",
+    "branch -r --no-color",
+    "branch -v --no-color",
+    "branch -vv --no-color",
+    "branch -a -v",
+    "branch -a -vv",
+    "branch -r -v",
+    "branch -r -vv",
+    "branch -av",
+    "branch -avv",
+    "branch -rv",
+    "branch -rvv",
+    "branch -l",
+    "branch -l *",
+    "branch --list",
+    "branch --list *",
+    "branch -a -l",
+    "branch -a -l *",
+    "branch -a --list",
+    "branch -a --list *",
+    "branch -r -l",
+    "branch -r -l *",
+    "branch -r --list",
+    "branch -r --list *",
+    "branch --contains *",
+    "branch --no-contains *",
+    "branch -a --contains *",
+    "branch -r --contains *",
+    "branch -a --no-contains *",
+    "branch -r --no-contains *",
+    "branch --merged",
+    "branch --merged *",
+    "branch --no-merged",
+    "branch --no-merged *",
+    "branch -a --merged",
+    "branch -a --merged *",
+    "branch -r --merged",
+    "branch -r --merged *",
+    "branch -a --no-merged",
+    "branch -a --no-merged *",
+    "branch --points-at *",
+)
+_GIT_CONFIG_READ = tuple(
+    f"config {scope}{mode}"
+    for scope in ("", "--global ", "--local ", "--system ", "--worktree ")
+    for mode in ("--get *", "--get-all *", "--list", "--list *")
+)
+_GIT_READ_FORMS = (
+    *(f"{cmd} *" for cmd in _GIT_READ_CMDS),
+    *_GIT_BRANCH_READ,
+    "reflog",
+    "reflog show",
+    "reflog show *",
+    "worktree list",
+    "worktree list *",
+    "submodule status",
+    "submodule status *",
+    "stash list",
+    "stash list *",
+    *_GIT_CONFIG_READ,
+    "remote",
+    "remote -v",
+    "remote show *",
+    "remote get-url *",
+    "tag",
+    "tag -l",
+    "tag -l *",
+    "tag --list",
+    "tag --list *",
+    "tag --contains *",
+)
+# 多仓时关联仓不在 cwd，git 只能带 -C 指定仓库路径；两种形式同时生成
 _GIT_READ = ",".join(
     [
-        "Bash(git status *)",
-        "Bash(git log *)",
-        "Bash(git show *)",
-        "Bash(git diff *)",
-        "Bash(git blame *)",
-        "Bash(git rev-parse *)",
-        "Bash(git ls-files *)",
-        "Bash(git ls-tree *)",
-        # 多仓时关联仓不在 cwd，git 只能带 -C 指定仓库路径
-        "Bash(git -C * status *)",
-        "Bash(git -C * log *)",
-        "Bash(git -C * show *)",
-        "Bash(git -C * diff *)",
-        "Bash(git -C * blame *)",
-        "Bash(git -C * rev-parse *)",
-        "Bash(git -C * ls-files *)",
-        "Bash(git -C * ls-tree *)",
+        f"Bash(git {form})" for form in _GIT_READ_FORMS
     ]
+    + [f"Bash(git -C * {form})" for form in _GIT_READ_FORMS]
 )
 
 # 评审/方案只读场景的基础 Bash 白名单：无头会话里不在白名单的复合命令会被权限
 # 审批直接拒绝并空耗轮次。只放只读基础命令与 _GIT_READ；不放 cd（改用 git -C）、
-# curl、tee 及能写文件的命令，sed 只允许 -n 打印（拒绝 -i）。重定向写文件靠提示词禁止。
+# curl、tee、env/awk/python -c/node -e 及能写文件的命令，sed 只允许 -n 打印（拒绝 -i）。
+# 重定向写文件靠提示词禁止。
+# shortcut: sort -o / uniq 双参数 / tree -o / xxd 双参数 / date -s 等个别写参数无法用
+# 前缀通配排除，依赖只读提示词约束，升级为命令白名单层校验时再收口。
 _READONLY_BASH = ",".join(
     [
         *_GIT_READ.split(","),
@@ -103,6 +198,33 @@ _READONLY_BASH = ",".join(
         "Bash(pwd)",
         "Bash(echo *)",
         "Bash(realpath *)",
+        "Bash(rg *)",
+        "Bash(tree *)",
+        "Bash(tree)",
+        "Bash(du *)",
+        "Bash(du)",
+        "Bash(sort *)",
+        "Bash(uniq *)",
+        "Bash(cut *)",
+        "Bash(tr *)",
+        "Bash(nl *)",
+        "Bash(tac *)",
+        "Bash(jq *)",
+        "Bash(which *)",
+        "Bash(basename *)",
+        "Bash(dirname *)",
+        "Bash(readlink *)",
+        "Bash(xxd *)",
+        "Bash(od *)",
+        "Bash(strings *)",
+        "Bash(sha256sum *)",
+        "Bash(md5sum *)",
+        "Bash(date *)",
+        "Bash(date)",
+        "Bash(uname *)",
+        "Bash(uname)",
+        "Bash(column *)",
+        "Bash(cmp *)",
     ]
 )
 
@@ -153,7 +275,7 @@ _DIALOG_TOOLS_PROMPT = (
     "不要写 for/while 循环，不要 cd，也不要用 && 或 ; 把多条命令拼在一起——"
     "无头会话里这些会被权限审批拒绝并白耗轮次。Bash 仅用于上面的文档解析命令、"
     "调用 <knowledge_tools>/<skill_tools> 的 curl，或单条只读 git 命令"
-    "（git log/show/diff/status；跨仓用 git -C <仓路径> log ...）。"
+    "（git log/show/diff/status/branch -a；跨仓用 git -C <仓路径> log ...）。"
     "\n声称已落地/保留的改动必须指出所在分支/commit 或文件证据；不得假设。"
 )
 
