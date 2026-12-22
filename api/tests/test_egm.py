@@ -129,6 +129,203 @@ async def test_egm_review_points_crg_at_baseline(tmp_path, monkeypatch):
     assert seen["env"]["CRG_REPO_ROOT"] == str(tmp_path)
 
 
+def _init_git_repo(path: Path, content: str) -> str:
+    path.mkdir(parents=True)
+    (path / "module.py").write_text(content, encoding="utf-8")
+    git = ["git", "-C", str(path), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-qm", "init"], check=True)
+    return subprocess.run(
+        [*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+
+@pytest.mark.parametrize("mode", ["light", "egm"])
+async def test_egm_review_warms_crg_for_all_repos_and_prompts_baseline_roots(
+    tmp_path, monkeypatch, mode
+):
+    """多仓评审：每个基线仓都预热 CRG，提示词同时给 worktree 与 repo_root 基线路径。"""
+    import contextlib
+
+    runner = Runner(workdir=tmp_path / "home")
+    baselines = {"primary": tmp_path / "base-app", "related": tmp_path / "base-web"}
+    heads = {
+        "primary": _init_git_repo(baselines["primary"], "def primary(): pass\n"),
+        "related": _init_git_repo(baselines["related"], "def related(): pass\n"),
+    }
+    for d in baselines.values():
+        (d / ".code-review-graph").mkdir()
+        (d / ".code-review-graph" / "graph.db").write_bytes(b"")
+    wts = {"primary": tmp_path / "wt-app", "related": tmp_path / "wt-web"}
+    for d in wts.values():
+        d.mkdir()
+
+    @contextlib.asynccontextmanager
+    async def fake_wt(task_id, p, ref, *, tag, new_branch=None):
+        role = p["role"]
+        yield wts[role], baselines[role]
+
+    warmed: list[Path] = []
+
+    async def fake_crg_ready(self, repo, *a, **k):
+        warmed.append(Path(repo))
+
+    seen: dict = {}
+
+    async def fake_run_claude(args, env, *, cwd=None, prompt=None, partial=False):
+        seen["env"] = dict(env)
+        seen["cwd"] = cwd
+        seen["prompt"] = prompt
+        yield {"kind": "result", "text": ""}
+
+    async def noop(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(runner, "_worktree_at", fake_wt)
+    monkeypatch.setattr(Runner, "_crg_ready", fake_crg_ready)
+    monkeypatch.setattr(runner, "_emit", noop)
+    monkeypatch.setattr(runner, "_result", noop)
+    monkeypatch.setattr(runner_mod, "run_claude", fake_run_claude)
+
+    payload = {
+        "requirement_id": 9120,
+        "egm_review_id": 5,
+        "design_md": "# 方案\n",
+        "review_mode": mode,
+        "claude_env": {},
+        "repos": [
+            {
+                "system_id": 1,
+                "name": "app",
+                "path": "team/app",
+                "role": "primary",
+                "git_http_url": "file:///repo-app",
+                "default_branch": "main",
+                "base_sha": heads["primary"],
+            },
+            {
+                "system_id": 2,
+                "name": "web",
+                "path": "team/web",
+                "role": "related",
+                "git_http_url": "file:///repo-web",
+                "default_branch": "main",
+                "base_sha": "f" * 40,
+            },
+        ],
+    }
+
+    await runner._exec_egm_review(11, payload)
+
+    assert set(warmed) == set(baselines.values())
+    prompt = seen["prompt"]
+    for role in ("primary", "related"):
+        assert f"代码工作树 {wts[role]}" in prompt
+        assert f"CRG repo_root={baselines[role]}" in prompt
+    assert "不是代码工作树路径" in prompt
+    assert "主仓与每个关联仓都要传各自的 repo_root" in prompt
+    assert "只读查询" in prompt and "不要尝试建图/更新图" in prompt
+    # 主仓图与评审提交一致；关联仓图停在默认分支 HEAD，与评审提交不一致要标注未核实
+    assert "图与评审检出提交" in prompt
+    assert "不一致（未核实该提交）" in prompt
+    assert seen["env"]["CRG_REPO_ROOT"] == str(baselines["primary"])
+    assert Path(seen["cwd"]) == wts["primary"]
+
+
+async def test_egm_review_survives_crg_failure_and_notes_missing_graph(tmp_path, monkeypatch):
+    """单仓 CRG 预热异常只记日志；无图时提示词明确降级，不影响评审收尾。"""
+    import contextlib
+
+    runner = Runner(workdir=tmp_path / "home")
+    baseline = tmp_path / "base"
+    baseline.mkdir()
+    wt = tmp_path / "wt"
+    wt.mkdir()
+
+    @contextlib.asynccontextmanager
+    async def fake_wt(task_id, p, ref, *, tag, new_branch=None):
+        yield wt, baseline
+
+    async def boom(self, repo, *a, **k):
+        raise RuntimeError("crg down")
+
+    seen: dict = {}
+
+    async def fake_run_claude(args, env, *, cwd=None, prompt=None, partial=False):
+        seen["prompt"] = prompt
+        yield {"kind": "result", "text": ""}
+
+    results: list[tuple] = []
+
+    async def fake_result(task_id, status, error=None, data=None):
+        results.append((status, error, data))
+
+    async def noop(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(runner, "_worktree_at", fake_wt)
+    monkeypatch.setattr(Runner, "_crg_ready", boom)
+    monkeypatch.setattr(runner, "_emit", noop)
+    monkeypatch.setattr(runner, "_result", fake_result)
+    monkeypatch.setattr(runner_mod, "run_claude", fake_run_claude)
+
+    payload = {
+        "requirement_id": 9121,
+        "egm_review_id": 6,
+        "design_md": "# 方案\n",
+        "review_mode": "light",
+        "claude_env": {},
+        "repos": [
+            {
+                "system_id": 1,
+                "name": "app",
+                "path": "team/app",
+                "role": "primary",
+                "git_http_url": "file:///repo",
+                "default_branch": "main",
+                "base_sha": "a" * 40,
+            }
+        ],
+    }
+    await runner._exec_egm_review(12, payload)
+
+    assert results and results[0][0] == "done"
+    assert f"CRG repo_root={baseline}" in seen["prompt"]
+    assert "图不可用（未建立）" in seen["prompt"]
+
+
+def test_review_baseline_text_includes_crg_root_and_note():
+    text = Runner._review_baseline_text(
+        [
+            {
+                "path": "team/app",
+                "sha": "abc123",
+                "wt": "/wt",
+                "repo": "/base",
+                "crg_root": "/base",
+                "crg_note": "图不可用（未建立）",
+            }
+        ]
+    )
+    assert "team/app@abc123" in text
+    assert "代码工作树：/wt" in text and "CRG repo_root：/base" in text
+    assert "图不可用（未建立）" in text
+    assert "不是代码工作树路径" in text
+
+
+def test_with_repos_explains_baseline_is_crg_root():
+    text = Runner._with_repos(
+        "PROMPT",
+        [
+            {"path": "team/app", "role": "primary", "repo": "/base/app", "error": ""},
+            {"path": "team/web", "role": "related", "repo": "", "error": "拉取失败"},
+        ],
+    )
+    assert "既是代码检出目录也是该仓的 CRG repo_root" in text
+    assert "不要传其他 worktree 路径" in text
+
+
 def _egm_payload(req_id: int, **kw) -> dict:
     p = {
         "requirement_id": req_id,

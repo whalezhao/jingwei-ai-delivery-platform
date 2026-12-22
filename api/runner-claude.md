@@ -20,7 +20,7 @@
 ## MCP 与 deferred 工具
 
 - code-review-graph 与 LSP 在会话里是 deferred 工具：本次会话第一次用 CRG 前 `ToolSearch` 选一次 CRG 只读工具，第一次用 LSP 前 `ToolSearch` 选 `LSP`，之后直接调用，不要每步都 ToolSearch。
-- 多仓任务：查关联仓必须在 CRG 调用里传 `repo_root=<该仓基线绝对路径>`（主仓可省略），每个关联仓都要查，不能只看主仓。
+- 调用 CRG 工具必须传 `repo_root=<该仓基线绝对路径>`（评审/开发在 worktree 里跑时主仓也要传；只有 cwd 本身就是基线仓时主仓才可省略）；每个关联仓都要查，不能只看主仓，评审的仓库清单会同时给出代码工作树路径与 CRG 基线路径，`repo_root` 取基线路径、不要填 worktree 路径。
 - 推荐路径：CRG 找入口/调用方 → LSP 跳符号 → Read 读当前工作区实现确认；不要在图谱结果上直接下结论或改代码。
 
 ## 事实优先级

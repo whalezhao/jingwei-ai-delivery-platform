@@ -125,10 +125,12 @@ LIGHT_REVIEW_PROMPT = """你是资深架构评审，只做一轮设计评审（�
 1. 先读设计文档；需要核对实现时按以下顺序检索（代码库只读：不要修改、不要 commit、不要 push）：
    1) 优先用 code-review-graph 的 MCP 工具（mcp__code-review-graph__*）：
       mcp__code-review-graph__get_minimal_context_tool / mcp__code-review-graph__semantic_search_nodes_tool / mcp__code-review-graph__query_graph_tool / mcp__code-review-graph__get_impact_radius_tool；
-      多仓时调用必须传 repo_root=<该仓基线路径>，每个关联仓都要查，不能只看主仓；
+      调用必须显式传 repo_root=<下方仓库清单里该仓的「CRG repo_root」基线路径>，不是代码工作树路径（评审 cwd 是 worktree，不传或传 worktree 会查空图）；
+      主仓与每个关联仓都要传各自的 repo_root 分别检索，不能只看主仓；
+      code-review-graph 只做只读查询：不要尝试建图/更新图（相关写工具未放开，会被拒绝），报错或无图时按下面第 3 条降级；
    2) 符号级定位（定义/引用/类型）用 LSP；
    3) 只有 CRG/LSP 报错或明确不可用时，才降级用 Grep/Glob/Read，并在报告里说明降级原因与未覆盖范围。
-   仓库检出目录：
+   仓库清单（代码工作树路径用于 Read/Grep/只读 Bash；CRG repo_root 基线路径用于 code-review-graph 工具）：
 {repo}
    设计跨多个仓库时，逐个仓核对实现，并检查「接口契约」在各仓之间是否一致
    （字段名、调用方向、兼容策略）；只核对了部分仓的结论要标注未核实。
@@ -164,10 +166,11 @@ EGM_REVIEW_RULES = """[经纬AI研发交付平台无头运行适配]
 2) 设计文档：{target}。代码库检出如下，需要核对实现时逐个读：
 {repo}
 {baseline}
+   仓库清单里每个仓给出两个路径：代码工作树路径用于 Read/Grep/只读 Bash；CRG repo_root 基线路径用于 code-review-graph 工具。
    设计跨多个仓库时，每个仓都要核对其中的改动点，并检查「接口契约」在各仓之间是否一致
    （字段名、调用方向、兼容策略）；只核对了部分仓的结论要标注未核实。
 3) 所有报告写到产物目录 {art}，不要写进代码库；代码库只读，不要修改、不要 commit、不要 push。
-4) 检索顺序：优先 code-review-graph 的 MCP 工具（mcp__code-review-graph__*：mcp__code-review-graph__get_minimal_context_tool / mcp__code-review-graph__semantic_search_nodes_tool / mcp__code-review-graph__query_graph_tool / mcp__code-review-graph__get_impact_radius_tool；多仓时传 repo_root=<该仓基线路径>），符号级定位用 LSP；只有 CRG/LSP 报错或明确不可用时才降级 Grep/Glob/Read，并在报告里说明降级原因与未覆盖范围。
+4) 检索顺序：优先 code-review-graph 的 MCP 工具（mcp__code-review-graph__*：mcp__code-review-graph__get_minimal_context_tool / mcp__code-review-graph__semantic_search_nodes_tool / mcp__code-review-graph__query_graph_tool / mcp__code-review-graph__get_impact_radius_tool）；调用必须显式传 repo_root=<仓库清单里该仓的 CRG repo_root 基线路径>，不是代码工作树路径（评审 cwd 是 worktree，不传或传 worktree 会查空图），主仓与每个关联仓都要传各自的 repo_root 分别检索；code-review-graph 只做只读查询，不要尝试建图/更新图（相关写工具未放开，会被拒绝）。符号级定位用 LSP；只有 CRG/LSP 报错或明确不可用时才降级 Grep/Glob/Read，并在报告里说明降级原因与未覆盖范围。
 5) 允许使用只读 Bash（白名单：grep / ls / cat / head / tail / sed -n / wc / find / diff / stat / file / pwd / echo / realpath / 只读 git，含 branch --contains/--points-at/--merged、cat-file -t/-s/-p、show-ref、tag -l/--points-at/--contains、merge-base --is-ancestor 等），并用产物目录的 Write/Edit 写报告；禁止写/改代码、禁止重定向写文件、禁止 `cd ... && git ...`（Claude Code 内置安全规则会拒绝在 cd 后运行 git，即使该命令在只读白名单里；多仓/跨目录一律用 `git -C <仓库路径> git子命令`，例如 `git -C <仓库路径> cat-file -p HEAD:<path>`）；可用 `;`/`&&` 串联多条白名单内的只读命令（每段都要命中白名单；非 git 只读命令可 `cd <工作区内目录> && 命令`），不要写 for/while 循环、不要用 `find -exec`（会被 CLI 拒绝，改用 `rg` 或 `git -C <仓库路径> cat-file -p`）、不要读 `~/.m2` 等仓库外依赖缓存、review 中不要调用 skill-bridge 的 curl。
 6) 最后必须产出 consolidated_review_report.md（写在产物目录）。
 7) 任何评委读不到 persona / 标准 / 上下文时，按 EGM 规则如实报「未完成评审」，不要编造结论。
@@ -638,7 +641,8 @@ class Runner:
             f"{prompt}\n\n[本需求涉及 {len(prepared)} 个仓库，各仓基线如下"
             "（未能检出的仓本轮无法查看，涉及它的结论必须标注「未核实」）：]\n"
             + "\n".join(lines)
-            + "\n调用 code-review-graph 工具时：主仓可省略 repo_root，查关联仓必须把该仓基线绝对路径传给 repo_root；"
+            + "\n调用 code-review-graph 工具时：各仓基线绝对路径既是代码检出目录也是该仓的 CRG repo_root，"
+            "直接传给 repo_root（不要传其他 worktree 路径）；查关联仓必须把该仓基线绝对路径传给 repo_root；"
             "每个关联仓都要实际检索，不能只看主仓就下结论。"
         )
 
@@ -1636,14 +1640,49 @@ class Runner:
         return data
 
     @staticmethod
+    def _crg_review_state(repo: Path, review_sha: str) -> tuple[bool, str]:
+        """评审提示用：基线仓 CRG 图是否可用、是否与评审检出提交一致。
+
+        图建在常驻基线仓的默认分支 HEAD 上（_crg_ready 语义），而评审 worktree
+        可能检出 MR/上一轮提交；两者不一致时图结果只能当定位线索，结论要回工作树核对。
+        """
+        if not (repo / ".code-review-graph" / "graph.db").exists():
+            return False, (
+                "图不可用（未建立）：该仓按只读降级用 Grep/Glob/Read/LSP 核对，"
+                "并在报告说明降级原因与未覆盖范围"
+            )
+        try:
+            head = _git("rev-parse", "HEAD", cwd=str(repo), check=False).strip()
+        except Exception:  # noqa: BLE001 非 git 目录按未核实处理
+            log.warning("读取 CRG 基线 HEAD 失败：%s", repo, exc_info=True)
+            head = ""
+        if review_sha and head and head != review_sha:
+            log.warning(
+                "评审基线 %s 与 CRG 基线仓 HEAD %s 不一致：%s",
+                review_sha[:12], head[:12], repo,
+            )
+            return True, (
+                f"图对应基线仓提交 {head[:12]}，与本次评审检出提交 {review_sha[:12]} 不一致（未核实该提交）："
+                "图结果仅可作定位线索，结论必须回代码工作树核对；无法核对的部分标注「未核实」并说明降级原因"
+            )
+        if not head or not review_sha:
+            return True, "图已建立但基线提交未核实：结论必须回代码工作树核对，未核实部分标注「未核实」"
+        return True, f"图与评审检出提交 {review_sha[:12]} 一致"
+
+    @staticmethod
     def _review_baseline_text(prepared: list[dict]) -> str:
-        """评审 prompt 的基线段落：每仓 path@sha + 上一轮 MR 改动文件清单。"""
+        """评审 prompt 的基线段落：每仓 path@sha + worktree/CRG 基线路径 + 上一轮 MR 改动文件清单。"""
         lines = ["## 评审基线"]
         if prepared:
             for p in prepared:
                 path = p.get("path") or p.get("name") or "?"
                 sha = p.get("sha") or "?"
-                lines.append(f"- {path}@{sha}（检出目录：{p['wt']}）")
+                crg_root = p.get("crg_root") or p.get("repo") or "（未知）"
+                lines.append(
+                    f"- {path}@{sha}（代码工作树：{p['wt']}；CRG repo_root：{crg_root}）"
+                )
+                if p.get("crg_note"):
+                    lines.append(f"  - CRG 状态：{p['crg_note']}")
         else:
             lines.append("- （未检出代码库）")
         prevs = [p for p in prepared if p.get("previous_mr")]
@@ -1662,6 +1701,8 @@ class Runner:
                     lines.append("  - （未获取到改动文件清单）")
         lines.append(
             "判断设计声称「已落地/保留」时按该基线核对，不要按默认分支 HEAD 判断。"
+            "调用 code-review-graph 工具时 repo_root 必须传对应仓的 CRG repo_root 基线路径（不是代码工作树路径）；"
+            "图谱返回的路径在基线仓下，读源码与下结论一律回代码工作树核对。"
         )
         return "\n".join(lines)
 
@@ -1705,13 +1746,38 @@ class Runner:
                         sha = _git("rev-parse", "HEAD", cwd=str(wt)).strip()
                     except Exception:  # noqa: BLE001 非 git 目录/取不到 HEAD 时退回声明的 base_sha
                         sha = r.get("base_sha") or ""
-                    prepared.append({**r, "wt": str(wt), "repo": str(repo), "sha": sha})
+                    prepared.append(
+                        {
+                            **r,
+                            "wt": str(wt),
+                            "repo": str(repo),
+                            "crg_root": str(repo),
+                            "sha": sha,
+                        }
+                    )
                 except Exception:  # noqa: BLE001 单仓不可读不该拖垮整轮评审
                     log.warning("评审 worktree 不可用：%s", r.get("path"), exc_info=True)
+
+            # 评审 cwd 是 worktree 不是基线仓：每个基线仓都并发预热/同步图，
+            # 单仓失败只记日志/降级，不拖垮整轮；状态写进提示词避免模型填成 worktree 路径
+            async def warm_crg(p: dict) -> None:
+                try:
+                    await self._crg_ready(Path(p["repo"]))
+                except Exception:  # noqa: BLE001 单仓 CRG 失败只降级，不拖垮评审
+                    log.warning("评审 CRG 预热失败：%s", p["repo"], exc_info=True)
+
+            await asyncio.gather(*(warm_crg(p) for p in prepared))
+            for p in prepared:
+                p["crg_ready"], p["crg_note"] = self._crg_review_state(
+                    Path(p["repo"]), p.get("sha") or ""
+                )
+
             listing = (
                 "\n".join(
                     f"- {p.get('path') or p.get('name')}"
-                    f"（{'主仓' if p.get('role') == 'primary' else '关联仓'}）：{p['wt']}"
+                    f"（{'主仓' if p.get('role') == 'primary' else '关联仓'}）："
+                    f"代码工作树 {p['wt']}；CRG repo_root={p['crg_root']}"
+                    + (f"（{p['crg_note']}）" if p.get("crg_note") else "")
                     for p in prepared
                 )
                 or "（未检出代码库，仅审设计文档本身）"
@@ -1734,7 +1800,6 @@ class Runner:
                 (p for p in prepared if p.get("role") == "primary"), prepared[0] if prepared else None
             )
             if primary:
-                await self._crg_ready(Path(primary["repo"]))
                 cwd = Path(primary["wt"])
                 # 评审跑在 worktree 里，CRG 按 cwd 找不到图；指向主仓常驻基线的图
                 env = {**env, "CRG_REPO_ROOT": primary["repo"]}

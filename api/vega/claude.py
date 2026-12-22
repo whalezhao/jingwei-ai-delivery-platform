@@ -53,7 +53,8 @@ _CRG_PROMPT = (
     "查调用链、callers/callees、相关测试用 mcp__code-review-graph__query_graph_tool；"
     "评估一处改动的跨文件影响面用 mcp__code-review-graph__get_impact_radius_tool；"
     "不知从哪查起用 mcp__code-review-graph__get_minimal_context_tool。"
-    "多仓时查关联仓必须在调用里传 repo_root=<该仓基线绝对路径>（主仓可省略），每个关联仓都要查，不能只看主仓。"
+    "调用 CRG 工具必须传 repo_root=<该仓基线绝对路径>（评审/开发在 worktree 里跑时主仓也要传；"
+    "只有 cwd 本身就是基线仓时主仓才可省略）；每个关联仓都要查，不能只看主仓。"
     "只有 CRG 工具报错或明确不可用时才降级 Grep/Read，并在回答里说明降级原因与未覆盖范围，禁止静默退回关键字搜索。"
     "符号级定位补查可用 LSP（定义/引用/类型）；图谱里的路径是基线仓，按行审阅/修改一律以当前工作区为准。"
 )
