@@ -479,3 +479,64 @@ async def test_workbench_multi_repo_deploy_gate_is_per_system(client, db, seeded
     assert by_system[svc.id]["deploy"]["environment"] == "prod-b"
     assert by_system[svc.id]["deploy"]["sha"] == "sha-b"
     assert row["deploy"]["sha"] == "sha-b"
+
+
+async def test_workbench_rework_serialization(client, db, seeded):
+    """返工轮次：rework_round>0 一律输出 rework（state 可空），返工任务的空 system_id 归到主仓。"""
+    token, _ = await login_as(client, db, seeded["person"].gitlab_username)
+    client.headers["Authorization"] = f"Bearer {token}"
+    proj = seeded["project"]
+    person_id = seeded["person"].id
+    running = Requirement(
+        system_id=proj.id,
+        code=f"REQ-RW-{uuid.uuid4().hex[:6]}",
+        title="返工开发中",
+        status="confirmed",
+        req_type="requirement",
+        claimant_id=person_id,
+        rework_round=1,
+        rework_state=None,
+    )
+    planning = Requirement(
+        system_id=proj.id,
+        code=f"REQ-RWP-{uuid.uuid4().hex[:6]}",
+        title="返工修订中",
+        status="confirmed",
+        req_type="requirement",
+        claimant_id=person_id,
+        rework_round=2,
+        rework_state="planning",
+    )
+    normal = Requirement(
+        system_id=proj.id,
+        code=f"REQ-N-{uuid.uuid4().hex[:6]}",
+        title="未返工",
+        status="confirmed",
+        req_type="requirement",
+        claimant_id=person_id,
+    )
+    db.add_all([running, planning, normal])
+    await db.flush()
+    for r in (running, planning, normal):
+        db.add(RequirementDoc(requirement_id=r.id, filename="需求.md", version=1, is_final=True, content=b"x"))
+    db.add(
+        DevTask(
+            requirement_id=running.id,
+            system_id=None,
+            code=f"T-RW-{uuid.uuid4().hex[:6]}",
+            status="running",
+            creator_id=person_id,
+            rework_round=1,
+        )
+    )
+    await db.commit()
+
+    rows = {
+        r["id"]: r
+        for r in (await client.get("/api/workbench", params={"system_id": proj.id})).json()["requirements"]
+    }
+    assert rows[running.id]["rework"] == {"round": 1, "state": None}
+    rw_task = next(t for t in rows[running.id]["tasks"] if t["rework_round"] == 1)
+    assert rw_task["system_id"] == proj.id and rw_task["system_name"] == proj.name
+    assert rows[planning.id]["rework"] == {"round": 2, "state": "planning"}
+    assert rows[normal.id]["rework"] is None

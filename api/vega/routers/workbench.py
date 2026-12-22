@@ -508,10 +508,10 @@ async def workbench(
                 "plan_agent": expert(r, p, "plan"),  # 共同编写方案的专家
                 # 部署/测试泳道：系统配了映射才画；deploy 是命中本需求作用域的部署事件
                 "deploy_on": bool(p.deploy_env_map),
-                # 方案返工回路：非空时流程图在「方案」「评审」之间画一个返工节点
+                # 方案返工回路：只要有返工轮次就输出（复审通过后 state 为空，返工仍进入开发/完成展示）
                 "rework": (
                     {"round": r.rework_round, "state": r.rework_state}
-                    if r.rework_state
+                    if (r.rework_round or 0) > 0
                     else None
                 ),
                 "deploy": (

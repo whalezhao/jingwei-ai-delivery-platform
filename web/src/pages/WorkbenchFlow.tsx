@@ -26,6 +26,7 @@ import {
   multiStages,
   reqStages,
   reqSystems,
+  reworkPhase,
   stageCards,
   stageCut,
   stageLinks,
@@ -281,7 +282,7 @@ type FlowStage = {
 };
 type FlowDatum =
   | { kind: "req"; req: Req }
-  | { kind: "rework"; req: Req }
+  | { kind: "rework"; req: Req; round: number }
   | FlowStage;
 
 /** 任务卡：并进流程里它当前所处的阶段节点，带该阶段的必要信息 */
@@ -427,15 +428,17 @@ function NodeBody({ datum, ctx }: { datum: FlowDatum; ctx: FlowCtx }) {
   const { t } = useTranslation();
   if (datum.kind === "req") return <ReqCard req={datum.req} ctx={ctx} />;
   if (datum.kind === "rework") {
-    const round = datum.req.rework?.round ?? 1;
+    const round = datum.round;
+    const phase = reworkPhase(datum.req, round);
+    let text: string = t("workbench.reworkStopped", { n: round });
+    if (phase === "planning") text = t("workbench.reworkPlanning", { n: round });
+    else if (phase === "reviewing") text = t("workbench.reworkReviewing");
+    else if (phase === "developing") text = t("workbench.reworkDeveloping", { n: round });
+    else if (phase === "done") text = t("workbench.reworkDone", { n: round });
     return (
       <div className="wb-rework" title={t("workbench.rework")}>
         <b>{t("workbench.reworkCard", { n: round })}</b>
-        <small>
-          {datum.req.rework?.state === "reviewing"
-            ? t("workbench.reworkReviewing")
-            : t("workbench.reworkPlanning", { n: round })}
-        </small>
+        <small>{text}</small>
       </div>
     );
   }
@@ -585,10 +588,10 @@ function buildRows(
   stageW: number,
 ): Draft[][] {
   return orderReqs(reqs).flatMap((r) => {
-    const round = r.rework?.round ?? 0;
-    // 返工是一次新的执行：上一轮的卡片不复用，两轮画成两行
+    const round = Math.max(r.rework?.round ?? 0, ...r.tasks.map((t) => t.rework_round ?? 0));
+    // 返工是一次新的执行：上一轮的卡片不复用，每轮各画一行
     const pass0 = round ? r.tasks.filter((t) => (t.rework_round ?? 0) === 0) : r.tasks;
-    const passN = round ? r.tasks.filter((t) => (t.rework_round ?? 0) === round) : [];
+    const passTasks = (n: number) => r.tasks.filter((t) => (t.rework_round ?? 0) === n);
     const project = projects.find((p) => p.id === r.system_id);
     const expertFor = (key: NodeKey) => {
       if (key === "doc") return agentLabel(agentNames, r.doc_agent?.id, r.doc_agent?.name);
@@ -599,20 +602,31 @@ function buildRows(
 
     if (isMultiRepo(r)) {
       const systems = reqSystems(r);
-      const multiStageRow = (tasks: Task[], tag: string, reworkPlan: boolean): Draft[] => {
+      const multiStageRow = (tasks: Task[], tag: string, reworkRound: number | null): Draft[] => {
+        // 返工轮只画本轮有任务的仓，不留待开发空子行
+        const activeSystems =
+          reworkRound === null
+            ? systems
+            : systems.filter((sys) => tasks.some((t) => taskSysId(t, r) === sys.id));
         const view = tasks === r.tasks ? r : { ...r, tasks };
         const nodes = multiStages(view, tasks).map((n) => ({ ...n, label: NODE_LABEL[n.key] }));
         const cut = multiStageCut(view, tasks, nodes);
         const out: Draft[] = [];
         nodes.forEach((n, i) => {
-          const keepReworkPlan = reworkPlan && n.key === "plan";
+          // 返工行不画文档节点，方案列由返工卡代替
+          if (reworkRound !== null && n.key === "doc") return;
+          const keepReworkPlan = reworkRound !== null && n.key === "plan";
           if (i > cut && !keepReworkPlan) return;
-          if (n.key === "plan" && reworkPlan) {
-            out.push({ id: `req-${r.id}-rework`, w: stageW, datum: { kind: "rework", req: r } });
+          if (n.key === "plan" && reworkRound !== null) {
+            out.push({
+              id: `req-${r.id}-${tag}rework`,
+              w: stageW,
+              datum: { kind: "rework", req: r, round: reworkRound },
+            });
             return;
           }
           if (FORK_STAGE_KEYS.includes(n.key)) {
-            const lanes: LaneModel[] = systems
+            const lanes: LaneModel[] = activeSystems
               .filter((sys) => sysForkKeys(sys).includes(n.key))
               .map((sys) => {
                 const sysTasks = tasks.filter((t) => taskSysId(t, r) === sys.id);
@@ -671,26 +685,32 @@ function buildRows(
       const rows: Draft[][] = [
         [
           { id: `req-${r.id}`, w: REQ_W, datum: { kind: "req", req: r } },
-          ...multiStageRow(pass0, "", false),
+          ...multiStageRow(pass0, "", null),
         ],
       ];
-      if (round && r.rework) rows.push(multiStageRow(passN, `p${round}-`, true));
+      for (let n = 1; n <= round; n++) rows.push(multiStageRow(passTasks(n), `p${n}-`, n));
       return rows;
     }
 
-    const stageRow = (tasks: Task[], tag: string, reworkPlan: boolean): Draft[] => {
-      const cardsByNode = stageCards(tasks, r);
-      const nodes = reqNodes(r);
-      const cut = stageCut(r, tasks, nodes);
-      const out: Draft[] = [];
-      // 每轮只看本轮的任务：卡片数、状态文案都按这一行自己的任务算
+    const stageRow = (tasks: Task[], tag: string, reworkRound: number | null): Draft[] => {
+      // 每轮只看本轮的任务：卡片数、阶段状态都按这一行自己的任务算
       const view = tasks === r.tasks ? r : { ...r, tasks };
+      const cardsByNode = stageCards(tasks, view);
+      const nodes = reqNodes(view);
+      const cut = stageCut(view, tasks, nodes);
+      const out: Draft[] = [];
       nodes.forEach((n, i) => {
+        // 返工行不画文档节点，方案列由返工卡代替
+        if (reworkRound !== null && n.key === "doc") return;
         // 返工件本身可能在还没派发新任务时就该显示，不跟随后面的空阶段一起裁掉
-        const keepReworkPlan = reworkPlan && n.key === "plan";
+        const keepReworkPlan = reworkRound !== null && n.key === "plan";
         if (i > cut && !keepReworkPlan) return;
-        if (n.key === "plan" && reworkPlan) {
-          out.push({ id: `req-${r.id}-rework`, w: stageW, datum: { kind: "rework", req: r } });
+        if (n.key === "plan" && reworkRound !== null) {
+          out.push({
+            id: `req-${r.id}-${tag}rework`,
+            w: stageW,
+            datum: { kind: "rework", req: r, round: reworkRound },
+          });
           return;
         }
         out.push({
@@ -714,13 +734,10 @@ function buildRows(
     const rows: Draft[][] = [
       [
         { id: `req-${r.id}`, w: REQ_W, datum: { kind: "req", req: r } },
-        ...stageRow(pass0, "", false),
+        ...stageRow(pass0, "", null),
       ],
     ];
-    if (round && r.rework) {
-      // 第二轮：返工方案 → 新的开发/评审/CI/合并/通知卡片
-      rows.push(stageRow(passN, `p${round}-`, true));
-    }
+    for (let n = 1; n <= round; n++) rows.push(stageRow(passTasks(n), `p${n}-`, n));
     return rows;
   });
 }
@@ -798,7 +815,8 @@ function multiRowEdges(row: Draft[]): any[] {
     }
   }
 
-  const planD = byKey.get("plan");
+  // 返工行的方案列是返工卡（不是 stage），同样要扇出到各仓开发子行
+  const planD = byKey.get("plan") || row.find((d) => d.datum.kind === "rework");
   const devD = byKey.get("dev");
   if (planD && devD?.datum.lanes) {
     for (const lane of devD.datum.lanes) {
@@ -949,15 +967,17 @@ function layout(
         const prev = row[i - 1];
         const prevDatum = prev.datum as FlowDatum;
         const links: StageLink[] =
-          prevDatum.kind === "stage" && datum.kind === "stage"
+          datum.kind === "stage" && prevDatum.kind === "stage"
             ? stageLinks(prevDatum, datum)
-            : [
-                {
-                  state: datum.kind === "stage" ? datum.state : "idle",
-                  fromCard: false,
-                  toCard: false,
-                },
-              ];
+            : datum.kind === "stage" && prevDatum.kind === "rework"
+              ? stageLinks({ cards: [], state: "idle" }, datum)
+              : [
+                  {
+                    state: datum.kind === "stage" ? datum.state : "idle",
+                    fromCard: false,
+                    toCard: false,
+                  },
+                ];
         links.forEach((link) => {
           edges.push({
             // 任务/状态进 id：对应关系或状态一变就重建边，蚂蚁线动画才会重启
@@ -979,22 +999,28 @@ function layout(
     if (rework) {
       const reworkX = colX.plan + stageW / 2;
       const reworkY = multiRow ? top + rowH / 2 : top + rowH - reworkH / 2;
+      const reworkData = multiRow
+        ? ({ ...(rework.datum as any), centerPort: true } as FlowDatum)
+        : rework.datum;
       nodes.push({
         id: rework.id,
-        data: rework.datum,
+        data: reworkData,
         style: { x: reworkX, y: reworkY, size: [stageW, reworkH] },
       });
-      const reqId = (rework.datum as { req: Req }).req.id;
-      const reviewId = `req-${reqId}-review`;
-      // 上一轮的代码评审 → 本轮的返工方案（打回）；本轮内部的连线由下面的相邻节点循环生成
-      const from = nodes.find((n) => n.id === reviewId);
-      if (from) {
+      // 上一行（首轮是主链路行，后续是上一轮返工行）的评审 → 本轮返工卡（打回）
+      const prevRow = rows[ri - 1] || [];
+      const prevReview =
+        prevRow.find((d) => d.datum.kind === "stage" && (d.datum as FlowStage).key === "review") ||
+        [...prevRow].reverse().find((d) => d.datum.kind === "stage");
+      const reviewId = prevReview?.id;
+      const from = reviewId ? nodes.find((n) => n.id === reviewId) : undefined;
+      if (from && reviewId) {
         // 走两行之间的空隙折返，不压任何卡片：评审卡底 → 行间 → 返工卡顶
         const srcX = from.style.x;
         const srcBottom = from.style.y + from.style.size[1] / 2;
         const bandY = srcBottom + (top - srcBottom) / 2;
         edges.push({
-          id: `e-rework-in-${reqId}`,
+          id: `e-rework-in-${rework.id}`,
           source: reviewId,
           target: rework.id,
           data: { state: "rework", via: [[srcX, bandY], [reworkX, bandY]] },

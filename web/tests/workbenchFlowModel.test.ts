@@ -6,6 +6,7 @@ import {
   nodeKeys,
   reqStages,
   reqSystems,
+  reworkPhase,
   stageCards,
   stageCut,
   stageLinks,
@@ -244,4 +245,29 @@ test("关联仓未启用评审时只走开发/部署子行", () => {
   const r = makeReq([t2], { systems: [s1, s2] });
   assert.equal(taskStage(t2, r, s2), "notify");
   assert.deepEqual(Object.keys(sysStageCards([t2], r, s2)), ["dev"]);
+});
+
+test("返工轮次展示阶段：state 为空时按本轮任务区分开发中/已完成/未派发", () => {
+  const rwTask = (over: Partial<Task> = {}) =>
+    makeTask(9, { rework_round: 1, mr_iid: null, mr: null, status: "running", ...over });
+  const base = makeReq([makeTask(1)]);
+
+  assert.equal(reworkPhase({ ...base, rework: { round: 1, state: "planning" } }, 1), "planning");
+  assert.equal(reworkPhase({ ...base, rework: { round: 1, state: "reviewing" } }, 1), "reviewing");
+  assert.equal(
+    reworkPhase({ ...base, rework: { round: 1, state: null }, tasks: [rwTask()] }, 1),
+    "developing",
+  );
+  assert.equal(
+    reworkPhase(
+      {
+        ...base,
+        rework: { round: 1, state: null },
+        tasks: [rwTask({ status: "done", outcome: "merged" })],
+      },
+      1,
+    ),
+    "done",
+  );
+  assert.equal(reworkPhase({ ...base, rework: { round: 1, state: null } }, 1), "stopped");
 });

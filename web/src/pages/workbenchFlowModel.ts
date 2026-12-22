@@ -79,8 +79,8 @@ export interface Req {
   deploy_on: boolean;
   deploy: { environment: string; sha: string; at: string | null } | null;
   test?: { status: string; pass_rate: number | null } | null;
-  // 方案返工回路：非空表示正在由方案专家修订 / 等复审
-  rework?: { round: number; state: string } | null;
+  // 方案返工回路：round>0 即有返工；state 为空表示修订/复审已结束（进入返工开发或中止）
+  rework?: { round: number; state: string | null } | null;
   // Bug 反馈链：父需求（上一轮）与轮次（0=非反馈单）
   parent_requirement_id?: number | null;
   bug_round?: number;
@@ -386,6 +386,18 @@ export function stageCut(
     if (s.state !== "idle" && i > cut) cut = i;
   });
   return cut;
+}
+
+export type ReworkPhase = "planning" | "reviewing" | "developing" | "done" | "stopped";
+
+/** 返工轮次的展示阶段：state 非空按修订/复审；state 为空时看本轮任务判断开发中/已完成/未派发。 */
+export function reworkPhase(r: Req, round: number): ReworkPhase {
+  const state = r.rework?.round === round ? r.rework.state : null;
+  if (state === "planning" || state === "reviewing") return state;
+  const tasks = r.tasks.filter((t) => (t.rework_round ?? 0) === round);
+  if (!tasks.length) return "stopped";
+  if (tasks.some((t) => !t.outcome && t.status !== "failed")) return "developing";
+  return tasks.every((t) => t.outcome === "failed" || t.status === "failed") ? "stopped" : "done";
 }
 
 export interface StageLink {

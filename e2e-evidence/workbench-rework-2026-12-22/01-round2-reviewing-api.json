@@ -1,0 +1,60 @@
+{
+  "tag": "01-round2-reviewing",
+  "requirement": {
+    "id": 20,
+    "code": "REQ-APP_CISDIGIT-2612-004",
+    "title": "审计中心报表管理功能",
+    "rework": {
+      "round": 2,
+      "state": "reviewing"
+    },
+    "tasks": [
+      {
+        "id": 21,
+        "rework_round": 0,
+        "status": "mr_created",
+        "system_id": 36,
+        "mr_iid": 80,
+        "outcome": null
+      },
+      {
+        "id": 22,
+        "rework_round": 0,
+        "status": "mr_created",
+        "system_id": 11,
+        "mr_iid": 116,
+        "outcome": null
+      },
+      {
+        "id": 23,
+        "rework_round": 0,
+        "status": "mr_created",
+        "system_id": 69,
+        "mr_iid": 58,
+        "outcome": null
+      },
+      {
+        "id": 24,
+        "rework_round": 0,
+        "status": "done",
+        "system_id": 63,
+        "mr_iid": 100,
+        "outcome": "merged"
+      },
+      {
+        "id": 25,
+        "rework_round": 1,
+        "status": "mr_created",
+        "system_id": 36,
+        "mr_iid": 81,
+        "outcome": null
+      }
+    ]
+  },
+  "failed": [
+    "500 /api/am/agents?team_id=team-htzgq07gbv"
+  ],
+  "consoleErrors": [
+    "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+  ]
+}
