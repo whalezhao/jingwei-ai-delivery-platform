@@ -208,3 +208,61 @@ async def test_add_gitlab_account_conflict_with_other_person(
         )
     ).all()
     assert mine == []
+
+
+async def test_non_admin_can_manage_only_own_gitlab_accounts(
+    admin_client, client, db, seeded, monkeypatch
+):
+    """非管理员本人可增删查自己的 GitLab 账号；对他人一律 403。"""
+    import uuid
+
+    from conftest import login_as
+
+    suffix = uuid.uuid4().hex[:6]
+    tok, me = await login_as(client, db, f"self-{suffix}")
+    other = Person(name="他人", username=f"other-{suffix}", gitlab_username=f"other-{suffix}")
+    db.add(other)
+    await db.commit()
+    headers = {"Authorization": f"Bearer {tok}"}
+
+    async def fake_whoami(self, client):
+        return {"id": 7301, "username": f"self-{suffix}", "name": "自己", "email": ""}
+
+    monkeypatch.setattr(GitlabClient, "whoami", fake_whoami)
+
+    r = await client.get(f"/api/people/{me.id}/gitlab-accounts", headers=headers)
+    assert r.status_code == 200, r.text
+    r = await client.post(
+        f"/api/people/{me.id}/gitlab-accounts",
+        json={"base_url": "http://gitlab.test", "token": "t"},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    acc_id = r.json()["id"]
+    r = await client.get(f"/api/people/{me.id}/gitlab-accounts", headers=headers)
+    assert [a["id"] for a in r.json()] == [acc_id]
+    r = await client.delete(f"/api/people/{me.id}/gitlab-accounts/{acc_id}", headers=headers)
+    assert r.status_code == 200, r.text
+
+    other_acc = PersonGitlabAccount(
+        person_id=other.id, base_url="http://gitlab.test", username=f"other-{suffix}"
+    )
+    db.add(other_acc)
+    await db.commit()
+    r = await client.get(f"/api/people/{other.id}/gitlab-accounts", headers=headers)
+    assert r.status_code == 403
+    r = await client.post(
+        f"/api/people/{other.id}/gitlab-accounts",
+        json={"base_url": "http://gitlab.test", "token": "t"},
+        headers=headers,
+    )
+    assert r.status_code == 403
+    r = await client.delete(
+        f"/api/people/{other.id}/gitlab-accounts/{other_acc.id}", headers=headers
+    )
+    assert r.status_code == 403
+    # 不能走自己的路径删他人的账号
+    r = await client.delete(
+        f"/api/people/{me.id}/gitlab-accounts/{other_acc.id}", headers=headers
+    )
+    assert r.status_code == 404

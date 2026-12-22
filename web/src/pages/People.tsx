@@ -90,6 +90,10 @@ export default function People() {
   const amOn = useAmEnabled();
   const [rows, setRows] = useState<Person[]>([]);
   const [editing, setEditing] = useState<Person | null>(null);
+  const vegaMe = localStorage.getItem("vega_me");
+  // 管理员可管任何人；普通用户只能管自己（编辑自己时操作自己的 GitLab 账号）
+  const canManageGitlab =
+    isAdmin() || (editing?.id != null && String(editing.id) === vegaMe);
   const [keyword, setKeyword] = useState("");
   const form = useForm(empty);
   const autoCompactHint = useAutoCompactHint(
@@ -329,7 +333,7 @@ export default function People() {
       width: 80,
       render: (_, r) => (
         <div className="flex items-center gap-1">
-          {(isAdmin() || String(r.id) === localStorage.getItem("vega_me")) && (
+          {(isAdmin() || String(r.id) === vegaMe) && (
             <button
               type="button"
               onClick={() => open(r)}
@@ -449,6 +453,7 @@ export default function People() {
                         <button
                           type="button"
                           onClick={() => delAccount(a.id)}
+                          disabled={!canManageGitlab}
                           className="shrink-0 text-xs text-destructive hover:underline"
                         >
                           {t("common.delete")}
@@ -460,6 +465,7 @@ export default function People() {
                         value={accBase}
                         onChange={setAccBase}
                         placeholder={t("people.accountBaseUrl")}
+                        disabled={!canManageGitlab}
                         classNames={{ field: "rounded-lg" }}
                       />
                       <Input
@@ -467,6 +473,7 @@ export default function People() {
                         value={accToken}
                         onChange={setAccToken}
                         placeholder={t("people.accountToken")}
+                        disabled={!canManageGitlab}
                         classNames={{ field: "rounded-lg" }}
                       />
                       <Button
@@ -474,7 +481,7 @@ export default function People() {
                         size="sm"
                         className="rounded-lg"
                         onClick={addAccount}
-                        disabled={accBusy || !isAdmin()}
+                        disabled={accBusy || !canManageGitlab}
                       >
                         {t("people.addAccount")}
                       </Button>
