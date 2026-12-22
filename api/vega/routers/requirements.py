@@ -1697,6 +1697,13 @@ async def _enqueue_plan_review(
     review = PlanReview(requirement_id=req.id, plan_version_id=version.id, status="running")
     db.add(review)
     await db.flush()
+    docs = (
+        await db.scalars(
+            select(RequirementDoc)
+            .where(RequirementDoc.requirement_id == req.id, RequirementDoc.is_final.is_(True))
+            .order_by(RequirementDoc.version)
+        )
+    ).all()
     payload: dict = {
         "requirement_id": req.id,
         "egm_review_id": review.id,
@@ -1704,6 +1711,8 @@ async def _enqueue_plan_review(
         # light = 单评委一轮直评（默认）；egm = 完整 Goldfish 多评委
         "review_mode": mode,
         "trigger": trigger,  # auto / manual：报告留痕，便于排查自动触发是否生效
+        # 定稿需求文档随评审下发：runner 下载到节点并加入模型可读范围，用来核对 PRD 功能覆盖
+        "docs": [{"id": d.id, "filename": d.filename} for d in docs],
     }
     secrets = {"claude_env": env}
     token = decrypt(get_settings().secret_key, group.gitlab_token_enc)

@@ -228,7 +228,9 @@ _READONLY_BASH = ",".join(
     ]
 )
 
-# 方案讨论只放行 CRG 的只读工具；建图/重构/写操作一律不给
+# 方案讨论/评审只放行 CRG 的只读工具；建图/重构/写操作一律不给
+# （排除 build_or_update_graph_tool、run_postprocess_tool、embed_graph_tool、
+#  refactor_tool、apply_refactor_tool、generate_wiki_tool）
 _CRG_READ_TOOLS = ",".join(
     f"mcp__code-review-graph__{name}"
     for name in (
@@ -237,6 +239,25 @@ _CRG_READ_TOOLS = ",".join(
         "query_graph_tool",
         "get_impact_radius_tool",
         "list_graph_stats_tool",
+        "list_repos_tool",
+        "get_review_context_tool",
+        "detect_changes_tool",
+        "cross_repo_search_tool",
+        "traverse_graph_tool",
+        "get_docs_section_tool",
+        "find_large_functions_tool",
+        "list_flows_tool",
+        "get_flow_tool",
+        "get_affected_flows_tool",
+        "list_communities_tool",
+        "get_community_tool",
+        "get_architecture_overview_tool",
+        "get_wiki_page_tool",
+        "get_hub_nodes_tool",
+        "get_bridge_nodes_tool",
+        "get_knowledge_gaps_tool",
+        "get_surprising_connections_tool",
+        "get_suggested_questions_tool",
     )
 )
 
@@ -759,8 +780,10 @@ def egm_review_args(
                 "LS",
                 "LSP",
                 "Agent",
+                "Skill",
                 _CRG_READ_TOOLS,
                 _READONLY_BASH,
+                _OFFICE_READ,
                 f"Write({art}/**)",
                 f"Edit({art}/**)",
                 *_am_curl_rules(am_url),
@@ -805,8 +828,10 @@ def light_review_args(
                 "Glob",
                 "LS",
                 "LSP",
+                "Skill",
                 _CRG_READ_TOOLS,
                 _READONLY_BASH,
+                _OFFICE_READ,
                 f"Write({art}/**)",
                 f"Edit({art}/**)",
                 *_am_curl_rules(am_url),

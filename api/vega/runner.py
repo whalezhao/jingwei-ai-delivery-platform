@@ -1671,6 +1671,7 @@ class Runner:
         art = self._egm_dir(payload, f"review-{task_id}")
         design = art / "design.md"
         design.write_text(payload.get("design_md") or "", encoding="utf-8")
+        doc_paths = await self._docs_paths(payload)
         light = (payload.get("review_mode") or "egm") == "light"
 
         chunks: list[str] = []
@@ -1720,6 +1721,7 @@ class Runner:
                 prompt = f"/egm:egm-review {design}\n\n" + EGM_REVIEW_RULES.format(
                     target=design, repo=listing, art=art, baseline=baseline
                 )
+            prompt = self._with_docs(prompt, doc_paths)
 
             env = payload["claude_env"]
             # 组没配仓库时退到产物目录：没有代码可读，仍能审设计文档本身
@@ -1734,6 +1736,8 @@ class Runner:
                 env = {**env, "CRG_REPO_ROOT": primary["repo"]}
             # 关联仓的 worktree 不在主仓 cwd 下：不显式 --add-dir，Bash 只读命令会被工作目录白名单拦
             extra_dirs = [p["wt"] for p in prepared]
+            # 需求文档目录同理，只读加入：评审要核对 PRD 功能覆盖
+            extra_dirs += sorted({str(Path(p).parent) for p in doc_paths})
             am_url = self._am_base(payload)
             args = (
                 light_review_args(

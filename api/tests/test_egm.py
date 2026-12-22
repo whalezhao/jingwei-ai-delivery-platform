@@ -279,6 +279,50 @@ async def test_egm_review_with_report_is_reviewed(tmp_path, monkeypatch):
     assert data["status"] == "reviewed"
     assert data["report_md"] == "# 评审结论\n"
 
+
+@pytest.mark.parametrize("mode", ["light", "egm"])
+async def test_egm_review_downloads_requirement_docs(tmp_path, monkeypatch, mode):
+    """轻量/EGM 评审都要拿到定稿需求文档：下载落盘、--add-dir 只读可见、提示词给路径。"""
+    from types import SimpleNamespace
+
+    class _DocClient:
+        calls: list[str] = []
+
+        async def get(self, path):
+            self.calls.append(path)
+            return SimpleNamespace(content="# PRD\n".encode(), raise_for_status=lambda: None)
+
+    runner = Runner(workdir=tmp_path / "home")
+    runner.client = _DocClient()
+    seen: dict = {}
+    payload = {
+        "requirement_id": 9107,
+        "egm_review_id": 4,
+        "design_md": "# 方案\n",
+        "review_mode": mode,
+        "claude_env": {},
+        "docs": [{"id": 11, "filename": "PRD.docx"}],
+    }
+
+    await _fake_claude(monkeypatch, runner, seen)
+    await runner._exec_egm_review(5, payload)
+
+    doc = runner.workdir / "docs" / "req-9107" / "PRD.docx"
+    assert doc.read_bytes() == b"# PRD\n"
+    assert runner.client.calls == ["/api/runner/requirements/9107/docs/11/raw"]
+    prompt = seen["prompt"]
+    assert "需求文档已下载到本机" in prompt
+    assert str(doc) in prompt
+    assert "python -m vega.office_read docx" in prompt
+    args = seen["args"]
+    add_dirs = [args[i + 1] for i, a in enumerate(args) if a == "--add-dir"]
+    assert str(doc.parent) in add_dirs
+    tools = _tools(args)
+    assert "Skill" in tools and "Bash(python -m vega.office_read *)" in tools
+    assert not any(
+        str(doc.parent) in t and t.startswith(("Write(", "Edit(")) for t in tools
+    )
+
 # ---------- API：发起评审 / 阶段门禁 ----------
 
 
@@ -345,6 +389,8 @@ async def test_plan_review_requires_version_and_enqueues_task(client, db, seeded
     )
     assert task.payload["egm_review_id"] == rev["id"]
     assert task.payload["design_md"] == "# 方案"
+    # 评审 payload 带上定稿需求文档，runner 据此下载给评审 agent 核对 PRD 覆盖
+    assert task.payload["docs"] == [{"id": doc_id, "filename": "需求文档.md"}]
     # 收尾：别把排队任务留给后面的 /runner/next 用例
     task.status = "done"
     await db.commit()

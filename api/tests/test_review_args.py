@@ -14,6 +14,35 @@ MCP_READ_TOOLS = [
     "mcp__code-review-graph__query_graph_tool",
     "mcp__code-review-graph__get_impact_radius_tool",
     "mcp__code-review-graph__list_graph_stats_tool",
+    "mcp__code-review-graph__list_repos_tool",
+    "mcp__code-review-graph__get_review_context_tool",
+    "mcp__code-review-graph__detect_changes_tool",
+    "mcp__code-review-graph__cross_repo_search_tool",
+    "mcp__code-review-graph__traverse_graph_tool",
+    "mcp__code-review-graph__get_docs_section_tool",
+    "mcp__code-review-graph__find_large_functions_tool",
+    "mcp__code-review-graph__list_flows_tool",
+    "mcp__code-review-graph__get_flow_tool",
+    "mcp__code-review-graph__get_affected_flows_tool",
+    "mcp__code-review-graph__list_communities_tool",
+    "mcp__code-review-graph__get_community_tool",
+    "mcp__code-review-graph__get_architecture_overview_tool",
+    "mcp__code-review-graph__get_wiki_page_tool",
+    "mcp__code-review-graph__get_hub_nodes_tool",
+    "mcp__code-review-graph__get_bridge_nodes_tool",
+    "mcp__code-review-graph__get_knowledge_gaps_tool",
+    "mcp__code-review-graph__get_surprising_connections_tool",
+    "mcp__code-review-graph__get_suggested_questions_tool",
+]
+
+# 建图/嵌入/重构/生成 wiki 会写图谱库或源码，任何只读档都不能放行
+MCP_WRITE_TOOLS = [
+    "mcp__code-review-graph__build_or_update_graph_tool",
+    "mcp__code-review-graph__run_postprocess_tool",
+    "mcp__code-review-graph__embed_graph_tool",
+    "mcp__code-review-graph__refactor_tool",
+    "mcp__code-review-graph__apply_refactor_tool",
+    "mcp__code-review-graph__generate_wiki_tool",
 ]
 
 READONLY_BASH = [
@@ -58,7 +87,13 @@ def test_review_args_allow_crg_lsp_and_readonly_bash():
         tools = _tools(args)
         for tool in MCP_READ_TOOLS:
             assert tool in tools, tool
+        for tool in MCP_WRITE_TOOLS:
+            assert tool not in tools, tool
         assert "LSP" in tools
+        # 评审要读需求文档（docx/xlsx/pptx/pdf）：放行 document skills 与只读解析入口
+        assert "Skill" in tools
+        for rule in ("Bash(python -m vega.office_read *)", "Bash(python3 -m vega.office_read *)"):
+            assert rule in tools, rule
         for rule in READONLY_BASH:
             assert rule in tools, rule
         for rule in FORBIDDEN_BASH:

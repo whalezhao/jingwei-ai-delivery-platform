@@ -636,6 +636,8 @@ async def test_enqueue_plan_review_payload_has_baseline_and_previous_mr(db, seed
     await db.commit()
     rt = await db.get(RunnerTask, review.runner_task_id)
     assert rt is not None and rt.type == "egm_review"
+    # 没定稿文档时 docs 为空列表（老节奏/兼容），runner 不下载任何文档
+    assert rt.payload["docs"] == []
     repos = rt.payload["repos"]
     assert len(repos) == 1
     repo = repos[0]
