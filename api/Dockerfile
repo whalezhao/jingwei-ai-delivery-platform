@@ -96,8 +96,10 @@ COPY vendor/egm /opt/egm
 # vega.runner._sync_document_skills 幂等同步到 $CLAUDE_CONFIG_DIR/skills/<name>/。
 COPY vendor/document-skills /opt/document-skills
 # 全局记忆：告诉 claude 这四个能力分别管什么（MCP 由 runner 启动时按 .env 合并进 .claude.json）。
-# 内容在 api/runner-claude.md，改提示词改那个文件（claude-config 卷只在首次创建时从镜像播种）。
-COPY runner-claude.md $CLAUDE_CONFIG_DIR/CLAUDE.md
+# 内容在 api/runner-claude.md，改提示词改那个文件。镜像内放到 /opt 而不是 $CLAUDE_CONFIG_DIR：
+# 后者是持久卷，只在首次创建时播种且会遮住镜像内文件；runner 启动时由
+# vega.runner._sync_runner_prompt 幂等同步到 $CLAUDE_CONFIG_DIR/CLAUDE.md。
+COPY runner-claude.md /opt/runner-claude.md
 
 FROM runner-deps AS runner
 # 业务代码放最末尾：改 vega/ 只重跑最后这一层，上面的依赖层全部命中缓存。

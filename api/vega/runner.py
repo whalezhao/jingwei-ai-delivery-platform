@@ -1926,6 +1926,37 @@ def _sync_document_skills(report: dict[str, list[str]], src: str | Path | None =
             report["failed"].append(f"skill-{name}")
 
 
+RUNNER_CLAUDE_MD_SRC = "/opt/runner-claude.md"
+
+
+def _sync_runner_prompt(report: dict[str, list[str]], src: str | Path | None = None) -> None:
+    """把镜像内置全局提示词幂等同步到 CLAUDE_CONFIG_DIR/CLAUDE.md。
+
+    claude-config 是持久卷，已有卷不会随镜像更新，所以每次 runner 启动都同步一次：
+    内容一致跳过，不一致原子覆盖；源文件不存在（宿主机节点）直接跳过；不动卷里其他文件。
+    """
+    source = Path(src or os.environ.get("VEGA_RUNNER_CLAUDE_MD") or RUNNER_CLAUDE_MD_SRC)
+    if not source.is_file():
+        return
+    target = Path(_claude_config_dir()) / "CLAUDE.md"
+    tmp = target.with_name(f".CLAUDE.md.tmp-{uuid.uuid4().hex[:8]}")
+    try:
+        data = source.read_bytes()
+        if target.is_file() and target.read_bytes() == data:
+            report["skipped"].append("runner-prompt")
+            return
+        existed = target.exists()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_bytes(data)
+        tmp.replace(target)
+        report["updated" if existed else "installed"].append("runner-prompt")
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        log.warning("同步 runner 全局提示词失败: %s", exc)
+        report["failed"].append("runner-prompt")
+
+
 def _bootstrap_plugins(report: dict[str, list[str]]) -> None:
     """LSP 插件装进 CLAUDE_CONFIG_DIR（claude CLI 幂等：重复 install rc=0 输出 already installed）。"""
     env = {**os.environ, "CLAUDE_CONFIG_DIR": _claude_config_dir()}
@@ -1998,20 +2029,25 @@ def _merge_mcp_servers(config_dir: str) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _startup_sync() -> None:
+    """runner 每次启动时同步持久卷里的镜像内置资产（卷不会随镜像更新）：document skills 与全局提示词。"""
+    try:
+        report: dict[str, list[str]] = {"installed": [], "updated": [], "skipped": [], "failed": []}
+        _sync_document_skills(report)
+        _sync_runner_prompt(report)
+        if report["installed"] or report["updated"] or report["failed"]:
+            log.info("启动同步: %s", report)
+    except OSError:
+        log.warning("启动同步失败，claude 将缺少内置 office/pdf 技能或最新提示词", exc_info=True)
+
+
 async def _worker_main() -> None:
     s = get_settings()
     if not s.runner_token:
         raise SystemExit("需要 VEGA_RUNNER_TOKEN（管理员在界面创建节点后发放）")
     name = s.runner_name or socket.gethostname()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    # 持久卷里的 skills 不会随镜像更新：每次启动把内置 document skills 同步进去
-    try:
-        report: dict[str, list[str]] = {"installed": [], "updated": [], "skipped": [], "failed": []}
-        _sync_document_skills(report)
-        if report["installed"] or report["updated"] or report["failed"]:
-            log.info("document skills 同步: %s", report)
-    except OSError:
-        log.warning("document skills 同步失败，claude 将缺少内置 office/pdf 技能", exc_info=True)
+    _startup_sync()
     # 每次启动按当前 .env 重写 MCP 条目（镜像里只装 LSP 插件与工具链，嵌入地址等随配置变）
     try:
         _merge_mcp_servers(_claude_config_dir())

@@ -268,3 +268,93 @@ def test_bootstrap_calls_document_skill_sync(monkeypatch, tmp_path):
     assert report["installed"] == ["skill-docx"]
     assert report["updated"] == []
     assert (cfg / "skills" / "docx" / "SKILL.md").exists()
+
+
+def test_sync_runner_prompt_replaces_stale_volume_file_preserving_data(monkeypatch, tmp_path):
+    """模拟已有旧卷：旧 CLAUDE.md 被镜像内新版覆盖，卷里会话/settings/skills 等不受影响。"""
+    src = tmp_path / "image" / "runner-claude.md"
+    src.parent.mkdir()
+    src.write_text("new prompt v2\n", encoding="utf-8")
+    cfg = tmp_path / "cfg"
+    (cfg / "skills" / "my-skill").mkdir(parents=True)
+    (cfg / "skills" / "my-skill" / "SKILL.md").write_text("keep", encoding="utf-8")
+    (cfg / "projects" / "-root-vega").mkdir(parents=True)
+    (cfg / "projects" / "-root-vega" / "session.jsonl").write_text("{}\n", encoding="utf-8")
+    (cfg / "settings.json").write_text('{"theme": "dark"}\n', encoding="utf-8")
+    (cfg / ".claude.json").write_text('{"mcpServers": {}}\n', encoding="utf-8")
+    (cfg / "CLAUDE.md").write_text("old prompt v1\n", encoding="utf-8")
+    monkeypatch.setenv("VEGA_CLAUDE_CONFIG_DIR", str(cfg))
+    monkeypatch.setenv("VEGA_RUNNER_CLAUDE_MD", str(src))
+
+    report = {"installed": [], "updated": [], "skipped": [], "failed": []}
+    runner_mod._sync_runner_prompt(report)
+    assert report == {"installed": [], "updated": ["runner-prompt"], "skipped": [], "failed": []}
+    assert (cfg / "CLAUDE.md").read_text(encoding="utf-8") == "new prompt v2\n"
+    assert (cfg / "skills" / "my-skill" / "SKILL.md").read_text(encoding="utf-8") == "keep"
+    assert (cfg / "projects" / "-root-vega" / "session.jsonl").read_text(encoding="utf-8") == "{}\n"
+    assert (cfg / "settings.json").read_text(encoding="utf-8") == '{"theme": "dark"}\n'
+    assert (cfg / ".claude.json").read_text(encoding="utf-8") == '{"mcpServers": {}}\n'
+    assert not list(cfg.glob(".CLAUDE.md.tmp-*"))
+
+    # 再次启动：内容一致，跳过（幂等），mtime 不变
+    mtime = (cfg / "CLAUDE.md").stat().st_mtime_ns
+    report = {"installed": [], "updated": [], "skipped": [], "failed": []}
+    runner_mod._sync_runner_prompt(report)
+    assert report == {"installed": [], "updated": [], "skipped": ["runner-prompt"], "failed": []}
+    assert (cfg / "CLAUDE.md").stat().st_mtime_ns == mtime
+
+    # 空卷首次启动：installed
+    cfg2 = tmp_path / "empty-cfg"
+    monkeypatch.setenv("VEGA_CLAUDE_CONFIG_DIR", str(cfg2))
+    report = {"installed": [], "updated": [], "skipped": [], "failed": []}
+    runner_mod._sync_runner_prompt(report)
+    assert report["installed"] == ["runner-prompt"]
+    assert (cfg2 / "CLAUDE.md").read_text(encoding="utf-8") == "new prompt v2\n"
+
+
+def test_sync_runner_prompt_absent_source_is_noop(monkeypatch, tmp_path):
+    monkeypatch.setenv("VEGA_CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("VEGA_RUNNER_CLAUDE_MD", str(tmp_path / "missing.md"))
+    report = {"installed": [], "updated": [], "skipped": [], "failed": []}
+    runner_mod._sync_runner_prompt(report)
+    assert report == {"installed": [], "updated": [], "skipped": [], "failed": []}
+    assert not (tmp_path / "cfg" / "CLAUDE.md").exists()
+
+
+def test_sync_runner_prompt_records_failure_without_raising(monkeypatch, tmp_path):
+    src = tmp_path / "runner-claude.md"
+    src.write_text("v2", encoding="utf-8")
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    # 目标路径是目录（异常卷）→ replace 失败，只记 failed 不抛
+    (cfg / "CLAUDE.md").mkdir()
+    monkeypatch.setenv("VEGA_CLAUDE_CONFIG_DIR", str(cfg))
+    monkeypatch.setenv("VEGA_RUNNER_CLAUDE_MD", str(src))
+    report = {"installed": [], "updated": [], "skipped": [], "failed": []}
+    runner_mod._sync_runner_prompt(report)
+    assert report["failed"] == ["runner-prompt"]
+    assert not list(cfg.glob(".CLAUDE.md.tmp-*"))
+
+
+def test_startup_sync_replaces_stale_prompt_like_worker_boot(monkeypatch, tmp_path):
+    """模拟 runner 启动入口：旧卷有旧提示词，_startup_sync 后变成镜像内新版。"""
+    src = tmp_path / "runner-claude.md"
+    src.write_text("prompt from new image\n", encoding="utf-8")
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    (cfg / "CLAUDE.md").write_text("prompt from 2026-10-27\n" + "x" * 1200, encoding="utf-8")
+    monkeypatch.setenv("VEGA_CLAUDE_CONFIG_DIR", str(cfg))
+    monkeypatch.setenv("VEGA_RUNNER_CLAUDE_MD", str(src))
+    monkeypatch.setenv("VEGA_DOCUMENT_SKILLS_DIR", str(tmp_path / "no-skills"))
+
+    runner_mod._startup_sync()
+    assert (cfg / "CLAUDE.md").read_text(encoding="utf-8") == "prompt from new image\n"
+
+
+def test_dockerfile_bakes_runner_prompt_outside_volume():
+    """镜像把 runner-claude.md 放到卷挂载点之外的固定路径，与启动同步常量一致。"""
+    from pathlib import Path
+
+    dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(encoding="utf-8")
+    assert f"COPY runner-claude.md {runner_mod.RUNNER_CLAUDE_MD_SRC}\n" in dockerfile
+    assert "COPY runner-claude.md $CLAUDE_CONFIG_DIR" not in dockerfile
