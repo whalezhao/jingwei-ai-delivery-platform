@@ -41,7 +41,6 @@ from .models import (
     Project,
     Requirement,
     RunnerTask,
-    PlanReview,
     utcnow,
 )
 from .bug_feedback import deploy_allowed_refs, mr_target_branch
@@ -860,44 +859,6 @@ async def mr_review_backfill(db: AsyncSession) -> dict:
         else:
             filled += 1
     return {"backfilled": filled, "skipped": skipped}
-
-
-REVIEW_MAX_MINUTES = 90
-
-
-async def review_watchdog(db: AsyncSession) -> dict:
-    """卡住的方案评审：超过上限仍 claimed → 取消并标失败，释放槽位。
-
-    评审是长任务（完整 EGM 可能近两小时），但无限占槽会让后面的任务全排不上；
-    超时就按失败处理，界面显示原因，人可以重新发起或直接派发开发。
-    """
-    cutoff = utcnow() - timedelta(minutes=REVIEW_MAX_MINUTES)
-    rows = (
-        await db.scalars(
-            select(RunnerTask).where(
-                RunnerTask.type == "egm_review",
-                RunnerTask.status == "claimed",
-                RunnerTask.claimed_at < cutoff,
-            )
-        )
-    ).all()
-    for task in rows:
-        task.status = "cancelled"
-        task.error = f"评审超时（>{REVIEW_MAX_MINUTES} 分钟），已取消"
-        task.finished_at = utcnow()
-        review = await db.scalar(
-            select(PlanReview).where(PlanReview.runner_task_id == task.id)
-        )
-        if review and review.status == "running":
-            review.status = "failed"
-            note = (
-                "\n\n> 评审超时（>%d 分钟），已取消。可以重新发起评审，或先派发开发。"
-                % REVIEW_MAX_MINUTES
-            )
-            review.report_md = (review.report_md or "") + note
-    if rows:
-        await db.commit()
-    return {"cancelled": len(rows)}
 
 
 PENDING_DISPATCH_BATCH = 50

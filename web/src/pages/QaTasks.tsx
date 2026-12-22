@@ -275,7 +275,7 @@ export default function QaTasks() {
     setBatches([]);
     try {
       const r = await qa<{ items: QaBatch[] }>(
-        `/api/batches?system_id=${task.system_id}&task_id=${task.id}&limit=50`,
+        `/api/batches?system_id=${task.system_id}&task_id=${task.id}`,
       );
       setBatches(r.items);
     } catch (e: any) {

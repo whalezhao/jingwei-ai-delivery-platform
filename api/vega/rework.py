@@ -274,7 +274,7 @@ async def _rollback_forced_finalize(db: AsyncSession, req: Requirement, review: 
             req,
             "⚠️ 方案评审有阻塞，需人工处理",
             f"方案评审发现 {n} 个阻塞项，但已有开发任务进入执行"
-            f"（{', '.join(t.code for t in active[:3])}），未自动回退定稿，请人工处理。",
+            f"（{', '.join(t.code for t in active)}），未自动回退定稿，请人工处理。",
         )
         await db.commit()
         return

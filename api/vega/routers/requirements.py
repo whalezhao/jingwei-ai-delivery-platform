@@ -1739,14 +1739,6 @@ async def _auto_review_on_adopt(db: AsyncSession, req: Requirement, version: Pla
         if not await _has_final_doc(db, req.id):
             log.info("需求 %s 文档未定稿，跳过自动评审 version=%s", req.id, version.id)
             return
-        running = await db.scalar(
-            select(PlanReview.id)
-            .where(PlanReview.requirement_id == req.id, PlanReview.status == "running")
-            .limit(1)
-        )
-        if running:
-            log.info("需求 %s 已有评审在跑，跳过自动评审 version=%s", req.id, version.id)
-            return
         review = await _enqueue_plan_review(db, req, version, trigger="auto")
         await db.commit()
         log.info("需求 %s 采用方案版本 %s，自动投递评审 review=%s", req.id, version.id, review.id)
@@ -1784,14 +1776,6 @@ async def create_plan_review(
         )
     if not version:
         raise HTTPException(400, "还没有方案版本，先在对话里采用一版方案")
-    running = await db.scalar(
-        select(PlanReview.id)
-        .where(PlanReview.requirement_id == req.id, PlanReview.status == "running")
-        .limit(1)
-    )
-    if running:
-        raise HTTPException(400, "该需求已有一轮评审在跑，请等它结束")
-
     review = await _enqueue_plan_review(
         db, req, version, trigger="manual", mode=("egm" if body.mode == "egm" else "light")
     )
@@ -1811,7 +1795,6 @@ async def list_plan_reviews(
             select(PlanReview)
             .where(PlanReview.requirement_id == req.id)
             .order_by(PlanReview.id.desc())
-            .limit(20)
         )
     ).all()
     return [await _review_out(db, r) for r in rows]

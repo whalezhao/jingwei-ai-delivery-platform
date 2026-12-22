@@ -647,8 +647,6 @@ def plan_args(
             ]
         ),
         *_SETTING_SOURCES,
-        "--max-turns",
-        "80",
     ]
     for d in extra_dirs or []:
         argv += ["--add-dir", d]
@@ -681,8 +679,6 @@ def dev_args(session_id: str) -> list[str]:
     return [
         "--dangerously-skip-permissions",
         *_SETTING_SOURCES,
-        "--max-turns",
-        "200",
         "--session-id",
         session_id,
     ]
@@ -735,8 +731,6 @@ def egm_plan_args(
             ]
         ),
         *_SETTING_SOURCES,
-        "--max-turns",
-        "120",
         # EGM 支持用 CLAUDE.md 里的 `EGM artifact directory:` 指定产物目录，
         # 无头运行没有项目 CLAUDE.md，改成同一句话走 system prompt
         "--append-system-prompt",
@@ -767,7 +761,6 @@ def egm_review_args(
     写权限只给产物目录 —— 主编排要落 consolidated_review_report.md；
     评委本身在 EGM 里是只读角色，子代理继承同一白名单，但至少改不到源码与基线。
     绝不用 --dangerously-skip-permissions：EGM 明确反对拿它绕开评委的权限约束。
-    --max-turns 给 120：5 阶段 × 每阶段多名评委，一轮评审就是几十次子代理调用。
     """
     art = _rule_path(artifact_dir)
     return [
@@ -797,8 +790,6 @@ def egm_review_args(
         "--add-dir",
         get_settings().egm_plugin_dir,
         *[x for d in (extra_dirs or []) for x in ("--add-dir", d)],
-        "--max-turns",
-        "120",
         "--plugin-dir",
         get_settings().egm_plugin_dir,
         "--session-id",
@@ -843,8 +834,6 @@ def light_review_args(
         "--add-dir",
         artifact_dir.rstrip("/"),
         *[x for d in (extra_dirs or []) for x in ("--add-dir", d)],
-        "--max-turns",
-        "80",
         "--session-id",
         session_id,
     ]
@@ -871,8 +860,6 @@ def egm_job_args(session_id: str, artifact_dir: str, work_dir: str | None = None
         artifact_dir.rstrip("/"),
         "--add-dir",
         get_settings().egm_plugin_dir,
-        "--max-turns",
-        "200",
         "--plugin-dir",
         get_settings().egm_plugin_dir,
         "--session-id",
@@ -884,10 +871,8 @@ def review_args(session_id: str) -> list[str]:
     """MR 初审：禁一切工具——只依据内嵌事实做判定，防改动仓库或被注入触发副作用。
 
     工具全禁（--tools ""），但模型仍可能对着事实里的文件路径「伸手」发一次工具调用，
-    拿到 No such tool available 后才继续作答。每次空调用占一轮，--max-turns 给到 6
-    是为了消化它——设成 1 会直接以 error_max_turns 退出（stderr 只剩一行无关的
-    unrecognized_model 告警，极易误判成鉴权/模型名问题）。
+    拿到 No such tool available 后才继续作答。不设 --max-turns，由 CLI 默认不限轮次。
     显式给 session id：否则 CLI 新建会话时会额外请求一次「生成会话标题」，
     该后台请求用的模型名可能被代理拒绝，导致整轮 claude -p 直接退出。
     """
-    return ["--tools", "", *_SETTING_SOURCES, "--max-turns", "6", "--session-id", session_id]
+    return ["--tools", "", *_SETTING_SOURCES, "--session-id", session_id]

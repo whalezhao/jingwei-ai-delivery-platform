@@ -34,8 +34,8 @@ export type ChainNode = ChainItem & {
   arg?: string;
 };
 
-const pre = (s: unknown, max = 2000) => (
-  <pre className="tc-body">{String(s ?? "").slice(0, max) || i18n.t("events.noOutput")}</pre>
+const pre = (s: unknown) => (
+  <pre className="tc-body">{String(s ?? "") || i18n.t("events.noOutput")}</pre>
 );
 
 /** 一行即可说明、没有后续内容的事件：直接给标题 + 描述，不带正文。 */
@@ -67,12 +67,12 @@ const PLAIN: Record<string, [React.ReactNode, (ev: any) => string, string?]> = {
     "loading",
   ],
   permission_denied: [(<Lock size={14} />), (ev) => i18n.t("events.permissionDenied", { tool: ev.tool_name ?? "" }), "error"],
-  notification: [(<Megaphone size={14} />), (ev) => String(ev.text ?? "").slice(0, 200)],
-  informational: [(<Info size={14} />), (ev) => String(ev.content ?? "").slice(0, 200)],
+  notification: [(<Megaphone size={14} />), (ev) => String(ev.text ?? "")],
+  informational: [(<Info size={14} />), (ev) => String(ev.content ?? "")],
   local_command_output: [(<Wrench size={14} />), () => i18n.t("events.localCommandOutput")],
   mirror_error: [
     <TriangleAlert size={14} />,
-    (ev) => i18n.t("events.mirrorError", { error: String(ev.error ?? "").slice(0, 160) }),
+    (ev) => i18n.t("events.mirrorError", { error: String(ev.error ?? "") }),
     "error",
   ],
   worker_shutting_down: [
@@ -83,7 +83,7 @@ const PLAIN: Record<string, [React.ReactNode, (ev: any) => string, string?]> = {
   session_state_changed: [(<Plug size={14} />), (ev) => i18n.t("events.sessionState", { state: ev.state ?? "" })],
   prompt_suggestion: [
     <Lightbulb size={14} />,
-    (ev) => i18n.t("events.promptSuggestion", { suggestion: String(ev.suggestion ?? "").slice(0, 120) }),
+    (ev) => i18n.t("events.promptSuggestion", { suggestion: String(ev.suggestion ?? "") }),
   ],
   conversation_reset: [(<RefreshCw size={14} />), () => i18n.t("events.conversationReset")],
   active_goal: [
@@ -98,13 +98,13 @@ const PLAIN: Record<string, [React.ReactNode, (ev: any) => string, string?]> = {
     <Lock size={14} />,
     (ev) =>
       i18n.t("events.authStatus", {
-        status: ev.error ? String(ev.error).slice(0, 120) : i18n.t("events.authOngoing"),
+        status: ev.error ? String(ev.error) : i18n.t("events.authOngoing"),
       }),
   ],
   tool_progress: [(<Clock size={14} />), (ev) => i18n.t("events.toolProgress", { tool: ev.tool_name ?? "" }), "loading"],
   tool_use_summary: [
     <Lightbulb size={14} />,
-    (ev) => i18n.t("events.toolSummary", { summary: String(ev.summary ?? "").slice(0, 200) }),
+    (ev) => i18n.t("events.toolSummary", { summary: String(ev.summary ?? "") }),
   ],
   commands_changed: [
     <Wrench size={14} />,
@@ -172,7 +172,7 @@ function detailNode(ev: any, key: string): ChainNode | null {
         icon: <Lightbulb size={14} />,
         title: i18n.t("events.turnSummary"),
         collapsible: true,
-        content: pre(String(ev.status_detail || ""), 4000),
+        content: pre(String(ev.status_detail || "")),
       };
 
     case "task_started":
@@ -285,7 +285,7 @@ function detailNode(ev: any, key: string): ChainNode | null {
         content: failed.length ? pre(failed.map((f) => `${f.filename}: ${f.error}`).join("\n")) : undefined,
         description: files.length ? (
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
-            {files.slice(0, 8).map((f) => (
+            {files.map((f) => (
               <FileChip key={f.file_id || f.filename} name={f.filename} />
             ))}
           </div>
@@ -304,7 +304,7 @@ function detailNode(ev: any, key: string): ChainNode | null {
         title: i18n.t("events.memoryRecall", { n: memories.length }),
         description: memories.length ? (
           <SourceChips
-            items={memories.slice(0, 8).map((m, i) => ({
+            items={memories.map((m, i) => ({
               key: `${key}-${i}`,
               title: String(m.path || "").split("/").pop() || m.path,
               description: m.scope,
@@ -367,7 +367,7 @@ function detailNode(ev: any, key: string): ChainNode | null {
         icon: <Info size={14} />,
         title: i18n.t("events.unknown", { sub: sub || "?" }),
         collapsible: true,
-        content: <pre className="tc-body">{JSON.stringify(ev).slice(0, 2000)}</pre>,
+        content: <pre className="tc-body">{JSON.stringify(ev)}</pre>,
       };
     }
   }

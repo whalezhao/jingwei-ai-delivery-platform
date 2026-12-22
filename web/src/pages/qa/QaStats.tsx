@@ -153,8 +153,8 @@ export default function QaStats() {
         qa<Overview>(`/api/stats/overview?${q}&days=${days}`),
         qa<Breakdown>(`/api/stats/breakdown?${q}&days=${days}`),
         qa<TrendRow[]>(`/api/stats/trend?${q}&days=${days}`),
-        qa<FailureRow[]>(`/api/stats/failures?${q}&days=${days}&limit=10`),
-        qa<FlakyRow[]>(`/api/stats/flaky?${q}&limit=10`),
+        qa<FailureRow[]>(`/api/stats/failures?${q}&days=${days}`),
+        qa<FlakyRow[]>(`/api/stats/flaky?${q}`),
         qa<Cost>(`/api/stats/cost?${q}&days=${days}`),
       ]);
       return { overview, breakdown, trend, failures, flaky, cost };

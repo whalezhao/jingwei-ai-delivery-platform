@@ -153,9 +153,9 @@ def test_review_args_am_curl_follows_override():
     assert "Bash(curl *)" not in tools
 
 
-def test_light_review_max_turns_raised():
+def test_light_review_no_max_turns():
     args = light_review_args("sid", "/tmp/art")
-    assert args[args.index("--max-turns") + 1] == "80"
+    assert "--max-turns" not in args
 
 
 def test_light_review_prompt_prefers_crg_lsp_and_restricts_bash():

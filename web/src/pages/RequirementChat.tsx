@@ -209,14 +209,13 @@ function latestReviewFor(list: any[], versionId?: number | null): any | null {
   return latest;
 }
 
-/** 从 findings 抽阻塞项标题（最多 3 条）；report_md 是否含阻塞项章节用于兜底提示。 */
+/** 从 findings 抽全部阻塞项标题；report_md 是否含阻塞项章节用于兜底提示。 */
 function reviewBlockerTitles(review: any): string[] {
   const findings = Array.isArray(review?.findings) ? review.findings : [];
   return findings
     .filter((f: any) => (f?.severity || "") === "Blocker")
     .map((f: any) => String(f?.title || f?.description || "").trim())
-    .filter(Boolean)
-    .slice(0, 3);
+    .filter(Boolean);
 }
 const hasBlockerSection = (md?: string | null) => !!md && /^##\s*阻塞项/m.test(md);
 
@@ -500,7 +499,7 @@ export function toolArg(name: string | undefined, input: string): string {
   } catch {
     /* 截断过的坏 JSON */
   }
-  return (input || "").split("\n")[0].slice(0, 80);
+  return (input || "").split("\n")[0];
 }
 
 /** AskUserQuestion 的入参 → 可点选项（CLI 用 label/description，文本提问块用 label/desc）。 */
@@ -734,7 +733,7 @@ export function agentBoard(evts: any[], live: boolean): AgentRow[] {
     else if (st === "failed" || st === "error" || st === "killed") {
       r.state = "error";
       // 失败通知带原因（API 断网、提前终止…），比停留在最后一个动作有用
-      if (typeof e.summary === "string" && e.summary) r.action = e.summary.slice(0, 120);
+      if (typeof e.summary === "string" && e.summary) r.action = e.summary;
     }
   }
 
@@ -1050,7 +1049,7 @@ export function buildChain(
         return;
       }
       const m = toolMeta(it.toolName);
-      const line = (e.content || "").split("\n")[0].slice(0, 100);
+      const line = (e.content || "").split("\n")[0];
       it.status = e.is_error ? "error" : "success";
       it.content = (
         <>
@@ -1779,7 +1778,7 @@ export default function RequirementChat() {
   };
 
   const loadQa = () =>
-    qa<QaTestRun[]>(`/api/requirements/${reqId}/tests?limit=3`)
+    qa<QaTestRun[]>(`/api/requirements/${reqId}/tests`)
       .then((runs) => {
         setQaRuns(runs);
         // 失败批次自动取 AI 失败原因（部署自动触发或手动发起都会走到这里）
@@ -2592,10 +2591,6 @@ export default function RequirementChat() {
     req.systems && req.systems.length
       ? req.systems
       : [{ id: req.system_id, name: req.system_name || `#${req.system_id}`, role: "main" }];
-  // 关联仓可能几十个：信息条只铺前几个，其余折成 +N，悬停可看全名
-  const INFO_REPO_LIMIT = 6;
-  const shownSystems = reqSystems.slice(0, INFO_REPO_LIMIT);
-  const hiddenSystems = reqSystems.slice(INFO_REPO_LIMIT);
   const myId = Number(localStorage.getItem("vega_me"));
   // 与后端 PUT 权限一致：认领人或管理员；未认领且无提出人的池中需求后端也允许任何登录人改
   const canEditInfo =
@@ -2936,7 +2931,7 @@ export default function RequirementChat() {
                 <div>
                   <dt>{t("reqChat.fProject")}</dt>
                   <dd className="flex flex-wrap items-center gap-1">
-                    {shownSystems.map((s) => (
+                    {reqSystems.map((s) => (
                       <span
                         key={s.id}
                         className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[11.5px]"
@@ -2947,14 +2942,6 @@ export default function RequirementChat() {
                         )}
                       </span>
                     ))}
-                    {hiddenSystems.length > 0 && (
-                      <span
-                        title={hiddenSystems.map((s) => s.name).join("、")}
-                        className="inline-flex items-center rounded-full border border-border bg-card px-2 py-0.5 text-[11.5px] text-muted-foreground"
-                      >
-                        +{hiddenSystems.length}
-                      </span>
-                    )}
                   </dd>
                 </div>
                 <div><dt>{t("reqChat.fClaimant")}</dt><dd>{req.claimant_name || "—"}</dd></div>
@@ -4113,7 +4100,7 @@ export default function RequirementChat() {
                       </Link>
                     </div>
                     {qaAi.summary && <div className="text-foreground">{qaAi.summary}</div>}
-                    {qaAi.diagnoses.slice(0, 3).map((d, i) => (
+                    {qaAi.diagnoses.map((d, i) => (
                       <div key={i} className="mt-1 text-muted-foreground">
                         {d.case ? <span className="font-medium text-foreground">{d.case}：</span> : null}
                         {d.cause || d.action || ""}

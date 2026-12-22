@@ -37,10 +37,11 @@ export default function QaHome() {
   const [activeHint, setActiveHint] = useState(false);
   const batches = useQaData<BatchList>(
     () => {
-      const p = new URLSearchParams({ limit: "50" });
+      const p = new URLSearchParams();
       if (projectId) p.set("project_id", String(projectId));
       if (groupId) p.set("group_id", String(groupId));
-      return qa<BatchList>(`/api/batches?${p}`);
+      const qs = p.toString();
+      return qa<BatchList>(`/api/batches${qs ? `?${qs}` : ""}`);
     },
     [projectId, groupId],
     { initial: { items: [], total: 0 }, pollMs: activeHint ? 5000 : undefined },
@@ -52,10 +53,11 @@ export default function QaHome() {
   );
   const tasks = useQaData<QaTaskList>(
     () => {
-      const p = new URLSearchParams({ limit: "50" });
+      const p = new URLSearchParams();
       if (projectId) p.set("project_id", String(projectId));
       if (groupId) p.set("group_id", String(groupId));
-      return qa<QaTaskList>(`/api/tasks?${p}`);
+      const qs = p.toString();
+      return qa<QaTaskList>(`/api/tasks${qs ? `?${qs}` : ""}`);
     },
     [projectId, groupId],
     { initial: { items: [], total: 0 } },
@@ -80,7 +82,7 @@ export default function QaHome() {
       b.ai_verdict === "needs_attention",
   ).length;
   const reqBatches = items.filter((b) => b.task_type === "requirement_test");
-  const recent = items.slice(0, 8);
+  const recent = items;
   const w = workers.data;
   const onlineWorkers = w ? w.workers.filter((x) => x.age_seconds <= w.worker_stale_seconds).length : 0;
   const totalWorkers = w ? w.workers.length : 0;
@@ -199,7 +201,7 @@ export default function QaHome() {
               <Empty>{t("qa.home.noReqTests")}</Empty>
             ) : (
               <ul className="divide-y divide-border">
-                {reqBatches.slice(0, 6).map((b) => (
+                {reqBatches.map((b) => (
                   <li key={b.id} className="px-4 py-2.5">
                     <div className="flex min-w-0 items-center justify-between gap-2">
                       <span className="min-w-0 flex-1">

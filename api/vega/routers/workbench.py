@@ -108,7 +108,6 @@ async def workbench(
                 or_(Requirement.id.in_(final_req_ids), Requirement.req_type == "bug"),
             )
             .order_by(Requirement.id.desc())
-            .limit(50)
         )
     ).all()
     # Bug 反馈轮次的父需求可能已上线毕业退场：把仍在流程中的 Bug 子需求祖先保留下来，
@@ -234,7 +233,7 @@ async def workbench(
         ).scalars().all()
         egm_reqs = set(rows)
 
-    # 方案轻量评审里程碑：每个需求按 id desc 最多取最近 3 条；批量补任务 mode 与方案版本号，避免 N+1
+    # 方案评审里程碑：每个需求返回全部评审（id desc）；批量补任务 mode 与方案版本号，避免 N+1
     plan_reviews: dict[int, list[dict]] = {}
     if reqs:
         rid_list = [r.id for r in reqs]
@@ -247,9 +246,7 @@ async def workbench(
         ).all()
         picked_reviews: dict[int, list[PlanReview]] = {}
         for review in review_rows:
-            bucket = picked_reviews.setdefault(review.requirement_id, [])
-            if len(bucket) < 3:
-                bucket.append(review)
+            picked_reviews.setdefault(review.requirement_id, []).append(review)
         runner_ids = {
             review.runner_task_id
             for bucket in picked_reviews.values()
@@ -574,7 +571,7 @@ async def workbench(
                 "doc": docs.get(r.id),  # 定稿文档版本/文件名/定稿时间（需求定稿卡片的核心信息）
                 "plan": plan_versions.get(r.id),  # 定稿方案版本号 + 定稿时间
                 "plan_egm": r.id in egm_reqs,  # 方案讨论中用过 EGM 设计技能
-                "plan_reviews": plan_reviews.get(r.id, []),  # 最近方案评审（最多 3 条，id desc）
+                "plan_reviews": plan_reviews.get(r.id, []),  # 全部方案评审（id desc）
                 # 轨道按项目配置裁剪：没配就没有这两段，终点改为 octo 通知负责人
                 "review_on": bool(p.audit_prefixes),
                 "merge_on": bool(p.auto_approve_prefixes),

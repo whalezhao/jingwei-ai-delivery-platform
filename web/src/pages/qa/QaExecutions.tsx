@@ -211,7 +211,7 @@ export default function QaExecutions() {
       render: (_v, b) =>
         b.features?.length ? (
           <div className="flex flex-wrap gap-1">
-            {b.features.slice(0, 3).map((f) => (
+            {b.features.map((f) => (
               <span
                 key={f.feature_id}
                 title={`${f.name}: ${f.passed}/${f.total}`}
@@ -225,9 +225,6 @@ export default function QaExecutions() {
                 {f.name} {f.passed}/{f.total}
               </span>
             ))}
-            {b.features.length > 3 && (
-              <span className="text-[11px] text-muted-foreground">+{b.features.length - 3}</span>
-            )}
           </div>
         ) : (
           <span className="text-muted-foreground">—</span>

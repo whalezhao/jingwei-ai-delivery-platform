@@ -57,7 +57,7 @@ FastAPI `APIRouter` 模块集合，由 `api/vega/main.py` 的 `create_app` 遍�
   `sticky_runner_id`；节点删除时解绑并要求重新会话 —— `[runner_api.py:112]` `[nodes.py:75]` `[requirements.py:1002]`
 - **在线节点前置**：没有 90s 内心跳的节点（或绑定节点离线）时消息直接 409，不制造永久 queued —— `[requirements.py:760]`
 - **模式约束**：文档未定稿只能 `requirement` 模式，定稿后只能 `plan`；EGM 技能仅 `plan` 可用 —— `[requirements.py:791]`
-- **单飞约束**：同一需求同时只允许一轮 Goldfish 评审运行；同一系统同时只允许一个 EGM 任务；
+- **并发**：同一需求可同时多轮 Goldfish 评审，同一系统可同时多个 EGM 任务；
   停止/清除会话前要求先停生成 —— `[requirements.py:1133,1232]` `[systems.py:272]`
 - **幂等收尾**：`post_result` 对已 `cancelled` 的任务直接返回；MR 评审按
   `(system_id, mr_iid, head_sha)` 落库；webhook 合并收尾对 `done` 任务幂等 —— `[runner_api.py:315,703]` `[webhooks.py:397]`

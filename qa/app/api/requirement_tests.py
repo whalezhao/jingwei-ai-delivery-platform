@@ -325,9 +325,8 @@ async def requirement_tests(
     requirement_id: int,
     user: CurrentPerson,
     db: DbSession,
-    limit: int = Query(default=30, le=100),
 ) -> list[dict]:
-    """该需求关联的执行记录（run 维度，新到旧）。
+    """该需求关联的执行记录（run 维度，新到旧，返回全部）。
 
     需求关联的是「功能」，测试往往从系统的执行记录页发起，任务的 requirement_id
     是空的；因此按功能反查，兼容直接在需求上发起的那部分任务。
@@ -349,7 +348,6 @@ async def requirement_tests(
                 )
             )
             .order_by(Run.created_at.desc())
-            .limit(limit)
         )
     ).all()
     return [

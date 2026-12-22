@@ -426,7 +426,7 @@ function TaskBatchesTab({ task }: { task: QaTask }) {
   const batches = useQaData<BatchList>(
     () =>
       qa<BatchList>(
-        `/api/batches?system_id=${task.system_id}&task_id=${task.id}&limit=50`,
+        `/api/batches?system_id=${task.system_id}&task_id=${task.id}`,
       ),
     [task.id, task.system_id],
     { initial: { items: [], total: 0 } },

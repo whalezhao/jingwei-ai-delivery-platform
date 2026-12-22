@@ -83,6 +83,21 @@ async def test_claim_priority_mr_review_first(db, seeded):
     assert [first["id"], second["id"], third["id"]] == [review.id, plan.id, dev.id]
 
 
+async def test_egm_review_no_global_single_flight(db, seeded):
+    """egm_review（含轻量评审）不再全实例单并发：多条可同时被不同 runner 认领，且不挡其他类型。"""
+    await _clear_queue(db)
+    r1 = await _mk_task(db, type="egm_review", review_mode="light")
+    r2 = await _mk_task(db, type="egm_review", review_mode="egm")
+    r3 = await _mk_task(db, type="egm_review", review_mode="light")
+    dev = await _mk_task(db, type="dev_task", prompt="dev")
+
+    rid = seeded["group"].id + 8000
+    got = [await claim_next(rid + i, wait_s=1) for i in range(4)]
+    assert {g["id"] for g in got} == {r1.id, r2.id, r3.id, dev.id}
+    assert sum(1 for g in got if g["type"] == "egm_review") == 3
+    assert sum(1 for g in got if g["type"] == "dev_task") == 1
+
+
 async def test_requeue_dead_nodes(db, seeded):
     """认领节点心跳停了的任务要放回队列；活节点的任务不动。"""
     await _clear_queue(db)

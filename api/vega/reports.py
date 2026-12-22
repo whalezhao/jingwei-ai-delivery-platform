@@ -15,7 +15,6 @@ from .models import CommitFile, DailyStat, DevGroup, FileStat, Person, System
 
 log = logging.getLogger(__name__)
 
-TOP_N = 10
 SINGLE_POINT = 0.8  # 单个系统里一人提交占比超过它 = 单点风险
 SINGLE_POINT_MIN = 3  # 样本太少不判定
 REVISIT_COMMITS = 3  # 单文件区间内被改几次 = 反复修改
@@ -152,18 +151,18 @@ async def aggregate(
             {"name": by_id.get(k, str(k)) if isinstance(k, int) else k[1:], "date": str(d), "lines": n}
             for (k, d), n in sorted(churn.items(), key=lambda kv: -kv[1])
             if n >= CHURN_LINES
-        ][:5],
+        ],
     }
 
 
-def _top_revisit(agg: dict, n: int = 3) -> list[dict]:
+def _top_revisit(agg: dict) -> list[dict]:
     """反复修改的候选：同一文件改得多，或连着几天都在动它。"""
     hits = [
         f
         for f in agg["hot_files"]
         if f["commits"] >= REVISIT_COMMITS or f["days"] >= REVISIT_DAYS
     ]
-    return sorted(hits, key=lambda x: (-x["commits"], -x["days"]))[:n]
+    return sorted(hits, key=lambda x: (-x["commits"], -x["days"]))
 
 
 def _risks(agg: dict, msgs: dict | None = None) -> list[str]:
@@ -197,13 +196,13 @@ def _risks(agg: dict, msgs: dict | None = None) -> list[str]:
         top = max(rows, key=lambda r: r["commits"])
         if n >= SINGLE_POINT_MIN and top["commits"] / n >= SINGLE_POINT:
             solo.append((top["commits"] / n, n, top, rows[0]["path"]))
-    for ratio, n, top, path in sorted(solo, key=lambda x: -x[0])[:3]:
+    for ratio, n, top, path in sorted(solo, key=lambda x: -x[0]):
         out.append(f"{path} 的 {n} 次提交里 {top['commits']} 次来自 {top['name']}（{ratio:.0%}），单点风险")
 
     if agg["spikes"]:
         s = agg["spikes"][0]
         out.append(f"{s['name']} 在 {s['date']} 单日改动 {s['lines']} 行，建议抽查")
-    return out[:6]
+    return out
 
 
 async def build_code_report(
@@ -225,7 +224,7 @@ async def build_code_report(
         "",
         "🏆 提交排行",
     ]
-    matched = [p for p in agg["people"] if p["matched"]][:TOP_N]
+    matched = [p for p in agg["people"] if p["matched"]]
     lines += [
         f"{i + 1}. {p['name']} {p['commits']} 次（+{p['additions']}/-{p['deletions']}）"
         for i, p in enumerate(matched)
@@ -234,7 +233,7 @@ async def build_code_report(
     lines += ["", "🔥 热点文件"]
     lines += [
         f"{i + 1}. {f['path']} · {f['system']}（{f['commits']} 次，+{f['additions']}/-{f['deletions']}）"
-        for i, f in enumerate(agg["hot_files"][:TOP_N])
+        for i, f in enumerate(agg["hot_files"])
     ] or ["（暂无文件级数据）"]
 
     # 反复改的文件，把最近几次提交信息带上，回答「到底在改什么」
@@ -251,17 +250,16 @@ async def build_code_report(
                     ~CommitFile.message.like("Merge %"),  # 合并提交看不出改了什么
                 )
                 .order_by(CommitFile.stat_date.desc(), CommitFile.id.desc())
-                .limit(3)
             )
         ).all()
-        got = [m if len(m) <= 36 else m[:36].rstrip() + "…" for m in reversed(rows) if m]
+        got = [m for m in reversed(rows) if m]
         if got:
             msgs[(f["system_id"], f["path"])] = got
     risks = _risks(agg, msgs)
     if risks:
         lines += ["", "⚠️ 风险提示"] + [f"· {r}" for r in risks]
 
-    summary = await _llm_summary(group, head, total, matched, agg["hot_files"][:5], risks)
+    summary = await _llm_summary(group, head, total, matched, agg["hot_files"], risks)
     if summary:
         lines += ["", "🤖 研判", summary]
     return "\n".join(lines)
@@ -274,7 +272,7 @@ async def _llm_summary(
     facts = [
         head,
         f"提交 {total['commits']}，+{total['additions']}/-{total['deletions']}，{total['people']} 人，{total['systems']} 个系统",
-        "排行：" + "；".join(f"{p['name']} {p['commits']} 次" for p in people[:5]),
+        "排行：" + "；".join(f"{p['name']} {p['commits']} 次" for p in people),
         "热点：" + "；".join(f"{f['path']} {f['commits']} 次" for f in hot),
         "风险：" + "；".join(risks) if risks else "风险：无",
     ]

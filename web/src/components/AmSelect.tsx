@@ -99,7 +99,7 @@ export default function AmSelect({
       options={options.map((o) => ({
         value: o.id,
         label: o.description
-          ? `${o.name}（${o.description.slice(0, 20)}）`
+          ? `${o.name}（${o.description}）`
           : o.name,
       }))}
       placeholder={placeholder}

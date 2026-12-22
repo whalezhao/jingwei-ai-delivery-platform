@@ -25,7 +25,7 @@ MQ；所有 LLM 流量经 agent-memory proxy。`routers/` 只做 HTTP 适配与�
 - runner 节点：`[runner.py:Runner]`（`execute` 按 `plan_turn` / `dev_task` / `mr_review` /
   `egm_review` / `egm_job` 分派；`bootstrap` 安装 node/jq/ast-grep/uv/CRG/serena/LSP/claude）。
 - 业务作业：`[jobs.py:scan_projects]`、`collect_day`、`daily_commit_stats`、`blocked_mr_digest`、
-  `mr_review_backfill`、`review_watchdog`、`merge_poll`、`deploy_poll`、`ci_failure_analysis`、
+  `mr_review_backfill`、`merge_poll`、`deploy_poll`、`ci_failure_analysis`、
   `mark_requirement_online`；`[scheduler.py:start_scheduler]` / `stop_scheduler`。
 - MR 自动放行：`[autoflow.py:try_autoflow]`、`[autoflow.py:mr_autoflow_sweep]`。
 - 部署触发测试：`[deploy.py:handle_deploy_event]`、`[deploy.py:call_qa_run]`。
@@ -50,7 +50,7 @@ MQ；所有 LLM 流量经 agent-memory proxy。`routers/` 只做 HTTP 适配与�
   配 `deploy/migrations/*.sql`。
 - 认领 SQL 有 PG（`FOR UPDATE SKIP LOCKED`）与 SQLite（`json_extract`）两套，`[queue.py:claim_next]`
   改一套必须同步另一套；优先级固定为 `mr_review` > `plan_turn` > `egm_review` > 其余，
-  且 `egm_review` 全实例同时只允许一个 claimed。
+  各类任务均不设并发上限。
 - `runner_task.secrets`（git token、claude env）以 Fernet 加密落库，只在认领响应中解密合并，
   从不回写 DB；`payload.sticky_runner_id` 决定粘性路由，重排/回收时保留。
 - `[llm.py:build_claude_env]`：`x-team-id`/`x-agent-id` 必须成对且非 ASCII 需百分号编码；

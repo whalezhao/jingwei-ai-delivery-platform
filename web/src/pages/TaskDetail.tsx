@@ -93,7 +93,7 @@ function laneItems(
       const it = [...items].reverse().find((n) => n.kind === "tool" && n.status === "loading");
       if (it) {
         const m = toolMeta(it.toolName);
-        const line = (e.content || "").split("\n")[0].slice(0, 100);
+        const line = (e.content || "").split("\n")[0];
         it.status = e.is_error ? "error" : "success";
         it.content = (
           <>
@@ -129,7 +129,7 @@ function laneItems(
         title: KIND_TITLE[e.kind] ? i18n.t(KIND_TITLE[e.kind]) : e.kind,
         status: e.is_error ? "error" : "success",
         collapsible: !!body,
-        content: body ? <pre className="tc-body">{body.slice(0, 4000)}</pre> : undefined,
+        content: body ? <pre className="tc-body">{body}</pre> : undefined,
       });
     }
   }

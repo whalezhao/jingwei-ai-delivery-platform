@@ -428,14 +428,6 @@ async def enqueue_project_egm_job(
     token = decrypt(get_settings().secret_key, group.gitlab_token_enc)
     if not (group.gitlab_base_url and token):
         raise HTTPException(400, "研发组未配置 GitLab，EGM 系统级任务需要仓库")
-    running = await db.scalar(
-        select(EgmReport.id)
-        .where(EgmReport.system_id == project.id, EgmReport.status == "running")
-        .limit(1)
-    )
-    if running:
-        raise HTTPException(400, "该系统已有 EGM 任务在跑，请等它结束")
-
     designs: list[dict] = []
     if kind == "drift":
         reqs = (
@@ -536,7 +528,6 @@ async def list_egm_reports(
             select(EgmReport)
             .where(EgmReport.system_id == system_id)
             .order_by(EgmReport.id.desc())
-            .limit(20)
         )
     ).all()
     return [_report_out(r) for r in rows]

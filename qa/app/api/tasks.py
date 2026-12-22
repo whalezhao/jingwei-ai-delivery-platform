@@ -148,7 +148,6 @@ async def list_tasks(
     task_status: str | None = Query(default=None, alias="status"),
     task_type: str | None = Query(default=None, alias="type"),
     name: str | None = None,
-    limit: int = Query(default=100, le=500),
 ) -> list[TaskOut]:
     await require_system_access(db, system_id, user)
     stmt = select(TestTask).where(TestTask.system_id == system_id)
@@ -158,7 +157,7 @@ async def list_tasks(
         stmt = stmt.where(TestTask.type == task_type)
     if name:
         stmt = stmt.where(TestTask.name.ilike(f"%{name}%"))
-    stmt = stmt.order_by(TestTask.created_at.desc()).limit(limit)
+    stmt = stmt.order_by(TestTask.created_at.desc())
     return await _enrich_tasks(db, list((await db.execute(stmt)).scalars()))
 
 
@@ -173,7 +172,7 @@ async def list_all_tasks(
     task_status: str | None = Query(default=None, alias="status"),
     task_type: str | None = Query(default=None, alias="type"),
     q: str | None = None,
-    limit: int = Query(default=20, le=200),
+    limit: int | None = Query(default=None, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> TaskListOut:
     """跨系统任务检索；研发组 / 系统就是顶栏的全局过滤条件。"""
@@ -207,13 +206,10 @@ async def list_all_tasks(
     total = int(
         (await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
     )
-    tasks = list(
-        (
-            await db.execute(
-                stmt.order_by(TestTask.created_at.desc()).limit(limit).offset(offset)
-            )
-        ).scalars()
-    )
+    list_stmt = stmt.order_by(TestTask.created_at.desc())
+    if limit is not None:
+        list_stmt = list_stmt.limit(limit)
+    tasks = list((await db.execute(list_stmt.offset(offset))).scalars())
     items = await _enrich_tasks(db, tasks)
     if not items:
         return TaskListOut(items=[], total=total)

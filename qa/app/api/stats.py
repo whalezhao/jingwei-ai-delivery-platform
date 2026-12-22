@@ -393,7 +393,7 @@ async def failures(
     days: int = Query(default=30, le=365),
     date_from: date | None = None,
     date_to: date | None = None,
-    limit: int = Query(default=20, le=100),
+    limit: int | None = Query(default=None, le=100),
 ) -> list[dict]:
     await require_system_access(db, system_id, user)
     conditions = _run_scope(
@@ -401,23 +401,23 @@ async def failures(
         date_from=date_from or (datetime.now(UTC).date() - timedelta(days=days)),
         date_to=date_to,
     )
-    rows = (
-        await db.execute(
-            select(
-                TestCase.id,
-                TestCase.name,
-                Feature.name,
-                func.count(CaseResult.id).label("failures"),
-            )
-            .join(Run, Run.id == CaseResult.run_id)
-            .join(TestCase, TestCase.id == CaseResult.test_case_id)
-            .join(Feature, Feature.id == TestCase.feature_id)
-            .where(*conditions, CaseResult.status == "failed")
-            .group_by(TestCase.id, TestCase.name, Feature.name)
-            .order_by(func.count(CaseResult.id).desc())
-            .limit(limit)
+    stmt = (
+        select(
+            TestCase.id,
+            TestCase.name,
+            Feature.name,
+            func.count(CaseResult.id).label("failures"),
         )
-    ).all()
+        .join(Run, Run.id == CaseResult.run_id)
+        .join(TestCase, TestCase.id == CaseResult.test_case_id)
+        .join(Feature, Feature.id == TestCase.feature_id)
+        .where(*conditions, CaseResult.status == "failed")
+        .group_by(TestCase.id, TestCase.name, Feature.name)
+        .order_by(func.count(CaseResult.id).desc())
+    )
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    rows = (await db.execute(stmt)).all()
     return [
         {
             "test_case_id": str(cid),
@@ -434,7 +434,7 @@ async def flaky(
     user: CurrentPerson,
     db: DbSession,
     system_id: int,
-    limit: int = Query(default=50, le=200),
+    limit: int | None = Query(default=None, le=200),
 ) -> list[dict]:
     """不稳定用例榜单。
 
@@ -443,29 +443,29 @@ async def flaky(
     await require_system_access(db, system_id, user)
 
     window_start = datetime.now(UTC) - timedelta(days=FLAKY_WINDOW_DAYS)
-    rows = (
-        await db.execute(
-            select(
-                TestCase.id,
-                TestCase.name,
-                Feature.name,
-                CaseStability.runs_count,
-                CaseStability.passed_count,
-                CaseStability.failed_count,
-                CaseStability.last_status,
-                CaseStability.last_run_at,
-            )
-            .join(TestCase, TestCase.id == CaseStability.test_case_id)
-            .join(Feature, Feature.id == TestCase.feature_id)
-            .where(
-                Feature.system_id == system_id,
-                CaseStability.flaky.is_(True),
-                CaseStability.last_run_at >= window_start,
-            )
-            .order_by(CaseStability.failed_count.desc())
-            .limit(limit)
+    stmt = (
+        select(
+            TestCase.id,
+            TestCase.name,
+            Feature.name,
+            CaseStability.runs_count,
+            CaseStability.passed_count,
+            CaseStability.failed_count,
+            CaseStability.last_status,
+            CaseStability.last_run_at,
         )
-    ).all()
+        .join(TestCase, TestCase.id == CaseStability.test_case_id)
+        .join(Feature, Feature.id == TestCase.feature_id)
+        .where(
+            Feature.system_id == system_id,
+            CaseStability.flaky.is_(True),
+            CaseStability.last_run_at >= window_start,
+        )
+        .order_by(CaseStability.failed_count.desc())
+    )
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    rows = (await db.execute(stmt)).all()
     return [
         {
             "test_case_id": str(cid),

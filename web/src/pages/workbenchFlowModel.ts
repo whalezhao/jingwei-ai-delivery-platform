@@ -81,7 +81,7 @@ export interface Req {
   doc: { version: number; filename: string; time: string | null } | null;
   plan: { version: number; time: string | null } | null;
   plan_egm: boolean;
-  // 最近方案评审（id desc，最多 3 条）；旧接口缺省为空数组
+  // 全部方案评审（id desc）；旧接口缺省为空数组
   plan_reviews?: PlanReviewSummary[];
   review_on: boolean;
   merge_on: boolean;

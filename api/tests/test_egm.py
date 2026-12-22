@@ -88,7 +88,7 @@ def test_review_args_allow_lsp_and_crg_read_tools():
     args = light_review_args("sid", "/tmp/art", extra_dirs=["/tmp/wt"])
     assert "/tmp/wt" in [args[i + 1] for i, a in enumerate(args) if a == "--add-dir"]
     assert not any("/tmp/wt" in t and t.startswith(("Write(", "Edit(")) for t in _tools(args))
-    assert int(args[args.index("--max-turns") + 1]) >= 50
+    assert "--max-turns" not in args
 
 
 async def test_egm_review_points_crg_at_baseline(tmp_path, monkeypatch):
@@ -376,23 +376,26 @@ async def test_plan_review_requires_version_and_enqueues_task(client, db, seeded
     rev = r.json()
     assert rev["status"] == "running" and rev["plan_version_id"] == vid
     assert rev["mode"] == "light"
-    # 同一需求只允许一轮在跑
+    # 允许同一需求并发多轮评审
     r = await client.post(f"/api/requirements/{req_id}/plan/review", json={"plan_version_id": vid})
-    assert r.status_code == 400 and "在跑" in r.json()["detail"]
+    assert r.status_code == 200, r.text
 
     rows = (await client.get(f"/api/requirements/{req_id}/plan/reviews")).json()
-    assert [x["id"] for x in rows] == [rev["id"]]
+    assert {x["id"] for x in rows} == {rev["id"], r.json()["id"]}
 
     await db.commit()
-    task = await db.scalar(
-        select(RunnerTask).where(RunnerTask.requirement_id == req_id, RunnerTask.type == "egm_review")
-    )
-    assert task.payload["egm_review_id"] == rev["id"]
+    tasks = (
+        await db.scalars(
+            select(RunnerTask).where(RunnerTask.requirement_id == req_id, RunnerTask.type == "egm_review")
+        )
+    ).all()
+    task = next(t for t in tasks if t.payload["egm_review_id"] == rev["id"])
     assert task.payload["design_md"] == "# 方案"
     # 评审 payload 带上定稿需求文档，runner 据此下载给评审 agent 核对 PRD 覆盖
     assert task.payload["docs"] == [{"id": doc_id, "filename": "需求文档.md"}]
     # 收尾：别把排队任务留给后面的 /runner/next 用例
-    task.status = "done"
+    for t in tasks:
+        t.status = "done"
     await db.commit()
 
 
@@ -880,11 +883,12 @@ async def test_project_egm_job_endpoint_enqueues_bootstrap(client, db, seeded):
     task = next(t for t in tasks if t.payload.get("egm_job_id") == rep["id"])
     assert task.payload["kind"] == "bootstrap" and task.payload["git_http_url"].endswith("/team/repo.git")
 
-    # 同一项目已有 EGM 任务在跑：拒绝并发
+    # 同一项目允许并发 EGM 任务
     r = await client.post(f"/api/systems/{seeded['project'].id}/egm-jobs", json={"kind": "bootstrap"})
-    assert r.status_code == 400 and "在跑" in r.json()["detail"]
+    assert r.status_code == 200, r.text
 
-    task.status = "done"
+    for t in (await db.scalars(select(RunnerTask).where(RunnerTask.type == "egm_job"))).all():
+        t.status = "done"
     await db.commit()
 
 
@@ -952,15 +956,15 @@ async def test_adopting_a_plan_version_auto_enqueues_review(client, db, seeded, 
     assert (await adopt("# 方案A\n"))["created"] is False
     assert len(await reviews()) == 1
 
-    # 上一轮还在跑：新版本也不并发投递
+    # 上一轮还在跑：新版本仍自动投递评审（允许并发）
     await adopt("# 方案B\n")
-    assert len(await reviews()) == 1
+    assert len(await reviews()) == 2
 
-    # 上一轮结束后再采用新版本：自动再评审一次
+    # 再采用新版本：继续投递
     rows[0].status = "done"
     await db.commit()
     await adopt("# 方案C\n")
-    assert len(await reviews()) == 2
+    assert len(await reviews()) == 3
 
     for t in (await db.scalars(select(RunnerTask).where(RunnerTask.requirement_id == req_id))).all():
         t.status = "done"

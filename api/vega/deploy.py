@@ -150,7 +150,7 @@ async def _notify_error(
     await notify(
         db,
         group,
-        f"⚠️ {ev.environment} 部署（{ev.sha[:8]}）触发的测试未成功发起：\n" + "\n".join(errors[:5]),
+        f"⚠️ {ev.environment} 部署（{ev.sha[:8]}）触发的测试未成功发起：\n" + "\n".join(errors),
         reason="deploy_autotest_failed",
         mention=people,
     )

@@ -369,7 +369,6 @@ export default function CodeStats({ groupId, projectId }: { groupId?: number; pr
                 medal
                 emptyText={t("codeStats.noCommits")}
                 items={(Array.isArray(data?.people) ? data!.people : [])
-                  .slice(0, 10)
                   .map((p) => ({
                     label: p.matched ? String(p.name ?? "") : t("codeStats.unmatched", { name: String(p.name ?? "") }),
                     value: p.commits,
@@ -385,7 +384,6 @@ export default function CodeStats({ groupId, projectId }: { groupId?: number; pr
                 items={(Array.isArray(data?.people) ? data!.people : [])
                   .slice()
                   .sort((a, b) => b.additions - a.additions)
-                  .slice(0, 10)
                   .map((p) => ({
                     label: p.matched ? String(p.name ?? "") : t("codeStats.unmatched", { name: String(p.name ?? "") }),
                     value: p.additions,

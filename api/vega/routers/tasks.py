@@ -298,10 +298,7 @@ async def task_detail(
 async def task_events(
     task_id: int, db: AsyncSession = Depends(get_db), me: Person = Depends(current_person)
 ) -> list[dict]:
-    """AI 干活过程回放：runner 留痕的思考/文本/工具调用/结果，按序返回。
-
-    长任务事件数可上万，超量时取最近的：回放要看的是「现在做到哪」，不是开头。
-    """
+    """AI 干活过程回放：runner 留痕的思考/文本/工具调用/结果，按序返回全部事件。"""
     # 过程事件里有 AI 读到的文档/代码内容，同样按需求可见性收紧
     await _get_open_task(db, task_id, me)
     rows = (
@@ -309,7 +306,6 @@ async def task_events(
             select(DevTaskEvent)
             .where(DevTaskEvent.dev_task_id == task_id)
             .order_by(DevTaskEvent.seq.desc())
-            .limit(5000)
         )
     ).all()
     return [{"seq": r.seq, "kind": r.kind, **(r.payload or {})} for r in reversed(rows)]

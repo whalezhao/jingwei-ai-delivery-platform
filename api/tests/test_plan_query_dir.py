@@ -113,8 +113,8 @@ def test_plan_args_extra_dirs_are_read_only():
     assert "--add-dir" not in plan_args("sid", False)
 
 
-def test_plan_args_allow_crg_read_tools_and_cap_turns():
-    """方案讨论要能查现有实现：放行 CRG 只读工具，同时不给建图/写工具。"""
+def test_plan_args_allow_crg_read_tools_and_no_max_turns():
+    """方案讨论要能查现有实现：放行 CRG 只读工具，同时不给建图/写工具，且不设轮次上限。"""
     args = plan_args("sid", False)
     tools = args[args.index("--allowedTools") + 1].split(",")
     assert "LSP" in tools
@@ -126,7 +126,7 @@ def test_plan_args_allow_crg_read_tools_and_cap_turns():
     assert "mcp__code-review-graph__semantic_search_nodes_tool" in tools
     assert "mcp__code-review-graph__build_or_update_graph_tool" not in tools
     assert args[args.index("--setting-sources") + 1] == "user"
-    assert args[args.index("--max-turns") + 1] == "80"
+    assert "--max-turns" not in args
 
 
 def test_plan_args_permission_mode_opt_in():

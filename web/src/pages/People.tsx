@@ -303,22 +303,18 @@ export default function People() {
       title: t("people.colRoles"),
       dataIndex: "roles",
       width: 155,
-      // 定高行放不下多枚徽标：最多两枚，其余折叠成计数
+      // 全部角色徽标直接展示
       render: (v: string[]) => {
         const list = v || [];
         if (!list.length) return <Badge>{t("people.notSet")}</Badge>;
         const label = (x: string) => (ROLE_LABEL[x] ? t(ROLE_LABEL[x]) : x);
-        const shown = list.slice(0, 2);
         return (
-          <span className="flex items-center gap-1 overflow-hidden">
-            {shown.map((x) => (
+          <span className="flex flex-wrap items-center gap-1">
+            {list.map((x) => (
               <Badge key={x} tone={ROLES.find((r) => r.value === x)?.tone}>
                 {label(x)}
               </Badge>
             ))}
-            {list.length > shown.length ? (
-              <Badge>+{list.length - shown.length}</Badge>
-            ) : null}
           </span>
         );
       },

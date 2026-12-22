@@ -969,7 +969,7 @@ async def _finish_egm_review(db: AsyncSession, task: RunnerTask, body: TaskResul
             for f in (review.findings or [])
             if str((f or {}).get("severity") or "").lower() == "blocker"
         ]
-        titles = "\n".join(f"- {f['title']}" for f in blockers[:3] if f.get("title"))
+        titles = "\n".join(f"- {f['title']}" for f in blockers if f.get("title"))
         await _notify_review(
             db,
             task,
@@ -1309,7 +1309,7 @@ def _legacy_rework_findings(review: MrReview) -> str:
     findings = (review.summary or "").strip()[:12000]
     issues = "\n".join(
         f"- {item.get('title') or item.get('file') or ''}：{item.get('description') or item.get('note') or ''}"
-        for item in (review.issues or [])[:10]
+        for item in (review.issues or [])
     )
     return (findings + "\n" + issues).strip()
 

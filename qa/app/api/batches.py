@@ -333,7 +333,7 @@ async def list_batches(
     project_id: int | None = None,
     group_id: int | None = None,
     requirement_id: int | None = None,
-    limit: int = Query(default=50, le=200),
+    limit: int | None = Query(default=None, le=200),
     offset: int = 0,
 ) -> BatchListOut:
     # 所有系统对登录用户只读可见（require_system_access 只校验系统存在），
@@ -352,17 +352,10 @@ async def list_batches(
     total = (
         await db.execute(select(func.count(RunBatch.id)).where(*conditions))
     ).scalar_one()
-    batches = list(
-        (
-            await db.execute(
-                select(RunBatch)
-                .where(*conditions)
-                .order_by(RunBatch.created_at.desc())
-                .limit(limit)
-                .offset(offset)
-            )
-        ).scalars()
-    )
+    stmt = select(RunBatch).where(*conditions).order_by(RunBatch.created_at.desc())
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    batches = list((await db.execute(stmt.offset(offset))).scalars())
 
     ids = [b.id for b in batches]
     aggregates = await _run_aggregates(db, ids)

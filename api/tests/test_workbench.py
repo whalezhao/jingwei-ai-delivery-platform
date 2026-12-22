@@ -552,8 +552,8 @@ async def test_workbench_rework_serialization(client, db, seeded):
     assert rows[normal.id]["rework"] is None
 
 
-async def test_workbench_plan_reviews_latest_three(client, db, seeded):
-    """工作台需求带最近方案评审（id desc 最多 3 条）：blockers 取 blocker_count，mode 取任务 payload，version 取方案版本。"""
+async def test_workbench_plan_reviews_all(client, db, seeded):
+    """工作台需求带全部方案评审（id desc）：blockers 取 blocker_count，mode 取任务 payload，version 取方案版本。"""
     token, _ = await login_as(client, db, seeded["person"].gitlab_username)
     client.headers["Authorization"] = f"Bearer {token}"
     proj = seeded["project"]
@@ -625,12 +625,13 @@ async def test_workbench_plan_reviews_latest_three(client, db, seeded):
         for r in (await client.get("/api/workbench", params={"system_id": proj.id})).json()["requirements"]
     }
     got = rows[req.id]["plan_reviews"]
-    assert len(got) == 3  # 只保留最近 3 条，id desc
-    assert [r["id"] for r in got] == [reviews[3].id, reviews[2].id, reviews[1].id]
-    latest, running, blocker = got
+    assert len(got) == 4  # 返回全部评审，id desc
+    assert [r["id"] for r in got] == [r.id for r in reversed(reviews)]
+    latest, running, blocker, oldest = got
     assert latest["status"] == "incomplete" and latest["version"] == 2 and latest["mode"] == "light"
     assert running["status"] == "running" and running["mode"] == "egm" and running["blockers"] == 0
     assert blocker["status"] == "done" and blocker["plan_version_id"] == pv1.id
     assert blocker["version"] == 1 and blocker["blockers"] == 1 and blocker["mode"] == "light"
     assert blocker["created_at"]
+    assert oldest["status"] == "done" and oldest["blockers"] == 1
     assert rows[other.id]["plan_reviews"] == []
