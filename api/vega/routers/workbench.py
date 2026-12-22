@@ -327,8 +327,8 @@ async def workbench(
         by_req.setdefault(t.requirement_id, []).append(t)
     runners = await _runner_names(db, [t.id for t in tasks])
 
-    # 专家归属：两条讨论各取最后一条用户消息（显式选择优先），空则回落到项目默认，
-    # 再退到认领人在该组的默认 agent——与 requirements.post_plan_message 的解析顺序一致。
+    # 专家归属：两条讨论各取最后一条用户消息的显式选择；未选就是没有，
+    # 不回退项目/成员默认（与 requirements.post_plan_message 口径一致）。
     latest_pick: dict[tuple[int, str], str | None] = {}
     if reqs:
         rows = (
@@ -345,31 +345,27 @@ async def workbench(
         for rid, mode, aid in rows:
             latest_pick[(rid, mode)] = aid
 
-    member_agent: dict[tuple[int, int], str] = {}  # (组, 人) → 默认 agent
     agent_name: dict[tuple[int, str], str] = {}  # (组, agent) → 人名
     agent_name_any: dict[str, str] = {}
     if group_ids:
         rows = (
             await db.execute(
-                select(GroupMember.group_id, GroupMember.person_id, GroupMember.am_agent_id, Person.name)
+                select(GroupMember.group_id, GroupMember.am_agent_id, Person.name)
                 .join(Person, GroupMember.person_id == Person.id)
                 .where(GroupMember.group_id.in_(group_ids))
             )
         ).all()
-        for gid, pid, aid, name in rows:
+        for gid, aid, name in rows:
             if aid:
-                member_agent[(gid, pid)] = aid
                 agent_name[(gid, aid)] = name
                 agent_name_any.setdefault(aid, name)
 
     def expert(r: Requirement, p: System, mode: str) -> dict | None:
         if (r.id, mode) not in latest_pick:
             return None  # 该模式还没聊过，不硬凑专家
-        aid = latest_pick[(r.id, mode)] or p.am_agent_id
-        if not aid and r.claimant_id:
-            aid = member_agent.get((p.group_id, r.claimant_id))
+        aid = latest_pick[(r.id, mode)]
         if not aid:
-            return None
+            return None  # 未显式选择专家 → 不显示归属
         return {"id": aid, "name": agent_name.get((p.group_id, aid)) or agent_name_any.get(aid) or aid}
 
 

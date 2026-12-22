@@ -1,5 +1,5 @@
 """需求对话双模式：文档定稿前聊需求（AI 产出文档），定稿后聊方案；
-两种模式各用一条 session，并分别用需求级 / 项目级 agent-memory 绑定。"""
+两种模式各用一条 session，团队/专家只按输入框显式选择生效，未选不使用 AM。"""
 
 from __future__ import annotations
 
@@ -155,20 +155,32 @@ async def test_chat_headers_follow_picker(admin_client, client, db, seeded):
     ).json()
     assert req_msgs[-1]["team_id"] == "team-req" and req_msgs[-1]["agent_id"] == "agent-other"
 
-    # 方案讨论不传选择 → 回退项目/研发组（seeded 项目未配 am → team-1 + 组成员 agent）
+    # 方案讨论不传选择 → 不使用 AM（seeded 研发组虽有 team-1 / 成员默认 agent-zhangsan）
     doc_id = (
         await client.post(f"/api/requirements/{req_id}/docs/from-ai", json={"content": "# 需求"})
     ).json()["id"]
     await client.post(f"/api/requirements/{req_id}/docs/{doc_id}/finalize")
     await client.post(f"/api/requirements/{req_id}/plan/messages", json={"content": "聊方案", "mode": "plan"})
-    _payload, env = await _last_task(db, req_id)
+    payload, env = await _last_task(db, req_id)
     headers = env["ANTHROPIC_CUSTOM_HEADERS"]
-    assert "x-team-id: team-1" in headers and "x-agent-id: agent-zhangsan" in headers
-    assert "team-req" not in headers and "agent-req" not in headers
+    assert "x-team-id" not in headers and "x-agent-id" not in headers
+    assert "agent-memory 绑定" not in payload["prompt"]
 
     await client.post(f"/api/requirements/{req_id}/plan/messages", json={"content": "继续聊方案", "mode": "plan"})
-    _payload, env = await _last_task(db, req_id)
-    assert "x-agent-id: agent-zhangsan" in env["ANTHROPIC_CUSTOM_HEADERS"]
+    payload, env = await _last_task(db, req_id)
+    headers = env["ANTHROPIC_CUSTOM_HEADERS"]
+    assert "x-team-id" not in headers and "x-agent-id" not in headers
+    assert "agent-memory 绑定" not in payload["prompt"]
+
+    # 显式选了团队+专家 → 正常下发 AM 头与绑定上下文
+    await client.post(
+        f"/api/requirements/{req_id}/plan/messages",
+        json={"content": "指定专家聊方案", "mode": "plan", "team_id": "team-plan", "agent_id": "agent-plan"},
+    )
+    payload, env = await _last_task(db, req_id)
+    headers = env["ANTHROPIC_CUSTOM_HEADERS"]
+    assert "x-team-id: team-plan" in headers and "x-agent-id: agent-plan" in headers
+    assert "团队 team-plan，专家 agent-plan" in payload["prompt"]
     await _drain(db, req_id)
 
 

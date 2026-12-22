@@ -392,7 +392,7 @@ class PlanMessageIn(BaseModel):
     attachment_ids: list[int] = Field(default_factory=list)
     # 缺省按需求文档是否定稿推导；显式传值必须与当前阶段一致
     mode: Literal["requirement", "plan"] | None = None
-    # 输入框里选的团队/专家；空 = 回退项目/研发组配置。每轮随请求头切换
+    # 输入框里选的团队/专家；空 = 不使用 AM（不回退项目/研发组配置）。每轮随请求头切换
     team_id: str | None = None
     agent_id: str | None = None
     # EGM 设计模式：本轮由哪个技能接管（只在方案模式可用）。空 = 普通方案对话

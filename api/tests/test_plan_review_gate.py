@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import timedelta
 
@@ -10,10 +11,13 @@ from conftest import login_as
 from sqlalchemy import select
 
 from vega import rework
+from vega.config import get_settings
+from vega.crypto import decrypt
 from vega.models import (
     DevTask,
     NotifyLog,
     Person,
+    PlanMessage,
     PlanReview,
     PlanVersion,
     Requirement,
@@ -38,6 +42,10 @@ BLOCKERS = [
     }
     for i in range(1, 4)
 ]
+
+
+def _task_env(task) -> dict:
+    return json.loads(decrypt(get_settings().secret_key, task.secrets))["claude_env"]
 
 
 @pytest.fixture
@@ -590,6 +598,85 @@ async def test_plan_review_out_exposes_mode(client, db, seeded, gate_cleanup):
     assert rev["mode"] == "egm"
     listed = (await client.get(f"/api/requirements/{req.id}/plan/reviews")).json()
     assert listed and listed[0]["id"] == rev["id"] and listed[0]["mode"] == "egm"
+
+
+async def test_plan_review_uses_explicit_plan_pick_only(client, db, seeded, gate_cleanup):
+    """方案评审只跟方案讨论最后一条用户消息的显式选择走；系统/研发组默认绑定不参与。"""
+    await _as_person(client, db, seeded)
+    proj = seeded["project"]
+    proj.am_team_id = "team-sys"
+    proj.am_agent_id = "agent-sys"
+    await db.commit()
+    req = await _mk_claimed_req(client, db, seeded, gate_cleanup, title="评审 AM")
+    r = await client.post(f"/api/requirements/{req.id}/docs/from-ai", json={"content": "# 需求\n"})
+    doc_id = r.json()["id"]
+    assert (
+        await client.post(f"/api/requirements/{req.id}/docs/{doc_id}/finalize")
+    ).status_code == 200
+    r = await client.post(
+        f"/api/requirements/{req.id}/plan-versions", json={"content": "# 方案\n正文"}
+    )
+    vid = r.json()["id"]
+
+    async def _latest_review_headers() -> str:
+        await db.commit()
+        task = await db.scalar(
+            select(RunnerTask)
+            .where(
+                RunnerTask.requirement_id == req.id,
+                RunnerTask.type == "egm_review",
+            )
+            .order_by(RunnerTask.id.desc())
+            .limit(1)
+        )
+        assert task is not None
+        return _task_env(task)["ANTHROPIC_CUSTOM_HEADERS"]
+
+    async def _finish_running() -> None:
+        await db.commit()
+        rows = (
+            await db.scalars(
+                select(PlanReview).where(
+                    PlanReview.requirement_id == req.id, PlanReview.status == "running"
+                )
+            )
+        ).all()
+        for row in rows:
+            row.status = "done"
+        await db.commit()
+
+    # 方案讨论未选（没有用户消息）→ 系统配了默认也不带 AM 头
+    r = await client.post(f"/api/requirements/{req.id}/plan/review", json={"plan_version_id": vid})
+    assert r.status_code == 200, r.text
+    headers = await _latest_review_headers()
+    assert "x-team-id" not in headers and "x-agent-id" not in headers
+
+    # 最后一条用户消息显式选了团队+专家 → 评审带同一组
+    await _finish_running()
+    db.add(
+        PlanMessage(
+            requirement_id=req.id,
+            role="user",
+            mode="plan",
+            team_id="team-p",
+            agent_id="agt-p",
+            content="选专家",
+        )
+    )
+    await db.commit()
+    r = await client.post(f"/api/requirements/{req.id}/plan/review", json={"plan_version_id": vid})
+    assert r.status_code == 200, r.text
+    headers = await _latest_review_headers()
+    assert "x-team-id: team-p" in headers and "x-agent-id: agt-p" in headers
+
+    # 下一轮用户清空选择 → 评审也不再带 AM 头
+    await _finish_running()
+    db.add(PlanMessage(requirement_id=req.id, role="user", mode="plan", content="不用专家"))
+    await db.commit()
+    r = await client.post(f"/api/requirements/{req.id}/plan/review", json={"plan_version_id": vid})
+    assert r.status_code == 200, r.text
+    headers = await _latest_review_headers()
+    assert "x-team-id" not in headers and "x-agent-id" not in headers
 
 
 async def test_non_final_version_blocker_review_does_not_rollback(db, seeded, gate_cleanup):

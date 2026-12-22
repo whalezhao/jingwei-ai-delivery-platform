@@ -650,11 +650,13 @@ export const en = {
     autoApprove: "Auto-release prefixes (auto-merge only when pre-review approves + CI green + all changed files match; blank = never)",
     autoApproveTooltip:
       "Prefix matching: separate multiple prefixes with semicolons; fail-closed — one unmatched file blocks auto-merge; * = all files",
-    amTeam: "agent-memory team (system-level binding, injected as team assets into AI calls)",
-    amTeamTooltip: "Expands to fetch teams live; blank falls back to the R&D group config",
+    amTeam: "agent-memory team (system-level binding for AI dev tasks, MR review, project-level EGM, etc.)",
+    amTeamTooltip:
+      "Expands to fetch teams live; blank falls back to the R&D group config; requirement/plan chat does not use it — pick explicitly in the chat composer",
     amTeamPlaceholder: "Blank = R&D group config",
     amAgent: "agent-memory expert (optional; a specific expert in the team)",
-    amAgentTooltip: "Experts load for the team above",
+    amAgentTooltip:
+      "Experts load for the team above; used only for AI dev tasks — pick explicitly in the chat composer for chat",
     amAgentPlaceholder: "Blank = team default expert",
     savedEgm: "Saved — EGM docs tree task submitted",
     submittedBootstrap: "EGM docs tree generation submitted (pushes a branch and opens an MR when done)",
@@ -1097,7 +1099,7 @@ export const en = {
     reports: "Review reports",
     placeholderReq: "Discuss the requirement with AI (it can produce a full doc; click “Use as document” to save a version)",
     placeholderPlan: "Discuss the execution plan with AI (plan mode, multi-turn)",
-    senderTip: "Team / expert can be switched anytime and applies to the next turn; blank uses the system / R&D group default",
+    senderTip: "Team / expert can be switched anytime and applies to the next turn; if unselected, no AM team or expert is used",
     assets: "Team / expert",
     egm: "EGM",
     attach: "Upload attachments or images (or paste a screenshot)",
@@ -1106,7 +1108,7 @@ export const en = {
     contextUsed: "{{used}} / {{total}} tokens used ({{pct}}%)",
     contextBreakdown: "input {{input}} · cache read {{read}} · cache write {{write}} · output {{output}}",
     contextNone: "No usage data yet — it appears after one reply completes",
-    teamDefault: "Team: default",
+    teamDefault: "Team: not selected",
     permMode: "Permission mode",
     effortMode: "Thinking effort",
     effort: {
@@ -1123,7 +1125,7 @@ export const en = {
       acceptEdits: { label: "Auto-edit", desc: "Allows file edits; may dirty the shared baseline checkout" },
       bypassPermissions: { label: "Bypass", desc: "Skips every permission check; highest risk" },
     },
-    agentDefault: "Expert: team default",
+    agentDefault: "Expert: not selected",
     finalizedBanner: "Plan finalized · development stage",
     finalizedBannerDesc: "The requirement and plan are closed for discussion and edits. AI has started development — track progress on the Dev tasks page",
     reviewDrawer: "Plan review reports",

@@ -79,7 +79,7 @@ async def test_workbench_graduation_filter(client, db, seeded):
 
 
 async def test_workbench_expert_attribution(client, db, seeded):
-    """需求/方案专家从对话记录带出：显式选择优先，空则回落到认领人在该组的默认 agent。"""
+    """需求/方案专家从对话记录带出：只显示显式选择，未选为 None（不回退成员默认）。"""
     token, _ = await login_as(client, db, seeded["person"].gitlab_username)
     client.headers["Authorization"] = f"Bearer {token}"
     pid = seeded["project"].id
@@ -96,12 +96,20 @@ async def test_workbench_expert_attribution(client, db, seeded):
     row = next(r for r in (await client.get("/api/workbench", params=base)).json()["requirements"] if r["id"] == rid)
     assert row["doc_agent"] is None and row["plan_agent"] is None
 
-    # 需求讨论没选专家 → 认领人在组内的默认 agent（agent-zhangsan → 张三）
+    # 需求讨论没选专家 → 不显示（不回退认领人在组内的默认 agent）
     db.add(PlanMessage(requirement_id=rid, role="user", mode="requirement", content="写需求"))
     await db.commit()
     row = next(r for r in (await client.get("/api/workbench", params=base)).json()["requirements"] if r["id"] == rid)
-    assert row["doc_agent"] == {"id": "agent-zhangsan", "name": "张三"}
+    assert row["doc_agent"] is None
     assert row["plan_agent"] is None
+
+    # 需求讨论显式选了 agent → 正常显示（agent-zhangsan → 张三）
+    db.add(
+        PlanMessage(requirement_id=rid, role="user", mode="requirement", agent_id="agent-zhangsan", content="换专家")
+    )
+    await db.commit()
+    row = next(r for r in (await client.get("/api/workbench", params=base)).json()["requirements"] if r["id"] == rid)
+    assert row["doc_agent"] == {"id": "agent-zhangsan", "name": "张三"}
 
     # 方案讨论显式选了没映射的 agent → 原样显示 id；后一条覆盖前一条
     for aid in ("agent-old", "agent-custom"):

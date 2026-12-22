@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest_asyncio
 from sqlalchemy import delete, select
 
+from vega.config import get_settings
+from vega.crypto import decrypt
 from vega.models import (
     DevTask,
     DevTaskEvent,
@@ -19,6 +23,10 @@ from vega.models import (
     RequirementDoc,
     RunnerTask,
 )
+
+
+def _env(task) -> dict:
+    return json.loads(decrypt(get_settings().secret_key, task.secrets))["claude_env"]
 
 
 @pytest_asyncio.fixture
@@ -186,8 +194,10 @@ async def test_switch_team_agent_rebuilds_session_with_history(admin_client, db,
         .where(RunnerTask.requirement_id == req_id, RunnerTask.type == "plan_turn")
         .order_by(RunnerTask.id.desc())
     )
-    # 项目/研发组里有团队时也会写进上下文（专家未选就是未选）
-    assert "agent-memory 绑定：团队 team-1，专家 未选" in first.payload["prompt"]
+    # 未选团队/专家：不写绑定上下文、不下发 AM 头（系统/研发组默认不参与对话）
+    assert "agent-memory 绑定" not in first.payload["prompt"]
+    first_headers = _env(first)["ANTHROPIC_CUSTOM_HEADERS"]
+    assert "x-team-id" not in first_headers and "x-agent-id" not in first_headers
 
     r = await admin_client.post(
         f"/api/requirements/{req_id}/plan/messages",
@@ -207,4 +217,6 @@ async def test_switch_team_agent_rebuilds_session_with_history(admin_client, db,
     assert second.payload["resume"] is False  # 换人 = 新会话
     prompt = second.payload["prompt"]
     assert "换团队/专家前的聊天记录" in prompt and "你好" in prompt
-    assert "团队 team-x，专家 agt-y" in prompt
+    assert "agent-memory 绑定：团队 team-x，专家 agt-y" in prompt
+    second_headers = _env(second)["ANTHROPIC_CUSTOM_HEADERS"]
+    assert "x-team-id: team-x" in second_headers and "x-agent-id: agt-y" in second_headers

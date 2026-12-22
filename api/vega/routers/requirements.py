@@ -1388,6 +1388,28 @@ async def _ensure_online_runner(db: AsyncSession, req: Requirement) -> None:
     )
 
 
+async def _last_plan_pick(db: AsyncSession, req_id: int) -> tuple[str | None, str | None]:
+    """方案讨论最后一条用户消息显式选择的团队/专家；未选返回 (None, None)。
+
+    只在方案对话里显式选了 team+agent 时启用 AM，不回退系统/研发组默认配置。
+    """
+    row = (
+        await db.execute(
+            select(PlanMessage.team_id, PlanMessage.agent_id)
+            .where(
+                PlanMessage.requirement_id == req_id,
+                PlanMessage.mode == "plan",
+                PlanMessage.role == "user",
+            )
+            .order_by(PlanMessage.id.desc())
+            .limit(1)
+        )
+    ).first()
+    if row is None or not (row[0] and row[1]):
+        return None, None
+    return row[0], row[1]
+
+
 @router.post("/{req_id}/plan/messages")
 async def post_plan_message(
     req_id: int,
@@ -1421,9 +1443,6 @@ async def post_plan_message(
 
     project = await db.get(System, req.system_id)
     group = await db.get(DevGroup, project.group_id)
-    gm = await db.scalar(
-        select(GroupMember).where(GroupMember.group_id == group.id, GroupMember.person_id == req.claimant_id)
-    )
     person = await db.get(Person, req.claimant_id)
 
     # 附件必须是自己刚上传、还没被别的消息用掉的；随消息绑定后 runner 才会拿到。
@@ -1484,7 +1503,7 @@ async def post_plan_message(
 
     await _ensure_online_runner(db, req)
 
-    # 两种讨论各用一条 session；团队/专家由输入框逐轮指定，留空回退项目/研发组
+    # 两种讨论各用一条 session；团队/专家由输入框逐轮显式指定，留空不使用 AM
     if mode == "requirement":
         first = switched or not req.req_session_id
         if first:
@@ -1498,8 +1517,9 @@ async def post_plan_message(
         session_id = req.plan_session_id
         rule = _EGM_RULE if egm else _PLAN_RULE
     resume = not first
-    team_id = cur_team or project.am_team_id or group.am_team_id
-    agent_id = cur_agent or project.am_agent_id or (gm.am_agent_id if gm else None)
+    # 只在输入框显式选择时启用 AM，不回退系统/研发组默认（那套只给 AI 开发任务用）
+    team_id = cur_team
+    agent_id = cur_agent
 
     # 新会话（换团队/专家、换节点、或 session 缺失）都把该模式历史整体带过去让模型接续；
     # 之后的轮次只发输入框里的单条消息。
@@ -1533,13 +1553,12 @@ async def post_plan_message(
     )
     if first:
         parts = [await _plan_context(db, req)]
-        if team_id or agent_id:
-            # 模型看不到 HTTP 头：本轮绑定的 AM 团队/专家写进上下文，
+        if team_id and agent_id:
+            # 模型看不到 HTTP 头：本轮显式绑定的 AM 团队/专家写进上下文，
             # 否则被问「你现在用的哪个团队/专家」只能回不知道。优先写中文名，取不到退回 id
             tname, aname = await am_names(db, person, team_id, agent_id)
             parts.append(
-                f"agent-memory 绑定：团队 {tname or team_id or '未选'}，"
-                f"专家 {aname or agent_id or '未选'}"
+                f"agent-memory 绑定：团队 {tname or team_id}，专家 {aname or agent_id}"
             )
         if history:
             why = "换团队/专家" if switched else "切换运行节点" if node_lost else None
@@ -1666,10 +1685,12 @@ async def _enqueue_plan_review(
     project = await db.get(System, req.system_id)
     group = await db.get(DevGroup, project.group_id)
     person = await db.get(Person, req.claimant_id) if req.claimant_id else None
+    # 评审沿用方案讨论最后一条用户消息的显式选择；未选则不使用 AM，不回退系统/研发组
+    team_id, agent_id = await _last_plan_pick(db, req.id)
     env = build_claude_env(
         resolve_llm(person, group),
-        team_id=project.am_team_id or group.am_team_id,
-        agent_id=project.am_agent_id,
+        team_id=team_id,
+        agent_id=agent_id,
         user_key=am_user_key(person),
         conversation_id=gen_session_id(),
     )

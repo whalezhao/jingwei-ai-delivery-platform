@@ -22,9 +22,7 @@ from .llm import am_user_key, build_claude_env, resolve_llm
 from .models import (
     DevGroup,
     DevTask,
-    GroupMember,
     Person,
-    PlanMessage,
     PlanReview,
     PlanVersion,
     Requirement,
@@ -60,33 +58,13 @@ async def _notify(db: AsyncSession, req: Requirement, head: str, detail: str = "
     )
 
 
-async def _plan_expert(db: AsyncSession, req: Requirement, project: System, group: DevGroup):
-    """方案阶段的 AM 专家：优先用当时方案对话里选定的 team/agent，否则系统/组默认。"""
-    last = await db.scalar(
-        select(PlanMessage)
-        .where(
-            PlanMessage.requirement_id == req.id,
-            PlanMessage.mode == "plan",
-            PlanMessage.agent_id.is_not(None),
-        )
-        .order_by(PlanMessage.id.desc())
-        .limit(1)
-    )
-    claimant = await db.get(Person, req.claimant_id) if req.claimant_id else None
-    member = (
-        await db.scalar(
-            select(GroupMember).where(
-                GroupMember.group_id == group.id,
-                GroupMember.person_id == claimant.id,
-            )
-        )
-        if claimant
-        else None
-    )
-    return (
-        (last.team_id if last else None) or project.am_team_id or group.am_team_id,
-        (last.agent_id if last else None) or project.am_agent_id or (member.am_agent_id if member else None),
-    )
+async def _plan_expert(db: AsyncSession, req: Requirement) -> tuple[str | None, str | None]:
+    """方案阶段的 AM 专家：只取方案讨论最后一条用户消息显式选择的 team/agent，
+    未选返回 (None, None)，不回退系统/研发组/成员默认。"""
+    # 延迟导入：requirements 依赖本模块调用的同一批服务，模块级导入会成环
+    from .routers.requirements import _last_plan_pick
+
+    return await _last_plan_pick(db, req.id)
 
 
 async def _enqueue_rework_turn(db: AsyncSession, req: Requirement, prompt: str) -> None:
@@ -176,11 +154,9 @@ async def start_rework(
         )
         await db.commit()
         return False
-    project = await db.get(System, req.system_id)
-    group = await db.get(DevGroup, project.group_id)
     req.rework_round += 1
     req.rework_state = "planning"
-    req.rework_team_id, req.rework_agent_id = await _plan_expert(db, req, project, group)
+    req.rework_team_id, req.rework_agent_id = await _plan_expert(db, req)
     await _enqueue_rework_turn(db, req, _prompt(req, findings))
     await db.commit()
     await _notify(
@@ -401,6 +377,8 @@ async def on_review_done(db: AsyncSession, review: PlanReview) -> None:
     if req.rework_round < MAX_ROUNDS:
         req.rework_round += 1
         req.rework_state = "planning"
+        # 每轮返工前按最新方案讨论显式选择刷新，避免沿用上一轮的旧团队/专家
+        req.rework_team_id, req.rework_agent_id = await _plan_expert(db, req)
         await _enqueue_rework_turn(db, req, _prompt(req, _review_findings_text(review)))
         await _notify(
             db,

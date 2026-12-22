@@ -643,11 +643,13 @@ export const zh = {
     autoApprove: "自动放行前缀（初审可批准 + CI 绿 + 全部改动命中才自动合并；留空 = 不放行）",
     autoApproveTooltip:
       "前缀匹配规则：多个前缀用分号隔开；fail-closed，改动文件只要有一个不命中就不会自动合并；* = 全部文件",
-    amTeam: "agent-memory 团队（系统级绑定，随 AI 调用直选注入团队资产）",
-    amTeamTooltip: "展开实时拉取团队列表；留空回退研发组配置",
+    amTeam: "agent-memory 团队（系统级绑定，用于 AI 开发任务 / MR 评审 / 项目级 EGM 等）",
+    amTeamTooltip:
+      "展开实时拉取团队列表；留空回退研发组配置；需求/方案对话不读取此配置，需在对话输入框显式选择",
     amTeamPlaceholder: "留空回退研发组配置",
     amAgent: "agent-memory 专家（可选，指定团队内某专家）",
-    amAgentTooltip: "专家列表随上面的团队加载",
+    amAgentTooltip:
+      "专家列表随上面的团队加载；仅用于 AI 开发相关任务，需求/方案对话需在输入框显式选择",
     amAgentPlaceholder: "留空用团队默认专家",
     savedEgm: "已保存，EGM 文档树任务已提交",
     submittedBootstrap: "已提交 EGM 文档树生成（完成后推分支并开 MR）",
@@ -1089,7 +1091,7 @@ export const zh = {
     reports: "评审报告",
     placeholderReq: "和 AI 讨论需求（AI 可给出完整文档，点「采用为文档」落版本）",
     placeholderPlan: "和 AI 讨论执行方案（plan 模式，多轮可续聊）",
-    senderTip: "团队 / 专家可随时切换，下一轮对话生效；留空用系统/研发组默认",
+    senderTip: "团队 / 专家可随时切换，下一轮对话生效；不选则不使用 AM 团队与专家",
     assets: "团队 / 专家",
     egm: "EGM",
     attach: "上传附件或图片（也可直接粘贴截图）",
@@ -1098,7 +1100,7 @@ export const zh = {
     contextUsed: "已用 {{used}} / {{total}} tokens（{{pct}}%）",
     contextBreakdown: "输入 {{input}} · 缓存读 {{read}} · 缓存写 {{write}} · 输出 {{output}}",
     contextNone: "本会话还没有用量数据，完成一轮回复后显示",
-    teamDefault: "团队：默认",
+    teamDefault: "团队：未选择",
     permMode: "权限模式",
     effortMode: "思考级别",
     effort: {
@@ -1115,7 +1117,7 @@ export const zh = {
       acceptEdits: { label: "自动编辑", desc: "放开文件编辑，可能改动共享基线仓库" },
       bypassPermissions: { label: "跳过权限", desc: "不再询问任何权限，风险最高" },
     },
-    agentDefault: "专家：团队默认",
+    agentDefault: "专家：未选择",
     finalizedBanner: "方案已定稿 · 开发阶段",
     finalizedBannerDesc: "需求与方案不再支持讨论和修改；AI 已开始开发，进度可在「开发任务」页跟踪",
     reviewDrawer: "方案评审报告",

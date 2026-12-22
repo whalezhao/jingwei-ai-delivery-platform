@@ -2,15 +2,37 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 
 import pytest
 from sqlalchemy import select
 
 from vega import rework
-from vega.models import PlanReview, PlanVersion, Requirement, RunnerTask
+from vega.config import get_settings
+from vega.crypto import decrypt
+from vega.models import PlanMessage, PlanReview, PlanVersion, Requirement, RunnerTask
 
 PLAN_TEXT = "说明\n<!-- vega:plan:begin -->\n# 修订方案\n<!-- vega:plan:end -->\n"
+
+
+def _task_headers(task) -> str:
+    env = json.loads(decrypt(get_settings().secret_key, task.secrets))["claude_env"]
+    return env["ANTHROPIC_CUSTOM_HEADERS"]
+
+
+async def _latest_rework_turn(db, req_id: int) -> RunnerTask:
+    task = await db.scalar(
+        select(RunnerTask)
+        .where(
+            RunnerTask.requirement_id == req_id,
+            RunnerTask.type == "plan_turn",
+        )
+        .order_by(RunnerTask.id.desc())
+        .limit(1)
+    )
+    assert task is not None
+    return task
 
 
 @pytest.fixture
@@ -83,6 +105,106 @@ async def test_plan_turn_without_block_stops_the_loop(db, req):
 async def test_non_rework_turn_is_ignored(db, req):
     await db.commit()
     assert not await rework.on_plan_turn_done(db, req, PLAN_TEXT, {})
+
+
+async def test_start_rework_ignores_default_am_when_not_picked(db, seeded, req):
+    """系统/研发组/成员都配了默认绑定，方案对话没显式选 → 返工不带 AM 头。"""
+    proj = seeded["project"]
+    proj.am_team_id = "team-sys"
+    proj.am_agent_id = "agent-sys"
+    await db.commit()
+
+    assert await rework.start_rework(db, req.id, "findings") is True
+    await db.refresh(req)
+    assert req.rework_team_id is None and req.rework_agent_id is None
+    headers = _task_headers(await _latest_rework_turn(db, req.id))
+    assert "x-team-id" not in headers and "x-agent-id" not in headers
+
+
+async def test_start_rework_uses_explicit_plan_pick(db, seeded, req):
+    """方案对话最后一条用户消息显式选了团队+专家 → 返工带同一组 AM 头。"""
+    db.add(
+        PlanMessage(
+            requirement_id=req.id,
+            role="user",
+            mode="plan",
+            team_id="team-p",
+            agent_id="agt-p",
+            content="选专家",
+        )
+    )
+    await db.commit()
+
+    assert await rework.start_rework(db, req.id, "findings") is True
+    await db.refresh(req)
+    assert req.rework_team_id == "team-p" and req.rework_agent_id == "agt-p"
+    headers = _task_headers(await _latest_rework_turn(db, req.id))
+    assert "x-team-id: team-p" in headers and "x-agent-id: agt-p" in headers
+
+
+async def test_on_review_done_refreshes_am_pick_each_round(db, seeded, req):
+    """复审进入下一轮前刷新 rework 团队/专家：显式选则更新，清空则回到 None，不沿用旧值。"""
+    proj = seeded["project"]
+    proj.am_team_id = "team-sys"
+    proj.am_agent_id = "agent-sys"
+    req.status = "confirmed"
+    req.rework_state = "reviewing"
+    req.rework_round = 0
+    req.rework_team_id = "team-stale"
+    req.rework_agent_id = "agt-stale"
+    version = PlanVersion(requirement_id=req.id, version=1, content=PLAN_TEXT)
+    db.add(version)
+    db.add(
+        PlanMessage(
+            requirement_id=req.id,
+            role="user",
+            mode="plan",
+            team_id="team-new",
+            agent_id="agt-new",
+            content="换专家",
+        )
+    )
+    await db.flush()
+    review1 = PlanReview(
+        requirement_id=req.id,
+        plan_version_id=version.id,
+        status="done",
+        findings=[{"title": "阻塞", "severity": "Blocker", "description": "x"}],
+    )
+    db.add(review1)
+    await db.commit()
+    await db.refresh(req)
+    await db.refresh(review1)
+
+    await rework.on_review_done(db, review1)
+    await db.commit()
+    await db.refresh(req)
+    assert req.rework_round == 1 and req.rework_state == "planning"
+    assert req.rework_team_id == "team-new" and req.rework_agent_id == "agt-new"
+    headers = _task_headers(await _latest_rework_turn(db, req.id))
+    assert "x-team-id: team-new" in headers and "x-agent-id: agt-new" in headers
+
+    # 下一轮用户在对话里清空选择：刷新为本轮显式选择（None），不再沿用上一轮
+    req.rework_state = "reviewing"
+    db.add(PlanMessage(requirement_id=req.id, role="user", mode="plan", content="不用专家"))
+    review2 = PlanReview(
+        requirement_id=req.id,
+        plan_version_id=version.id,
+        status="done",
+        findings=[{"title": "阻塞", "severity": "Blocker", "description": "y"}],
+    )
+    db.add(review2)
+    await db.commit()
+    await db.refresh(req)
+    await db.refresh(review2)
+
+    await rework.on_review_done(db, review2)
+    await db.commit()
+    await db.refresh(req)
+    assert req.rework_round == 2 and req.rework_state == "planning"
+    assert req.rework_team_id is None and req.rework_agent_id is None
+    headers = _task_headers(await _latest_rework_turn(db, req.id))
+    assert "x-team-id" not in headers and "x-agent-id" not in headers
 
 
 def test_prompt_restricts_scope_and_keeps_plan_markers():
