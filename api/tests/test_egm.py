@@ -281,6 +281,39 @@ async def test_egm_review_with_report_is_reviewed(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", ["light", "egm"])
+async def test_egm_review_cleans_stale_artifacts_on_retry(tmp_path, monkeypatch, mode):
+    """重启重试复用同一 review-<task_id> 目录：旧报告/旧 findings 必须先清掉。"""
+    runner = Runner(workdir=tmp_path / "home")
+    seen: dict = {}
+    payload = {
+        "requirement_id": 9108,
+        "egm_review_id": 9,
+        "design_md": "# 新方案\n",
+        "review_mode": mode,
+        "claude_env": {},
+    }
+    art = runner._egm_dir(payload, "review-4")
+    (art / "consolidated_review_report.md").write_text("# 上一次评审结论\n", encoding="utf-8")
+    (art / "findings.json").write_text(
+        json.dumps({"verdict": "fail", "blockers": [{"title": "旧阻塞"}]}), encoding="utf-8"
+    )
+    (art / "design.md").write_text("# 旧方案\n", encoding="utf-8")
+
+    # 本轮没有产出任何文件：旧产物不能被当成本轮结论
+    await _fake_claude(monkeypatch, runner, seen)
+    await runner._exec_egm_review(4, payload)
+
+    status, _error, data = seen["result"]
+    assert status == "done"
+    assert data["status"] == "incomplete"
+    assert "上一次评审结论" not in (data["report_md"] or "")
+    assert data.get("findings") is None
+    assert not (art / "consolidated_review_report.md").exists()
+    assert not (art / "findings.json").exists()
+    assert (art / "design.md").read_text(encoding="utf-8") == "# 新方案\n"
+
+
+@pytest.mark.parametrize("mode", ["light", "egm"])
 async def test_egm_review_downloads_requirement_docs(tmp_path, monkeypatch, mode):
     """轻量/EGM 评审都要拿到定稿需求文档：下载落盘、--add-dir 只读可见、提示词给路径。"""
     from types import SimpleNamespace

@@ -19,6 +19,7 @@ from vega.models import (
     GroupMember,
     Person,
     PersonGitlabAccount,
+    PlanReview,
     Requirement,
     RunnerNode,
     RunnerTask,
@@ -375,3 +376,122 @@ async def test_orphan_plan_turn_stays_failed(db):
     )
     assert len(rows) == 1
     assert rows[0].status == "failed" and "runner 重启" in (rows[0].error or "")
+
+
+async def test_orphan_egm_review_requeued_in_place(db):
+    """方案评审中断后原地回队：同一 task 行、plan_review 关联不断，旧 findings 清掉。"""
+    data = await _seed_failed(db)
+    node = await _orphan_node(db)
+    req_id, node_id = data["req"].id, node.id
+    review = PlanReview(
+        requirement_id=req_id,
+        status="running",
+        report_md="上一次残留报告",
+        findings=[{"title": "旧阻塞", "severity": "Blocker"}],
+    )
+    db.add(review)
+    await db.flush()
+    task = RunnerTask(
+        type="egm_review",
+        payload={
+            "requirement_id": req_id,
+            "egm_review_id": review.id,
+            "review_mode": "light",
+        },
+        status="running",
+        requirement_id=req_id,
+        runner_id=node_id,
+        runner_boot_id="boot-old",
+        claimed_at=utcnow(),
+        finished_at=utcnow(),
+        error="旧错误",
+    )
+    db.add(task)
+    await db.flush()
+    review.runner_task_id = task.id
+    await db.commit()
+    task_id, review_id = task.id, review.id
+
+    assert await _fail_orphan_tasks(db, node_id, "boot-new") == 1
+
+    db.expire_all()
+    row = await db.get(RunnerTask, task_id)
+    assert row.status == "queued"
+    assert row.runner_id is None and row.runner_boot_id is None
+    assert row.claimed_at is None and row.finished_at is None and row.error is None
+    assert row.payload["_orphan_retries"] == 1
+    assert row.payload["egm_review_id"] == review_id
+    rev = await db.get(PlanReview, review_id)
+    assert rev.status == "running"
+    assert rev.runner_task_id == task_id
+    # 旧报告/旧 findings 不能留到重跑轮次，避免被当成本轮结论
+    assert rev.report_md is None and rev.findings is None
+    rows = (
+        await db.scalars(
+            select(RunnerTask).where(
+                RunnerTask.requirement_id == req_id,
+                RunnerTask.type == "egm_review",
+            )
+        )
+    ).all()
+    assert [r.id for r in rows] == [task_id]
+
+
+async def test_orphan_egm_review_exhausted_fails_and_notifies(db, monkeypatch):
+    """连续重启超过上限才失败：标 failed、收尾通知，重试次数记在 payload。"""
+    from vega.routers import runner_api
+
+    sent: list[dict] = []
+
+    async def fake_notify(_db, _group, content, *, reason, mention=None):
+        sent.append({"reason": reason, "content": content})
+        return True
+
+    monkeypatch.setattr(runner_api, "notify", fake_notify)
+
+    data = await _seed_failed(db)
+    node = await _orphan_node(db)
+    req_id, node_id = data["req"].id, node.id
+    review = PlanReview(requirement_id=req_id, status="running")
+    db.add(review)
+    await db.flush()
+    task = RunnerTask(
+        type="egm_review",
+        payload={
+            "requirement_id": req_id,
+            "egm_review_id": review.id,
+            "review_mode": "light",
+        },
+        status="running",
+        requirement_id=req_id,
+        runner_id=node_id,
+        runner_boot_id="boot-old",
+        claimed_at=utcnow(),
+    )
+    db.add(task)
+    await db.flush()
+    review.runner_task_id = task.id
+    await db.commit()
+    task_id, review_id = task.id, review.id
+
+    for attempt, boot in enumerate(("boot-1", "boot-2"), start=1):
+        assert await _fail_orphan_tasks(db, node_id, boot) == 1
+        db.expire_all()
+        row = await db.get(RunnerTask, task_id)
+        assert row.status == "queued" and row.payload["_orphan_retries"] == attempt
+        assert (await db.get(PlanReview, review_id)).status == "running"
+        # 模拟新 runner 认领后再次重启
+        row.status = "running"
+        row.runner_id = node_id
+        row.runner_boot_id = boot
+        row.claimed_at = utcnow()
+        await db.commit()
+
+    assert await _fail_orphan_tasks(db, node_id, "boot-3") == 1
+    db.expire_all()
+    row = await db.get(RunnerTask, task_id)
+    assert row.status == "failed" and "runner 重启" in (row.error or "")
+    assert row.payload["_orphan_retries"] == 2
+    rev = await db.get(PlanReview, review_id)
+    assert rev.status == "failed" and "runner 重启" in (rev.report_md or "")
+    assert sent and sent[-1]["reason"] == "egm_review_failed"

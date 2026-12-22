@@ -1669,6 +1669,10 @@ class Runner:
         绝不当成通过。
         """
         art = self._egm_dir(payload, f"review-{task_id}")
+        # runner 重启重试复用同一 task_id 的产物目录：先清空上次中断残留，
+        # 否则旧的 consolidated_review_report.md / findings.json 会被当成本轮结果
+        shutil.rmtree(art)
+        art.mkdir(parents=True, exist_ok=True)
         design = art / "design.md"
         design.write_text(payload.get("design_md") or "", encoding="utf-8")
         doc_paths = await self._docs_paths(payload)

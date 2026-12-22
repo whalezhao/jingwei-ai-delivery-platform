@@ -339,6 +339,8 @@ async def _apply_result(db: AsyncSession, task: RunnerTask, body: TaskResultIn) 
 
 
 _ORPHAN_ERROR = "runner 重启，任务中断，请重试本轮"
+# 方案评审因 runner 重启中断时的自动回队上限：初次 + 最多 2 次重试
+_ORPHAN_REVIEW_RETRY_MAX = 2
 
 
 async def _fail_orphan_tasks(db: AsyncSession, node_id: int, boot_id: str) -> int:
@@ -347,8 +349,11 @@ async def _fail_orphan_tasks(db: AsyncSession, node_id: int, boot_id: str) -> in
     同名 runner 重启会复用同一 node 行，requeue_dead_nodes 按心跳判活扫不到它们。
     认领时把 boot_id 写进任务，这里只挑 boot 不同（或旧版 runner 没写）的任务：
     重复调用幂等，也不会误伤本进程刚认领、正在执行的任务。
-    非开发任务选 failed 而不是重新入队：被打断的轮次没有结果，plan_turn 还可能已经
+    非开发任务默认选 failed 而不是重新入队：被打断的轮次没有结果，plan_turn 还可能已经
     半写了会话，自动重跑会重复烧模型；明确失败让用户决定是否重试更可控。
+    egm_review（Goldfish 方案评审）例外：独立只读 worktree 重跑安全，原地回队
+    （保留同一 runner_task id 供 plan_review.runner_task_id 关联），重试次数记在
+    payload._orphan_retries，超过 _ORPHAN_REVIEW_RETRY_MAX 才标 failed 走现有收尾通知。
     dev_task 可重入：标 failed 后按重试上限走 _dispatch_dev_task 自动重新入队；
     重新入队带 resume=True 且不消耗 retry_count（进程重启属于平台中断，不是任务自身失败），
     runner 端保留现有 worktree/进度继续执行。
@@ -366,7 +371,27 @@ async def _fail_orphan_tasks(db: AsyncSession, node_id: int, boot_id: str) -> in
         return 0
     body = TaskResultIn(status="failed", error=_ORPHAN_ERROR)
     retry_dev_ids: list[int] = []
+    requeued_reviews = 0
     for task in rows:
+        payload = task.payload or {}
+        if task.type == "egm_review":
+            retries = int(payload.get("_orphan_retries") or 0)
+            if retries < _ORPHAN_REVIEW_RETRY_MAX:
+                task.payload = {**payload, "_orphan_retries": retries + 1}
+                task.status = "queued"
+                task.runner_id = None
+                task.runner_boot_id = None
+                task.claimed_at = None
+                task.finished_at = None
+                task.error = None
+                review_id = payload.get("egm_review_id")
+                review = await db.get(PlanReview, review_id) if review_id else None
+                if review:
+                    review.status = "running"
+                    review.report_md = None
+                    review.findings = None
+                requeued_reviews += 1
+                continue
         task.status = "failed"
         task.error = _ORPHAN_ERROR
         task.finished_at = utcnow()
@@ -390,8 +415,8 @@ async def _fail_orphan_tasks(db: AsyncSession, node_id: int, boot_id: str) -> in
         ):
             retried += 1
     log.warning(
-        "runner %s boot %s: failed %d orphan task(s), requeued %d dev task(s)",
-        node_id, boot_id, len(rows), retried,
+        "runner %s boot %s: handled %d orphan task(s), requeued %d egm review(s), requeued %d dev task(s)",
+        node_id, boot_id, len(rows), requeued_reviews, retried,
     )
     return len(rows)
 
