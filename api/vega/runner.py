@@ -135,9 +135,12 @@ LIGHT_REVIEW_PROMPT = """你是资深架构评审，只做一轮设计评审（�
 2. 允许使用只读 Bash（白名单：grep / ls / cat / head / tail / sed -n / wc / find / diff / stat / file / pwd / echo / realpath / 只读 git），
    用 Write/Edit 工具写产物文件；禁止写/改代码、禁止重定向写文件、禁止 `cd ... && git ...`（多仓用 `git -C <仓库路径> git子命令`）、
    尽量不要用 `;`/`&&` 拼多条命令、不要读 `~/.m2` 等仓库外依赖缓存、review 中不要调用 skill-bridge 的 curl。
-3. 找出两类问题：
-   - 阻塞项：不改就不能开工（遗漏的兼容性、错误的接口契约、会出错的数据/状态迁移）
-   - 建议：可以后补（命名、结构、补充测试）
+3. 找出两类问题（阻塞项口径从严收窄，不要把「可以更完善」当作阻塞）：
+   - 阻塞项：仅限不定死就不能开工的契约级问题——跨仓契约/接口不一致（字段名、调用方向、兼容策略）、
+     数据/表结构迁移或状态写入错误、与现网/旧客户端/旧数据的兼容性、安全漏洞、遗漏或违背需求文档的核心功能。
+   - 建议：其余一律归建议，包括伪代码级细节（空指针/边界条件/参数顺序/函数签名/命名/结构/补充测试/
+     性能微调/示例代码写法）；不得计入 blockers，不要因为可以更完善就阻塞。
+   - 修订版方案（rework 版本）评审：只把本轮修订新引入的同类契约级问题列为阻塞项，不重复追细节建议。
 4. 每条写清楚：位置（章节/文件）、问题、为什么、怎么改，尽量一句话说清。
 5. 把结论写到 {art}/consolidated_review_report.md，格式：
 
@@ -163,7 +166,8 @@ EGM_REVIEW_RULES = """[经纬AI研发交付平台无头运行适配]
 4) 检索顺序：优先 code-review-graph 的 MCP 工具（mcp__code-review-graph__*：mcp__code-review-graph__get_minimal_context_tool / mcp__code-review-graph__semantic_search_nodes_tool / mcp__code-review-graph__query_graph_tool / mcp__code-review-graph__get_impact_radius_tool；多仓时传 repo_root=<该仓基线路径>），符号级定位用 LSP；只有 CRG/LSP 报错或明确不可用时才降级 Grep/Glob/Read，并在报告里说明降级原因与未覆盖范围。
 5) 允许使用只读 Bash（白名单：grep / ls / cat / head / tail / sed -n / wc / find / diff / stat / file / pwd / echo / realpath / 只读 git），并用产物目录的 Write/Edit 写报告；禁止写/改代码、禁止重定向写文件、禁止 `cd ... && git ...`（多仓用 `git -C <仓库路径> git子命令`）、尽量不要用 `;`/`&&` 拼多条命令、不要读 `~/.m2` 等仓库外依赖缓存、review 中不要调用 skill-bridge 的 curl。
 6) 最后必须产出 consolidated_review_report.md（写在产物目录）。
-7) 任何评委读不到 persona / 标准 / 上下文时，按 EGM 规则如实报「未完成评审」，不要编造结论。"""
+7) 任何评委读不到 persona / 标准 / 上下文时，按 EGM 规则如实报「未完成评审」，不要编造结论。
+8) 阻塞项口径（覆盖 preset 的默认分级）：阻塞项仅限「跨仓契约/接口不一致、数据/表结构迁移或状态写入错误、与现网/旧客户端/旧数据的兼容性、安全漏洞、遗漏或违背需求文档的核心功能」这类不定死就不能开工的问题；伪代码级细节（空指针/边界条件/参数顺序/函数签名/命名/结构/补充测试/性能微调/示例代码写法）一律列为建议，不得计入阻塞项，不要因为可以更完善就阻塞。修订版方案（rework 版本）评审时，只把本轮修订新引入的同类契约级问题列为阻塞项，不重复追细节建议。报告仍需分别列出阻塞项（blocking）与建议（suggestions）。"""
 
 EGM_DRIFT_RULES = """[经纬AI研发交付平台无头运行适配]
 1) 设计文档目录：{target}。代码库当前检出在 {repo}，设计里的文件/符号都在这个目录下找。

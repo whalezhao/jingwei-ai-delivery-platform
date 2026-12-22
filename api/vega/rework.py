@@ -37,7 +37,9 @@ from .queue import enqueue
 
 log = logging.getLogger(__name__)
 
-MAX_ROUNDS = 2
+MAX_ROUNDS = 2  # MR 初审判 modify → 方案返工的最大轮次
+# 方案评审链路自动「修订→复审」最多 1 轮：复审仍有阻塞项就停下转人工，不再自动派下一轮
+PLAN_REVIEW_MAX_ROUNDS = 1
 _PLAN_BLOCK = re.compile(
     r"<!--\s*vega:plan:begin\s*-->(.*?)<!--\s*vega:plan:end\s*-->", re.DOTALL
 )
@@ -116,9 +118,30 @@ async def _enqueue_rework_turn(db: AsyncSession, req: Requirement, prompt: str) 
     )
 
 
-def _prompt(req: Requirement, findings: str) -> str:
-    return f"""你是这个需求的技术方案负责人。上一版方案已经实现并提交，但 MR 评审
-判定不可通过。请基于下面列出的评审问题出一份**修订版方案**。
+def _prompt(req: Requirement, findings: str, *, source: str = "mr") -> str:
+    if source == "plan":
+        opening = (
+            "你是这个需求的技术方案负责人。上一版方案在方案评审中收到阻塞项，"
+            "请基于下面列出的评审结论出一份**修订版方案**。"
+        )
+        reqs = """1. 只修列出的阻塞项；评审建议可一并采纳，但不要扩大改写范围。
+2. 禁止顺带重构、全量补测、拆大函数或借修订扩大范围。
+3. 每条阻塞项必须逐条回应怎么改+涉及文件+验证方式。
+4. 修订后的完整方案必须放在 `<!-- vega:plan:begin -->` 与 `<!-- vega:plan:end -->` 之间，
+   平台会用它自动成版并送评审复审。
+5. 涉及契约/迁移的结论必须依据代码库现网实现核对，不得假设。"""
+    else:
+        opening = (
+            "你是这个需求的技术方案负责人。上一版方案已经实现并提交，但 MR 评审\n"
+            "判定不可通过。请基于下面列出的评审问题出一份**修订版方案**。"
+        )
+        reqs = """1. 你只修复下面列出的评审问题；评审未提到的方案内容保持不变。
+2. 禁止顺带重构、全量补测、拆大函数或为了降低 CRG 指标扩大范围。
+3. 每条阻塞项必须逐条回应怎么改+涉及文件+验证方式。
+4. 修订后的完整方案必须放在 `<!-- vega:plan:begin -->` 与 `<!-- vega:plan:end -->` 之间，
+   平台会用它自动成版并送 Goldfish 复审。
+5. 声称已落地/保留的改动必须指出所在分支/commit 或文件证据；不得假设。"""
+    return f"""{opening}
 
 ## 需求
 {req.code}《{req.title}》
@@ -130,12 +153,7 @@ def _prompt(req: Requirement, findings: str) -> str:
 {findings}
 
 要求：
-1. 你只修复下面列出的评审问题；评审未提到的方案内容保持不变。
-2. 禁止顺带重构、全量补测、拆大函数或为了降低 CRG 指标扩大范围。
-3. 每条阻塞项必须逐条回应怎么改+涉及文件+验证方式。
-4. 修订后的完整方案必须放在 `<!-- vega:plan:begin -->` 与 `<!-- vega:plan:end -->` 之间，
-   平台会用它自动成版并送 Goldfish 复审。
-5. 声称已落地/保留的改动必须指出所在分支/commit 或文件证据；不得假设。
+{reqs}
 """
 
 
@@ -374,12 +392,14 @@ async def on_review_done(db: AsyncSession, review: PlanReview) -> None:
         await db.commit()
         return
     n = review.blocker_count
-    if req.rework_round < MAX_ROUNDS:
+    if req.rework_round < PLAN_REVIEW_MAX_ROUNDS:
         req.rework_round += 1
         req.rework_state = "planning"
         # 每轮返工前按最新方案讨论显式选择刷新，避免沿用上一轮的旧团队/专家
         req.rework_team_id, req.rework_agent_id = await _plan_expert(db, req)
-        await _enqueue_rework_turn(db, req, _prompt(req, _review_findings_text(review)))
+        await _enqueue_rework_turn(
+            db, req, _prompt(req, _review_findings_text(review), source="plan")
+        )
         await _notify(
             db,
             req,
@@ -392,7 +412,8 @@ async def on_review_done(db: AsyncSession, review: PlanReview) -> None:
     await _notify(
         db,
         req,
-        f"⚠️ 返工次数已用尽：仍有 {n} 个阻塞项，已停止自动派发，请人工处理",
-        f"已到 {MAX_ROUNDS} 轮修订上限，请人工处理阻塞项后再定稿。",
+        f"⚠️ 方案评审仍有 {n} 个阻塞项，已达自动修订上限，请人工处理或管理员强制定稿",
+        f"已达自动修订上限（最多 {PLAN_REVIEW_MAX_ROUNDS} 轮自动修订），"
+        "已停止自动派发下一轮修订；请人工处理阻塞项后重新定稿，或由管理员强制定稿。",
     )
     await db.commit()

@@ -142,8 +142,8 @@ async def test_start_rework_uses_explicit_plan_pick(db, seeded, req):
     assert "x-team-id: team-p" in headers and "x-agent-id: agt-p" in headers
 
 
-async def test_on_review_done_refreshes_am_pick_each_round(db, seeded, req):
-    """复审进入下一轮前刷新 rework 团队/专家：显式选则更新，清空则回到 None，不沿用旧值。"""
+async def test_on_review_done_refreshes_am_pick_before_auto_rework(db, seeded, req):
+    """进入自动修订轮前刷新 rework 团队/专家，不沿用上一轮旧值；复审再阻塞则停止自动循环。"""
     proj = seeded["project"]
     proj.am_team_id = "team-sys"
     proj.am_agent_id = "agent-sys"
@@ -181,10 +181,18 @@ async def test_on_review_done_refreshes_am_pick_each_round(db, seeded, req):
     await db.refresh(req)
     assert req.rework_round == 1 and req.rework_state == "planning"
     assert req.rework_team_id == "team-new" and req.rework_agent_id == "agt-new"
+    turns = (
+        await db.scalars(
+            select(RunnerTask).where(
+                RunnerTask.requirement_id == req.id, RunnerTask.type == "plan_turn"
+            )
+        )
+    ).all()
+    assert len(turns) == 1
     headers = _task_headers(await _latest_rework_turn(db, req.id))
     assert "x-team-id: team-new" in headers and "x-agent-id: agt-new" in headers
 
-    # 下一轮用户在对话里清空选择：刷新为本轮显式选择（None），不再沿用上一轮
+    # 复审再阻塞：已达自动修订上限，停止自动循环，不再派下一轮
     req.rework_state = "reviewing"
     db.add(PlanMessage(requirement_id=req.id, role="user", mode="plan", content="不用专家"))
     review2 = PlanReview(
@@ -201,10 +209,15 @@ async def test_on_review_done_refreshes_am_pick_each_round(db, seeded, req):
     await rework.on_review_done(db, review2)
     await db.commit()
     await db.refresh(req)
-    assert req.rework_round == 2 and req.rework_state == "planning"
-    assert req.rework_team_id is None and req.rework_agent_id is None
-    headers = _task_headers(await _latest_rework_turn(db, req.id))
-    assert "x-team-id" not in headers and "x-agent-id" not in headers
+    assert req.rework_round == 1 and req.rework_state == "blocked"
+    turns = (
+        await db.scalars(
+            select(RunnerTask).where(
+                RunnerTask.requirement_id == req.id, RunnerTask.type == "plan_turn"
+            )
+        )
+    ).all()
+    assert len(turns) == 1
 
 
 def test_prompt_restricts_scope_and_keeps_plan_markers():
@@ -214,9 +227,15 @@ def test_prompt_restricts_scope_and_keeps_plan_markers():
         plan_md = "# 上一版"
 
     prompt = rework._prompt(_Req(), "- [high] api/x.py:3 (本轮引入) 空指针")
-    assert "只修复" in prompt
+    assert "只修复" in prompt and "MR 评审" in prompt
     for kw in ("禁止顺带重构", "全量补测", "拆大函数"):
         assert kw in prompt
     assert "涉及文件" in prompt and "验证方式" in prompt
     assert "<!-- vega:plan:begin -->" in prompt and "<!-- vega:plan:end -->" in prompt
     assert "REQ-1" in prompt and "返工约束" in prompt and "# 上一版" in prompt
+
+    plan_prompt = rework._prompt(_Req(), "## 阻塞项\n- 契约不一致", source="plan")
+    assert "方案评审" in plan_prompt and "MR 评审" not in plan_prompt
+    assert "只修列出的阻塞项；评审建议可一并采纳，但不要扩大改写范围" in plan_prompt
+    assert "<!-- vega:plan:begin -->" in plan_prompt
+    assert "REQ-1" in plan_prompt and "# 上一版" in plan_prompt

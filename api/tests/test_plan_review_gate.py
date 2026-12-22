@@ -315,7 +315,7 @@ async def test_on_review_done_max_round_blocks_without_task(db, seeded, gate_cle
         gate_cleanup,
         status="confirmed",
         rework_state="reviewing",
-        round_no=rework.MAX_ROUNDS,
+        round_no=rework.PLAN_REVIEW_MAX_ROUNDS,
     )
     await db.flush()
     version = PlanVersion(requirement_id=req.id, version=1, content=PLAN_PASS)
@@ -359,7 +359,97 @@ async def test_on_review_done_max_round_blocks_without_task(db, seeded, gate_cle
             )
         ).all()
     )
-    assert logs and "返工次数已用尽：仍有 3 个阻塞项，已停止自动派发，请人工处理" in logs[-1].content
+    assert logs and "方案评审仍有 3 个阻塞项，已达自动修订上限，请人工处理或管理员强制定稿" in logs[-1].content
+    assert "停" in logs[-1].content or "上限" in logs[-1].content
+
+
+async def test_plan_review_chain_allows_only_one_auto_rework_round(db, seeded, gate_cleanup):
+    """首次阻塞 → 自动修订 1 轮 → 复审再阻塞 → 停止自动循环并通知。"""
+    req = await _rework_req(db, seeded, gate_cleanup, status="confirmed", rework_state="reviewing")
+    await db.flush()
+    version = PlanVersion(requirement_id=req.id, version=1, content=PLAN_PASS)
+    db.add(version)
+    await db.flush()
+    review1 = PlanReview(
+        requirement_id=req.id,
+        plan_version_id=version.id,
+        status="done",
+        findings=BLOCKERS[:1],
+        report_md="## 阻塞项\n- 契约不一致",
+    )
+    db.add(review1)
+    await db.commit()
+    await db.refresh(req)
+    await db.refresh(review1)
+
+    await rework.on_review_done(db, review1)
+    await db.commit()
+    await db.refresh(req)
+    assert req.rework_round == 1 and req.rework_state == "planning"
+    turns = list(
+        (
+            await db.scalars(
+                select(RunnerTask).where(
+                    RunnerTask.requirement_id == req.id, RunnerTask.type == "plan_turn"
+                )
+            )
+        ).all()
+    )
+    assert len(turns) == 1 and turns[0].payload["rework_round"] == 1
+
+    # 修订轮产出方案块 → 自动成版并送复审
+    assert await rework.on_plan_turn_done(
+        db, req, PLAN_PASS.join(["<!-- vega:plan:begin -->\n", "\n<!-- vega:plan:end -->"]),
+        {"rework": True},
+    )
+    await db.commit()
+    await db.refresh(req)
+    assert req.rework_state == "reviewing"
+    version2 = await db.scalar(
+        select(PlanVersion)
+        .where(PlanVersion.requirement_id == req.id, PlanVersion.version == 2)
+    )
+    assert version2 is not None
+
+    # 复审仍有阻塞：停止自动循环，不再派下一轮修订
+    review2 = PlanReview(
+        requirement_id=req.id,
+        plan_version_id=version2.id,
+        status="done",
+        findings=BLOCKERS,
+        report_md="## 阻塞项\n- 阻塞 1",
+    )
+    db.add(review2)
+    await db.commit()
+    await db.refresh(review2)
+
+    await rework.on_review_done(db, review2)
+    await db.commit()
+    await db.refresh(req)
+    assert req.rework_round == 1 and req.rework_state == "blocked"
+    turns = list(
+        (
+            await db.scalars(
+                select(RunnerTask).where(
+                    RunnerTask.requirement_id == req.id, RunnerTask.type == "plan_turn"
+                )
+            )
+        ).all()
+    )
+    assert len(turns) == 1
+    logs = list(
+        (
+            await db.scalars(
+                select(NotifyLog)
+                .where(
+                    NotifyLog.group_id == seeded["group"].id,
+                    NotifyLog.reason == "plan_rework",
+                )
+                .order_by(NotifyLog.id)
+            )
+        ).all()
+    )
+    assert "方案评审仍有 3 个阻塞项，已达自动修订上限，请人工处理或管理员强制定稿" in logs[-1].content
 
 
 async def test_on_review_done_pass_dispatches_and_notifies(client, db, seeded, gate_cleanup):

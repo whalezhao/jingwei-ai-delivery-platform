@@ -140,6 +140,14 @@ def test_light_review_prompt_prefers_crg_lsp_and_restricts_bash():
         "git -C",
         "~/.m2",
         "skill-bridge",
+        "跨仓契约/接口不一致",
+        "数据/表结构迁移或状态写入错误",
+        "安全漏洞",
+        "伪代码级细节",
+        "空指针/边界条件/参数顺序/函数签名",
+        "不得计入 blockers",
+        "修订版方案（rework 版本）评审",
+        "只把本轮修订新引入的同类契约级问题列为阻塞项",
     ):
         assert kw in text, kw
 
@@ -160,5 +168,13 @@ def test_egm_review_rules_prefer_crg_lsp_and_restrict_bash():
         "git -C",
         "~/.m2",
         "skill-bridge",
+        "覆盖 preset 的默认分级",
+        "跨仓契约/接口不一致",
+        "数据/表结构迁移或状态写入错误",
+        "安全漏洞",
+        "伪代码级细节",
+        "不得计入阻塞项",
+        "修订版方案（rework 版本）评审",
+        "阻塞项（blocking）与建议（suggestions）",
     ):
         assert kw in text, kw
