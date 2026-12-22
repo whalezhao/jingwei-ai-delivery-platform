@@ -122,12 +122,19 @@ LIGHT_REVIEW_PROMPT = """你是资深架构评审，只做一轮设计评审（�
 {baseline}
 
 要求：
-1. 先用 Read 读设计文档；需要核对实现时，用 Read/Grep 看下面列出的各仓检出目录：
+1. 先读设计文档；需要核对实现时按以下顺序检索（代码库只读：不要修改、不要 commit、不要 push）：
+   1) 优先用 code-review-graph 的 MCP 工具（mcp__code-review-graph__*）：
+      mcp__code-review-graph__get_minimal_context_tool / mcp__code-review-graph__semantic_search_nodes_tool / mcp__code-review-graph__query_graph_tool / mcp__code-review-graph__get_impact_radius_tool；
+      多仓时调用必须传 repo_root=<该仓基线路径>，每个关联仓都要查，不能只看主仓；
+   2) 符号级定位（定义/引用/类型）用 LSP；
+   3) 只有 CRG/LSP 报错或明确不可用时，才降级用 Grep/Glob/Read，并在报告里说明降级原因与未覆盖范围。
+   仓库检出目录：
 {repo}
-   代码库只读：不要修改、不要 commit、不要 push。
    设计跨多个仓库时，逐个仓核对实现，并检查「接口契约」在各仓之间是否一致
    （字段名、调用方向、兼容策略）；只核对了部分仓的结论要标注未核实。
-2. 只使用 Read/Grep/Glob/LS 读代码，用 Write/Edit 工具写产物文件；不要使用 Bash（无头评审环境不提供 Bash 写权限，重定向写文件会被拒）。
+2. 允许使用只读 Bash（白名单：grep / ls / cat / head / tail / sed -n / wc / find / diff / stat / file / pwd / echo / realpath / 只读 git），
+   用 Write/Edit 工具写产物文件；禁止写/改代码、禁止重定向写文件、禁止 `cd ... && git ...`（多仓用 `git -C <仓库路径> git子命令`）、
+   尽量不要用 `;`/`&&` 拼多条命令、不要读 `~/.m2` 等仓库外依赖缓存、review 中不要调用 skill-bridge 的 curl。
 3. 找出两类问题：
    - 阻塞项：不改就不能开工（遗漏的兼容性、错误的接口契约、会出错的数据/状态迁移）
    - 建议：可以后补（命名、结构、补充测试）
@@ -153,9 +160,10 @@ EGM_REVIEW_RULES = """[经纬AI研发交付平台无头运行适配]
    设计跨多个仓库时，每个仓都要核对其中的改动点，并检查「接口契约」在各仓之间是否一致
    （字段名、调用方向、兼容策略）；只核对了部分仓的结论要标注未核实。
 3) 所有报告写到产物目录 {art}，不要写进代码库；代码库只读，不要修改、不要 commit、不要 push。
-4) 只用 Read/Grep/Glob/LS 与产物目录的 Write/Edit 工具；不要使用 Bash（无头评审环境不提供 Bash 写权限）。
-5) 最后必须产出 consolidated_review_report.md（写在产物目录）。
-6) 任何评委读不到 persona / 标准 / 上下文时，按 EGM 规则如实报「未完成评审」，不要编造结论。"""
+4) 检索顺序：优先 code-review-graph 的 MCP 工具（mcp__code-review-graph__*：mcp__code-review-graph__get_minimal_context_tool / mcp__code-review-graph__semantic_search_nodes_tool / mcp__code-review-graph__query_graph_tool / mcp__code-review-graph__get_impact_radius_tool；多仓时传 repo_root=<该仓基线路径>），符号级定位用 LSP；只有 CRG/LSP 报错或明确不可用时才降级 Grep/Glob/Read，并在报告里说明降级原因与未覆盖范围。
+5) 允许使用只读 Bash（白名单：grep / ls / cat / head / tail / sed -n / wc / find / diff / stat / file / pwd / echo / realpath / 只读 git），并用产物目录的 Write/Edit 写报告；禁止写/改代码、禁止重定向写文件、禁止 `cd ... && git ...`（多仓用 `git -C <仓库路径> git子命令`）、尽量不要用 `;`/`&&` 拼多条命令、不要读 `~/.m2` 等仓库外依赖缓存、review 中不要调用 skill-bridge 的 curl。
+6) 最后必须产出 consolidated_review_report.md（写在产物目录）。
+7) 任何评委读不到 persona / 标准 / 上下文时，按 EGM 规则如实报「未完成评审」，不要编造结论。"""
 
 EGM_DRIFT_RULES = """[经纬AI研发交付平台无头运行适配]
 1) 设计文档目录：{target}。代码库当前检出在 {repo}，设计里的文件/符号都在这个目录下找。

@@ -49,7 +49,7 @@ def test_egm_args_are_shaped_for_the_skills():
         assert plugin in [args[i + 1] for i, a in enumerate(args) if a == "--add-dir"]
         assert any("EGM artifact directory:" in a for a in args)
 
-    # 方案轮放开 git 只读（查历史/跨分支），评审与项目任务不开
+    # 方案轮放开 git 只读（查历史/跨分支）；项目任务仍不开
     assert "Bash(git log *)" in _tools(egm_plan_args("sid", False, "/tmp/art"))
     # AM proxy 注入的技能/知识检索通道同样是 Bash curl，不放行会被反复拒绝
     egm_tools = _tools(egm_plan_args("sid", False, "/tmp/art"))

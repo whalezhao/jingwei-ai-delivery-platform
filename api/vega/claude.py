@@ -82,6 +82,30 @@ _GIT_READ = ",".join(
     ]
 )
 
+# 评审/方案只读场景的基础 Bash 白名单：无头会话里不在白名单的复合命令会被权限
+# 审批直接拒绝并空耗轮次。只放只读基础命令与 _GIT_READ；不放 cd（改用 git -C）、
+# curl、tee 及能写文件的命令，sed 只允许 -n 打印（拒绝 -i）。重定向写文件靠提示词禁止。
+_READONLY_BASH = ",".join(
+    [
+        *_GIT_READ.split(","),
+        "Bash(grep *)",
+        "Bash(ls *)",
+        "Bash(ls)",
+        "Bash(cat *)",
+        "Bash(head *)",
+        "Bash(tail *)",
+        "Bash(sed -n *)",
+        "Bash(wc *)",
+        "Bash(find *)",
+        "Bash(diff *)",
+        "Bash(stat *)",
+        "Bash(file *)",
+        "Bash(pwd)",
+        "Bash(echo *)",
+        "Bash(realpath *)",
+    ]
+)
+
 # 方案讨论只放行 CRG 的只读工具；建图/重构/写操作一律不给
 _CRG_READ_TOOLS = ",".join(
     f"mcp__code-review-graph__{name}"
@@ -523,7 +547,7 @@ def egm_plan_args(
     与 plan_args 的差别只有两处，但都是硬需求：要开子代理（六视角、评委），
     且要能写产物文件——而 --permission-mode plan 禁写，draft 会写不出 design_draft.md。
     所以这里不用 plan 模式，改用「默认模式 + 白名单」：读不限，写只给产物目录，
-    Bash 仅留 memory-bridge 检索。基线仓库依旧不可写，越界写由 runner 的
+    Bash 仅留只读基础命令/只读 git 与 memory-bridge 检索。基线仓库依旧不可写，越界写由 runner 的
     git status 断言兜底。
     """
     flag = "--resume" if resume else "--session-id"
@@ -541,7 +565,7 @@ def egm_plan_args(
                 "LSP",
                 "Agent",
                 _CRG_READ_TOOLS,
-                _GIT_READ,
+                _READONLY_BASH,
                 f"Write({art}/**)",
                 f"Edit({art}/**)",
                 # 与 plan_args 同理：proxy 注入的检索通道都用 Bash curl
@@ -577,7 +601,7 @@ def egm_review_args(
     artifact_dir: str,
     extra_dirs: list[str] | None = None,
 ) -> list[str]:
-    """Goldfish 评审：只读 + 子代理，不碰仓库、不跑命令。
+    """Goldfish 评审：只读 + 子代理，不写仓库，Bash 仅限只读白名单。
 
     写权限只给产物目录 —— 主编排要落 consolidated_review_report.md；
     评委本身在 EGM 里是只读角色，子代理继承同一白名单，但至少改不到源码与基线。
@@ -587,7 +611,7 @@ def egm_review_args(
     art = _rule_path(artifact_dir)
     return [
         "--allowedTools",
-        f"Read,Grep,Glob,LS,LSP,Agent,{_CRG_READ_TOOLS},Write({art}/**),Edit({art}/**)",
+        f"Read,Grep,Glob,LS,LSP,Agent,{_CRG_READ_TOOLS},{_READONLY_BASH},Write({art}/**),Edit({art}/**)",
         *_SETTING_SOURCES,
         "--append-system-prompt",
         f"EGM artifact directory: {artifact_dir.rstrip('/')}\n{_CRG_PROMPT}",
@@ -619,7 +643,7 @@ def light_review_args(
     art = _rule_path(artifact_dir)
     return [
         "--allowedTools",
-        f"Read,Grep,Glob,LS,LSP,{_CRG_READ_TOOLS},Write({art}/**),Edit({art}/**)",
+        f"Read,Grep,Glob,LS,LSP,{_CRG_READ_TOOLS},{_READONLY_BASH},Write({art}/**),Edit({art}/**)",
         *_SETTING_SOURCES,
         "--append-system-prompt",
         f"EGM artifact directory: {artifact_dir.rstrip('/')}\n{_CRG_PROMPT}",
@@ -627,7 +651,7 @@ def light_review_args(
         artifact_dir.rstrip("/"),
         *[x for d in (extra_dirs or []) for x in ("--add-dir", d)],
         "--max-turns",
-        "50",
+        "80",
         "--session-id",
         session_id,
     ]
