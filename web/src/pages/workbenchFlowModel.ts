@@ -191,10 +191,11 @@ export function isMultiRepo(r: Req): boolean {
   return reqSystems(r).length > 1;
 }
 
-/** 工作台实际展示的关联仓：定稿后或已有任务时，只留有任务或方案标为 change 的仓；
- *  定稿前且无任务保持全部关联仓（返工行 tasksOnly 只留本轮有任务的仓）。 */
+/** 工作台实际展示的关联仓：定稿后 no_change 仓即使有历史任务也隐藏；其余定稿后或已有任务时，
+ *  只留有任务或方案标为 change 的仓；定稿前且无任务保持全部关联仓（返工行只留本轮有任务的仓）。 */
 export function visibleSystems(r: Req, tasks: Task[] = r.tasks, tasksOnly = false): Sys[] {
-  const systems = reqSystems(r);
+  let systems = reqSystems(r);
+  if (r.plan_final) systems = systems.filter((sys) => sys.scope !== "no_change");
   if (tasksOnly) return systems.filter((sys) => tasks.some((t) => taskSysId(t, r) === sys.id));
   if (!r.plan_final && !r.tasks.length) return systems;
   return systems.filter(
@@ -334,6 +335,8 @@ export function sysStages(r: Req, sys: Sys, tasks: Task[]): { key: NodeKey; stat
 /** 多仓需求的阶段状态：分叉列取各仓聚合，测试/通知/文档/方案仍是共享节点。 */
 export function multiStages(r: Req, tasks: Task[]): { key: NodeKey; state: St }[] {
   const systems = visibleSystems(r, tasks);
+  const visibleIds = new Set(systems.map((sys) => sys.id));
+  const visibleTasks = tasks.filter((t) => visibleIds.has(taskSysId(t, r)));
   const keys = nodeKeys(r);
   const state: Record<string, St> = { plan: r.plan_final ? "ok" : "live" };
   state.plan_review = planReviewState(r);
@@ -342,12 +345,12 @@ export function multiStages(r: Req, tasks: Task[]): { key: NodeKey; state: St }[
     const laneStates = systems
       .filter((sys) => sysForkKeys(sys).includes(key))
       .map((sys) => {
-        const sysTasks = tasks.filter((t) => taskSysId(t, r) === sys.id);
+        const sysTasks = visibleTasks.filter((t) => taskSysId(t, r) === sys.id);
         return sysStages(r, sys, sysTasks).find((s) => s.key === key)?.state || "idle";
       });
     state[key] = aggregateStates(laneStates);
   }
-  const open = tasks.filter((task) => !task.outcome && task.status !== "failed");
+  const open = visibleTasks.filter((task) => !task.outcome && task.status !== "failed");
   if (r.plan_final && open.length) {
     const atNotify = open.filter((task) => taskStage(task, r, taskSys(task, r)) === "notify");
     if (atNotify.length) state.notify = atNotify.some(taskBad) ? "bad" : "live";
@@ -383,8 +386,10 @@ export function multiStageCut(
   stages: { key: NodeKey; state: St }[],
 ): number {
   const keys = stages.map((s) => s.key);
+  const visibleIds = new Set(visibleSystems(r, tasks).map((sys) => sys.id));
   let cut = -1;
   for (const task of tasks) {
+    if (!visibleIds.has(taskSysId(task, r))) continue;
     const sys = taskSys(task, r);
     if (!sys) continue;
     const key = taskLaneStage(task, r, sys);
