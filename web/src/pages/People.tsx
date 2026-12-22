@@ -196,14 +196,13 @@ export default function People() {
     // 空 key 不提交，避免把已有配置清掉
     for (const k of ["password", "llm_api_key", "am_user_key"])
       if (!body[k]) delete body[k];
-    // 非管理员：登录名/管理员标记/角色/重置密码都不许改（表单回传的是只读值，不是修改意图）
+    // 非管理员：登录名/管理员标记/重置密码不许改（表单回传的是只读值，不是修改意图）；角色可以改
     if (!isAdmin())
       for (const k of [
         "is_admin",
         "username",
         "gitlab_username",
         "password",
-        "roles",
       ])
         delete body[k];
     setSaving(true);

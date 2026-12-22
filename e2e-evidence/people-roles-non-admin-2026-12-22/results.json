@@ -1,0 +1,70 @@
+{
+  "generatedAt": "2026-12-22T06:32:19.809Z",
+  "api": "http://127.0.0.1:8180",
+  "web": "http://127.0.0.1:5173",
+  "seeded": {
+    "api_user": {
+      "id": 6,
+      "username": "apiroles_mxybtq3k"
+    },
+    "ui_user": {
+      "id": 7,
+      "username": "uiroles_mxybtq3k"
+    }
+  },
+  "apiChecks": {
+    "non_admin_roles_put": {
+      "status": 200,
+      "roles": [
+        "product",
+        "dev"
+      ]
+    },
+    "non_admin_roles_persisted": {
+      "list_roles": [
+        "product",
+        "dev"
+      ],
+      "relogin_roles": [
+        "product",
+        "dev"
+      ]
+    },
+    "non_admin_is_admin_put": {
+      "status": 403,
+      "detail": "无权修改该字段"
+    },
+    "non_admin_username_put": {
+      "status": 403,
+      "detail": "无权修改该字段"
+    },
+    "admin_roles_put": {
+      "status": 200,
+      "roles": [
+        "qa",
+        "product"
+      ]
+    }
+  },
+  "uiChecks": {
+    "row_before": "E2E界面改角色\n\tuiroles_mxybtq3k\tuiroles_mxybtq3k\t\t未绑定\t—\t\n开发\n\t—\t\n\t",
+    "chips_before_edit": [
+      "Remove 开发"
+    ],
+    "chips_after_edit": [
+      "Remove 产品"
+    ],
+    "put_status": 200,
+    "put_roles": [
+      "product"
+    ],
+    "row_after_save": "E2E界面改角色\n\tuiroles_mxybtq3k\tuiroles_mxybtq3k\t\t未绑定\t—\t\n产品\n\t—\t\n\t",
+    "chips_reopened": [
+      "Remove 产品"
+    ],
+    "persisted_roles": [
+      "product"
+    ],
+    "page_errors": []
+  }
+}

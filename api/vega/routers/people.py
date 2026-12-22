@@ -104,9 +104,8 @@ async def update_person(
     if not me.is_admin and me.id != person_id:
         raise HTTPException(403, "只能改自己")
     if not me.is_admin:
-        # 自己能改：姓名/邮箱/头像/LLM 配置/am key。登录名是身份匹配与登录依据、
+        # 自己能改：姓名/邮箱/头像/LLM 配置/am key/角色。登录名是身份匹配与登录依据、
         # octo 绑定决定通知去向、管理员标记是权限，都只能管理员动；
-        # 角色决定认领权限（产品/开发），自己改等于给自己提权，也只能管理员动。
         # 改密码必须走 /api/auth/password（校验旧密码），这里不带旧密码就能改会有绕过。
         # 判「真的改了」而不是「提交了」：前端回传整份表单时 disabled 的登录名和
         # is_admin 也在里面，按提交与否拒绝会让普通用户连姓名都改不了。
@@ -114,8 +113,6 @@ async def update_person(
         for k in ("is_admin", "octo_uid", "gitlab_username", "username"):
             if k in data and data[k] is not None and data[k] != getattr(person, k):
                 raise HTTPException(403, "无权修改该字段")
-        if data.get("roles") is not None and list(data["roles"]) != list(person.roles or []):
-            raise HTTPException(403, "无权修改角色")
         if body.password:
             raise HTTPException(403, "修改密码请走修改密码接口（需校验旧密码）")
     _apply(body, person)

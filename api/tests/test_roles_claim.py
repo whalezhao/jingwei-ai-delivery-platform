@@ -247,8 +247,8 @@ async def test_unfinalize_returns_claim_to_proposer(client, db, seeded):
     assert (await client.get(f"/api/requirements/{req_id}")).status_code == 200
 
 
-async def test_roles_admin_only_and_login_carries_them(admin_client, client, db):
-    """角色只能管理员改（自己改等于给自己提权），登录返回角色供前端判断认领资格。"""
+async def test_roles_update_and_admin_fields_locked(admin_client, client, db):
+    """角色可由本人修改并持久化；管理员字段非管理员仍不可改。登录返回角色供前端判断认领资格。"""
     r = await admin_client.post(
         "/api/people", json={"name": "角色甲", "gitlab_username": "role-a", "password": "pw", "roles": ["product", "dev", "dev"]}
     )
@@ -262,9 +262,31 @@ async def test_roles_admin_only_and_login_carries_them(admin_client, client, db)
 
     pid = (await client.get("/api/people")).json()
     me = next(p for p in pid if p["gitlab_username"] == "role-a")
-    assert (await client.put(f"/api/people/{me['id']}", json={"roles": ["pm", "dev"]})).status_code == 403
+
+    # 非管理员改自己的角色：200 且落库，重新登录拿到新角色
+    r = await client.put(f"/api/people/{me['id']}", json={"roles": ["pm", "dev"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["roles"] == ["pm", "dev"]
+    db.expire_all()
+    assert (await db.get(Person, me["id"])).roles == ["pm", "dev"]
+    r = await client.post("/api/auth/login", json={"username": "role-a", "password": "pw"})
+    assert r.json()["roles"] == ["pm", "dev"]
+
     # 回传原样不算修改（前端提交整份表单）
-    assert (await client.put(f"/api/people/{me['id']}", json={"name": "角色甲", "roles": ["product", "dev"]})).status_code == 200
+    assert (await client.put(f"/api/people/{me['id']}", json={"name": "角色甲", "roles": ["pm", "dev"]})).status_code == 200
+
+    # 管理员字段仍只有管理员能改
+    for payload in (
+        {"is_admin": True},
+        {"username": "hacked"},
+        {"gitlab_username": "hacked"},
+        {"octo_uid": "hacked"},
+        {"password": "newpw"},
+    ):
+        assert (await client.put(f"/api/people/{me['id']}", json=payload)).status_code == 403
+    db.expire_all()
+    row = await db.get(Person, me["id"])
+    assert row.is_admin is False and row.username == "role-a" and row.gitlab_username == "role-a"
 
     # 非法角色值挡在写库前
     assert (await admin_client.put(f"/api/people/{me['id']}", json={"roles": ["boss"]})).status_code == 422
