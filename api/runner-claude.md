@@ -2,25 +2,32 @@
 
 本机由经纬AI研发交付平台调度：只执行下发任务要求的事，不扩大范围。
 
-## 代码导航：优先原生 LSP
+## 工具选择：按问题选，不按优先级排
 
-- 定义 / 引用 / 类型 / 文件符号 / 工程符号 → 原生 LSP 工具（Python、TypeScript、Java 已装）。
-- 没有对应 LSP server 的语言直接降级到检索或读文件，不要空等。
-- LSP 只读；跨文件改名与整段替换用 serena。
+| 你要回答的问题 | 首选 | 说明 |
+| --- | --- | --- |
+| 符号的定义 / 引用 / 类型 / 文件大纲，精确跳转 | LSP | 大文件、跨文件跳转时划算；小文件直接读更快 |
+| 调用链、影响面、架构、现象找入口、评审范围 | code-review-graph MCP | 任务开始先 `get_minimal_context_tool(task=...)`；影响面 `get_impact_radius_tool`；评审用 `detect_changes_tool` / `get_review_context_tool` |
+| 精确字面（类名、字段、错误文案、key）、配置、日志、文档、锁文件、生成文件 | Grep / Read | 不需要索引；带 `-n`；读前后文确认 |
+| 跨文件结构化搜索、批量同构改写 | ast-grep | 先不带 `--rewrite` 看命中，确认后再改 |
+| 符号级编辑、跨文件重命名 | serena MCP | 替代手改多处引用 |
 
-## 跨文件结构与检索
+降级是正常路径，不是失败：
+- 没有对应语言 LSP server、文件很小、只查一个已知文件 → 直接 Read/Grep，不要为了用工具硬查。
+- CRG 图谱空结果只代表未索引或静态不可见，**不等于不存在**；换关键词或退回 Grep/Read 确认，并在结论里说明。
+- 只有「本该用图谱/符号工具」却报错不可用时，才在回答里写明降级原因与未覆盖范围；按上表原本就该 Grep 的小查询不必解释。
 
-- code-review-graph MCP：任务开始先 get_minimal_context_tool(task=...)；影响面 get_impact_radius_tool；review 用 detect_changes_tool / get_review_context_tool。空结果只代表未索引，不等于不存在。
-- 方案讨论按「semantic_search_nodes 找候选 → query_graph 看调用方 → Read 读实现」的顺序查；图谱里的路径是基线仓，按行编辑一律读当前工作区。
-- serena MCP：符号级编辑、跨文件重命名（replace_symbol_body / rename_symbol）。
-- ast-grep：跨文件结构化搜索与批量改写；先不带 --rewrite 看命中，确认后再改。
-- 纯文本、配置、日志：用普通检索（Grep）。
+## MCP 与 deferred 工具
+
+- code-review-graph 与 LSP 在会话里是 deferred 工具：本次会话第一次用 CRG 前 `ToolSearch` 选一次 CRG 只读工具，第一次用 LSP 前 `ToolSearch` 选 `LSP`，之后直接调用，不要每步都 ToolSearch。
+- 多仓任务：查关联仓必须在 CRG 调用里传 `repo_root=<该仓基线绝对路径>`（主仓可省略），每个关联仓都要查，不能只看主仓。
+- 推荐路径：CRG 找入口/调用方 → LSP 跳符号 → Read 读当前工作区实现确认；不要在图谱结果上直接下结论或改代码。
 
 ## 事实优先级
 
-- 源码高于一切索引；图谱、wiki、记忆都可能过期。
+- 源码高于一切索引；图谱、LSP 索引、wiki、记忆都可能过期。
 - 按行编辑、审阅未提交改动一律读工作区；不得凭图谱输出直接改代码。
-- 改行为、迁移、重试、兜底、兼容逻辑前，先读实现与测试。
+- 改行为、迁移、重试、兜底、兼容逻辑前，先读实现与测试；改完至少跑对应编译/单测验证。
 
 ## 输出
 
