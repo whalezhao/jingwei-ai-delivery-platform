@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from urllib.parse import quote
 
@@ -27,6 +27,8 @@ _GET_RETRY_DELAYS = (1.0, 2.0, 4.0)
 class GitlabClient:
     base_url: str  # https://git.example.com
     token: str
+    # 同一实例内按 username 缓存 user id（含查不到 -> None），避免同一 MR 多人重复查同一个人
+    _user_id_cache: dict[str, int | None] = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def api(self) -> str:
@@ -271,34 +273,59 @@ class GitlabClient:
         labels: str = "ai-gen",
     ) -> dict:
         # 13.12 CE 只能挂一个 assignee（多值实测只保留第一个），
-        # 其余负责人在描述里 @ 到，GitLab 同样会通知本人
-        assignee_id = None
-        for u in assignee_usernames:
-            assignee_id = await self._user_id(client, u)
-            if assignee_id:
-                break
+        # 其余负责人在描述里 @ 到展示；真正的审核人通过 reviewer_ids 写入（才会触发 reviewer 通知）。
+        user_ids = await self._user_ids(client, assignee_usernames)
+        assignee_id = user_ids[0] if user_ids else None
         mention = " ".join(f"@{u}" for u in assignee_usernames)
-        r = await client.post(
-            f"{self.api}/projects/{project_id}/merge_requests",
-            json={
-                "source_branch": source,
-                "target_branch": target,
-                "title": title,
-                "description": f"{description}\n\n审核人：{mention}" if mention else description,
-                "assignee_id": assignee_id,
-                "labels": labels,
-                "remove_source_branch": False,
-            },
-            headers=self._headers(),
-        )
+        payload: dict = {
+            "source_branch": source,
+            "target_branch": target,
+            "title": title,
+            "description": f"{description}\n\n审核人：{mention}" if mention else description,
+            "assignee_id": assignee_id,
+            "labels": labels,
+            "remove_source_branch": False,
+        }
+        if user_ids:
+            payload["reviewer_ids"] = user_ids
+        url = f"{self.api}/projects/{project_id}/merge_requests"
+        r = await client.post(url, json=payload, headers=self._headers())
+        if user_ids and r.status_code in (400, 422):
+            # 极旧版本 / CE 限制不接受 reviewer_ids：降级重试，绝不让 MR 创建失败
+            log.warning(
+                "gitlab create_mr rejected reviewer_ids=%s (HTTP %s: %s), retrying without it",
+                user_ids, r.status_code, r.text[:300],
+            )
+            payload.pop("reviewer_ids", None)
+            r = await client.post(url, json=payload, headers=self._headers())
         r.raise_for_status()
         return r.json()
 
     async def _user_id(self, client: httpx.AsyncClient, username: str) -> int | None:
+        if username in self._user_id_cache:
+            return self._user_id_cache[username]
         r = await self._get(client, f"{self.api}/users", params={"username": username}, headers=self._headers())
         r.raise_for_status()
         users = r.json()
-        return users[0]["id"] if users else None
+        uid = users[0].get("id") if users else None
+        self._user_id_cache[username] = uid
+        return uid
+
+    async def _user_ids(self, client: httpx.AsyncClient, usernames: list[str]) -> list[int]:
+        """把用户名列表解析为去重后的 user id 列表；解析不到的记 warning 并跳过。"""
+        out: list[int] = []
+        seen_names: set[str] = set()
+        for u in usernames:
+            if not u or u in seen_names:
+                continue
+            seen_names.add(u)
+            uid = await self._user_id(client, u)
+            if uid is None:
+                log.warning("gitlab user not found for username %r, skipped from reviewers/assignee", u)
+                continue
+            if uid not in out:
+                out.append(uid)
+        return out
 
     async def project_commits(
         self, client: httpx.AsyncClient, project_id: int, *, since: datetime, until: datetime
