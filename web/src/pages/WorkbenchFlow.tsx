@@ -260,6 +260,12 @@ type LaneModel = {
   state: St;
   expert: string | null;
   info: ReturnType<typeof nodeInfo>;
+  /** 该仓本轮全部任务：各阶段列按同一顺序渲染，当前列没有卡片的任务用透明占位卡保持同行 */
+  slots?: Task[];
+  /** 非开发列补一个透明专家位，避免开发列的专家把卡片顶低导致跨列错位 */
+  expertPad?: string | null;
+  /** 该仓不参与当前分叉阶段，只占一个同高槽位维持各列仓库子行对齐 */
+  spacer?: boolean;
 };
 type FlowStage = {
   kind: "stage";
@@ -273,10 +279,18 @@ type FlowStage = {
   /** 多仓需求的分叉阶段：同一阶段节点内按仓库分子行 */
   multi?: boolean;
   lanes?: LaneModel[];
-  /** 各仓子行的统一高度：同一需求内取该仓各阶段最高值，保证子行跨阶段对齐 */
+  /** 行标识：多仓子行槽高按行统计，返工轮之间不互相撑高 */
+  rowKey?: string;
+  /** 各仓子行的统一高度：同一行内取该仓各阶段最高值，保证子行跨阶段对齐 */
   laneSlots?: Record<number, number>;
   /** 每个任务卡中心在本节点内的归一化 y（0..1），用来挂一一对应的连线端口 */
   cardPorts?: Record<number, number>;
+  /** 每个任务卡底边在本节点内的归一化 y（0..1），用来把返工回返箭头锚到卡片底边 */
+  cardBottoms?: Record<number, number>;
+  /** 单仓行本轮全部任务：有卡片的列按同一顺序渲染，缺失任务用透明占位卡保持同行 */
+  taskSlots?: Task[];
+  /** 单仓行非开发列补透明专家位 */
+  expertPad?: string | null;
   /** 每个仓子行中心在本节点内的归一化 y（0..1） */
   lanePorts?: Record<number, number>;
 };
@@ -286,7 +300,19 @@ type FlowDatum =
   | FlowStage;
 
 /** 任务卡：并进流程里它当前所处的阶段节点，带该阶段的必要信息 */
-function TaskCard({ task, r, sys, onOpen }: { task: Task; r: Req; sys?: Sys; onOpen: () => void }) {
+function TaskCard({
+  task,
+  r,
+  sys,
+  onOpen,
+  ghost,
+}: {
+  task: Task;
+  r: Req;
+  sys?: Sys;
+  onOpen: () => void;
+  ghost?: boolean;
+}) {
   const { t } = useTranslation();
   const denied = t("errors.denied");
   const cls = flowCls(task);
@@ -297,7 +323,12 @@ function TaskCard({ task, r, sys, onOpen }: { task: Task; r: Req; sys?: Sys; onO
   const ownerList = sys?.owners?.length ? sys.owners : r.owners;
   const status = TASK_STATUS[task.status];
   return (
-    <div className={`wb-card wb-task ${cls}`} data-card-id={task.id}>
+    <div
+      className={`wb-card wb-task ${cls}`}
+      data-card-id={ghost ? undefined : task.id}
+      aria-hidden={ghost || undefined}
+      style={ghost ? { visibility: "hidden" } : undefined}
+    >
       <div className="wb-task-head">
         <i className={`wb-dot ${cls}`} />
         <span
@@ -442,78 +473,104 @@ function NodeBody({ datum, ctx }: { datum: FlowDatum; ctx: FlowCtx }) {
       </div>
     );
   }
-  const { req, state, cards, expert, info, label, lanes, laneSlots } = datum as FlowStage;
+  const { req, state, cards, expert, info, label, lanes, laneSlots, taskSlots, expertPad } =
+    datum as FlowStage;
+  const cardSlots = (slots: Task[] | undefined, real: Task[], sys?: Sys) => {
+    const ids = new Set(real.map((x) => x.id));
+    return (slots || real).map((task) => (
+      <TaskCard
+        key={task.id}
+        task={task}
+        r={req}
+        sys={sys}
+        ghost={!ids.has(task.id)}
+        onOpen={() => ctx.onOpenTask(task)}
+      />
+    ));
+  };
   if (lanes) {
+    const firstReal = lanes.findIndex((l) => !l.spacer);
     return (
       <div className={`wb-node multi ${state}`}>
         <div className="wb-lanes">
-          {lanes.map((lane) => (
-            <div
-              className={`wb-lane${lane.cards.length ? "" : " no-cards"}`}
-              data-lane-id={lane.system.id}
-              data-req-id={req.id}
-              key={lane.system.id}
-              style={laneSlots?.[lane.system.id] ? { minHeight: laneSlots[lane.system.id] } : undefined}
-            >
-              <div className="wb-lane-body" data-lane-anchor={lane.system.id}>
-                <div className="wb-repo-head">
-                  <span className="wb-repo-badge" title={lane.system.path || lane.system.name}>
-                    {lane.system.name}
-                  </span>
-                </div>
-                {lane.expert && (
-                  <>
-                    <div className="wb-expert">
-                      <span>{t(EXPERT_ROLE[datum.key])}</span>
-                      <b title={lane.expert}>{lane.expert}</b>
-                    </div>
-                    <i className={`wb-vlink ${lane.state}`} />
-                  </>
-                )}
-                {lane.cards.length ? (
-                  <div className="wb-cards">
-                    {lane.cards.map((task) => (
-                      <TaskCard
-                        key={task.id}
-                        task={task}
-                        r={req}
-                        sys={lane.system}
-                        onOpen={() => ctx.onOpenTask(task)}
+          {lanes.map((lane, li) =>
+            lane.spacer ? (
+              <div
+                key={lane.system.id}
+                className="wb-lane-spacer"
+                aria-hidden
+                style={{ height: laneSlots?.[lane.system.id] || 0 }}
+              />
+            ) : (
+              <div
+                className={`wb-lane${lane.cards.length ? "" : " no-cards"}${li === firstReal ? " first" : ""}`}
+                data-lane-id={lane.system.id}
+                data-row-key={datum.rowKey}
+                key={lane.system.id}
+                style={
+                  laneSlots?.[lane.system.id] ? { minHeight: laneSlots[lane.system.id] } : undefined
+                }
+              >
+                <div className="wb-lane-body" data-lane-anchor={lane.system.id}>
+                  <div className="wb-repo-head">
+                    <span className="wb-repo-badge" title={lane.system.path || lane.system.name}>
+                      {lane.system.name}
+                    </span>
+                  </div>
+                  {(lane.expert || (lane.expertPad && lane.cards.length > 0)) && (
+                    <>
+                      <div
+                        className="wb-expert"
+                        style={lane.expert ? undefined : { visibility: "hidden" }}
+                        aria-hidden={lane.expert ? undefined : true}
+                      >
+                        <span>{t(EXPERT_ROLE[lane.expert ? datum.key : "dev"])}</span>
+                        <b title={lane.expert || undefined}>{lane.expert || lane.expertPad}</b>
+                      </div>
+                      <i
+                        className={`wb-vlink ${lane.expert ? lane.state : "idle"}`}
+                        style={lane.expert ? undefined : { visibility: "hidden" }}
                       />
-                    ))}
-                  </div>
-                ) : (
-                  <div className={`wb-step ${lane.state}`}>
-                    <b>{t(label)}</b>
-                    <small title={lane.info.main}>{lane.info.main}</small>
-                    {lane.info.sub && <small title={lane.info.sub}>{lane.info.sub}</small>}
-                    {lane.info.at && <time>{lane.info.at}</time>}
-                  </div>
-                )}
+                    </>
+                  )}
+                  {lane.cards.length ? (
+                    <div className="wb-cards">{cardSlots(lane.slots, lane.cards, lane.system)}</div>
+                  ) : (
+                    <div className={`wb-step ${lane.state}`}>
+                      <b>{t(label)}</b>
+                      <small title={lane.info.main}>{lane.info.main}</small>
+                      {lane.info.sub && <small title={lane.info.sub}>{lane.info.sub}</small>}
+                      {lane.info.at && <time>{lane.info.at}</time>}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            ),
+          )}
         </div>
       </div>
     );
   }
   return (
     <div className={`wb-node ${state}`}>
-      {expert && (
+      {expert || (expertPad && cards.length > 0) ? (
         <>
-          <div className="wb-expert">
-            <span>{t(EXPERT_ROLE[datum.key])}</span>
-            <b title={expert}>{expert}</b>
+          <div
+            className="wb-expert"
+            style={expert ? undefined : { visibility: "hidden" }}
+            aria-hidden={expert ? undefined : true}
+          >
+            <span>{t(EXPERT_ROLE[expert ? datum.key : "dev"])}</span>
+            <b title={expert || undefined}>{expert || expertPad}</b>
           </div>
-          <i className={`wb-vlink ${state}`} />
+          <i
+            className={`wb-vlink ${expert ? state : "idle"}`}
+            style={expert ? undefined : { visibility: "hidden" }}
+          />
         </>
-      )}
+      ) : null}
       {cards.length ? (
-        <div className="wb-cards">
-          {cards.map((task) => (
-            <TaskCard key={task.id} task={task} r={req} onOpen={() => ctx.onOpenTask(task)} />
-          ))}
-        </div>
+        <div className="wb-cards">{cardSlots(taskSlots, cards)}</div>
       ) : (
         <div className={`wb-step ${state}`}>
           <b>
@@ -609,6 +666,11 @@ function buildRows(
             ? systems
             : systems.filter((sys) => tasks.some((t) => taskSysId(t, r) === sys.id));
         const view = tasks === r.tasks ? r : { ...r, tasks };
+        const rowKey = `${r.id}:${tag || "0"}`;
+        const devExpert = (sys: Sys) => {
+          const proj = projects.find((p) => p.id === sys.id);
+          return proj?.am_agent_id ? agentLabel(agentNames, proj.am_agent_id, null) : null;
+        };
         const nodes = multiStages(view, tasks).map((n) => ({ ...n, label: NODE_LABEL[n.key] }));
         const cut = multiStageCut(view, tasks, nodes);
         const out: Draft[] = [];
@@ -626,26 +688,33 @@ function buildRows(
             return;
           }
           if (FORK_STAGE_KEYS.includes(n.key)) {
-            const lanes: LaneModel[] = activeSystems
-              .filter((sys) => sysForkKeys(sys).includes(n.key))
-              .map((sys) => {
-                const sysTasks = tasks.filter((t) => taskSysId(t, r) === sys.id);
-                const cards = sysStageCards(sysTasks, view, sys)[n.key] || [];
-                const laneState =
-                  sysStages(view, sys, sysTasks).find((s) => s.key === n.key)?.state || "idle";
-                const proj = projects.find((p) => p.id === sys.id);
-                const expert =
-                  n.key === "dev" && proj?.am_agent_id
-                    ? agentLabel(agentNames, proj.am_agent_id, null)
-                    : null;
+            // 所有分叉列都按 activeSystems 顺序渲染：不参与该阶段的仓用占位槽，各列子行才对得齐
+            const lanes: LaneModel[] = activeSystems.map((sys) => {
+              if (!sysForkKeys(sys).includes(n.key)) {
                 return {
                   system: sys,
-                  cards,
-                  state: laneState,
-                  expert,
-                  info: sysNodeInfo(view, sys, n.key, laneState, sysTasks),
+                  cards: [],
+                  state: "idle",
+                  expert: null,
+                  info: { main: "" },
+                  spacer: true,
                 };
-              });
+              }
+              const sysTasks = tasks.filter((t) => taskSysId(t, r) === sys.id);
+              const cards = sysStageCards(sysTasks, view, sys)[n.key] || [];
+              const laneState =
+                sysStages(view, sys, sysTasks).find((s) => s.key === n.key)?.state || "idle";
+              const sysExpert = devExpert(sys);
+              return {
+                system: sys,
+                cards,
+                state: laneState,
+                expert: n.key === "dev" ? sysExpert : null,
+                expertPad: n.key === "dev" ? null : sysExpert,
+                slots: sysTasks,
+                info: sysNodeInfo(view, sys, n.key, laneState, sysTasks),
+              };
+            });
             out.push({
               id: `req-${r.id}-${tag}${n.key}`,
               w: stageW,
@@ -659,6 +728,7 @@ function buildRows(
                 expert: null,
                 info: { main: "" },
                 multi: true,
+                rowKey,
                 lanes,
               },
             });
@@ -693,6 +763,7 @@ function buildRows(
     }
 
     const stageRow = (tasks: Task[], tag: string, reworkRound: number | null): Draft[] => {
+      const devExpert = expertFor("dev");
       // 每轮只看本轮的任务：卡片数、阶段状态都按这一行自己的任务算
       const view = tasks === r.tasks ? r : { ...r, tasks };
       const cardsByNode = stageCards(tasks, view);
@@ -725,6 +796,8 @@ function buildRows(
             cards: cardsByNode[n.key] || [],
             expert: expertFor(n.key),
             info: nodeInfo(view, n.key, n.state),
+            taskSlots: tasks,
+            expertPad: n.key === "dev" ? null : devExpert,
           },
         });
       });
@@ -888,7 +961,7 @@ function layout(
   rows: Draft[][],
   heights: Record<string, number>,
   stageW: number,
-  cardYs: Record<string, Record<number, number>>,
+  cardYs: Record<string, Record<number, { y: number; bottom: number }>>,
   laneYs: Record<string, Record<string, number>>,
 ): { data: GraphData; width: number; height: number } {
   const nodes: any[] = [];
@@ -932,25 +1005,32 @@ function layout(
           allCards.push(...lane.cards);
         });
         let cardPorts: Record<number, number> | undefined;
+        let cardBottoms: Record<number, number> | undefined;
         if (allCards.length) {
-          const ys = cardYs[d.id] || {};
+          const anchors = cardYs[d.id] || {};
           cardPorts = {};
+          cardBottoms = {};
           allCards.forEach((task) => {
-            const measured = ys[task.id];
+            const m = anchors[task.id];
             cardPorts![task.id] =
-              typeof measured === "number" ? Math.max(0.02, Math.min(0.98, measured)) : 1 - PORT_UP / h;
+              typeof m?.y === "number" ? Math.max(0.02, Math.min(0.98, m.y)) : 1 - PORT_UP / h;
+            cardBottoms![task.id] =
+              typeof m?.bottom === "number" ? Math.max(0.02, Math.min(1, m.bottom)) : 1;
           });
         }
-        nodeData = { ...datum, lanePorts, cardPorts };
+        nodeData = { ...datum, lanePorts, cardPorts, cardBottoms };
       } else if (datum.kind === "stage" && datum.cards.length) {
-        const ys = cardYs[d.id] || {};
+        const anchors = cardYs[d.id] || {};
         const cardPorts: Record<number, number> = {};
+        const cardBottoms: Record<number, number> = {};
         datum.cards.forEach((task) => {
-          const measured = ys[task.id];
+          const m = anchors[task.id];
           cardPorts[task.id] =
-            typeof measured === "number" ? Math.max(0.02, Math.min(0.98, measured)) : 1 - PORT_UP / h;
+            typeof m?.y === "number" ? Math.max(0.02, Math.min(0.98, m.y)) : 1 - PORT_UP / h;
+          cardBottoms[task.id] =
+            typeof m?.bottom === "number" ? Math.max(0.02, Math.min(1, m.bottom)) : 1;
         });
-        nodeData = { ...datum, cardPorts };
+        nodeData = { ...datum, cardPorts, cardBottoms };
       }
       if (multiRow && !forkStage) {
         // 多仓行：分叉列按顶部对齐让各仓子行跨阶段连成直线；共享节点（需求/文档/方案/测试/通知）垂直居中
@@ -998,10 +1078,25 @@ function layout(
 
     if (rework) {
       const reworkX = colX.plan + stageW / 2;
-      const reworkY = multiRow ? top + rowH / 2 : top + rowH - reworkH / 2;
-      const reworkData = multiRow
-        ? ({ ...(rework.datum as any), centerPort: true } as FlowDatum)
-        : rework.datum;
+      // 返工卡与开发列首个任务卡同行，返工→开发/评审的连线才能水平落在卡片边缘
+      const devDraft = row.find(
+        (d) => d.datum.kind === "stage" && (d.datum as FlowStage).key === "dev",
+      ) as (Draft & { datum: FlowStage }) | undefined;
+      let refCardCenterY: number | undefined;
+      if (devDraft) {
+        const refTask = devDraft.datum.lanes
+          ? devDraft.datum.lanes.flatMap((l) => l.cards)[0]
+          : devDraft.datum.cards[0];
+        const devNode = nodes.find((n) => n.id === devDraft.id);
+        const portY = refTask ? devNode?.data?.cardPorts?.[refTask.id] : undefined;
+        if (devNode && typeof portY === "number") {
+          refCardCenterY =
+            devNode.style.y - devNode.style.size[1] / 2 + portY * devNode.style.size[1];
+        }
+      }
+      const reworkY =
+        refCardCenterY ?? (multiRow ? top + rowH / 2 : top + rowH - reworkH / 2);
+      const reworkData = ({ ...(rework.datum as any), centerPort: true } as FlowDatum);
       nodes.push({
         id: rework.id,
         data: reworkData,
@@ -1014,17 +1109,57 @@ function layout(
         [...prevRow].reverse().find((d) => d.datum.kind === "stage");
       const reviewId = prevReview?.id;
       const from = reviewId ? nodes.find((n) => n.id === reviewId) : undefined;
-      if (from && reviewId) {
-        // 走两行之间的空隙折返，不压任何卡片：评审卡底 → 行间 → 返工卡顶
+      if (from && reviewId && prevReview) {
+        // 走两行之间的空隙折返，不压任何卡片：对应任务卡底 → 行间 → 返工卡顶
+        const prevDatum = from.data as FlowStage;
+        const reworkRound = (rework.datum as { round: number }).round;
+        const r = (rework.datum as { req: Req }).req;
+        const prevRoundTask = r.tasks.find(
+          (t) => (t.rework_round ?? 0) === Math.max(0, reworkRound - 1),
+        );
+        const roundTask =
+          prevRoundTask || r.tasks.find((t) => (t.rework_round ?? 0) === reworkRound);
+        const roundSys = roundTask ? taskSysId(roundTask, r) : undefined;
+        let srcTask: Task | undefined;
+        if (prevDatum.lanes) {
+          const lane =
+            (roundSys != null
+              ? prevDatum.lanes.find((l) => l.system.id === roundSys && l.cards.length)
+              : undefined) || prevDatum.lanes.find((l) => l.cards.length);
+          srcTask =
+            lane?.cards.find((t) => (t.rework_round ?? 0) === Math.max(0, reworkRound - 1)) ||
+            lane?.cards[0];
+        } else {
+          srcTask =
+            prevDatum.cards.find((t) => (t.rework_round ?? 0) === Math.max(0, reworkRound - 1)) ||
+            prevDatum.cards[0];
+        }
+        const bottomNorm = srcTask ? prevDatum.cardBottoms?.[srcTask.id] : undefined;
         const srcX = from.style.x;
-        const srcBottom = from.style.y + from.style.size[1] / 2;
-        const bandY = srcBottom + (top - srcBottom) / 2;
+        const nodeBottom = from.style.y + from.style.size[1] / 2;
+        const srcBottom =
+          typeof bottomNorm === "number"
+            ? from.style.y - from.style.size[1] / 2 + bottomNorm * from.style.size[1]
+            : nodeBottom;
+        // 行间走线带：上一行底与当前行顶的正中
+        const bandY = top - REWORK_GAP / 2;
+        const reviewKey = (prevReview.datum as FlowStage).key;
+        const via: [number, number][] = [];
+        const sourcePort = srcTask && typeof bottomNorm === "number" ? `down-${srcTask.id}` : "down";
+        if (srcBottom < nodeBottom - 2 && colX[reviewKey]) {
+          // 发起点上方还有同列卡片：贴卡底横向让到列间空隙，再沿空隙下到行间折回，避免竖线穿卡
+          const gutterX = colX[reviewKey] + stageW + GAP / 2;
+          const turnY = srcBottom + 4;
+          via.push([srcX, turnY], [gutterX, turnY], [gutterX, bandY], [reworkX, bandY]);
+        } else {
+          via.push([srcX, bandY], [reworkX, bandY]);
+        }
         edges.push({
           id: `e-rework-in-${rework.id}`,
           source: reviewId,
           target: rework.id,
-          data: { state: "rework", via: [[srcX, bandY], [reworkX, bandY]] },
-          style: { sourcePort: "down", targetPort: "up" },
+          data: { state: "rework", via },
+          style: { sourcePort, targetPort: "up" },
         });
       }
     }
@@ -1175,19 +1310,21 @@ export default function WorkbenchFlow({
     [reqs, projects, agentNames, stageW, i18n.language],
   );
   const [heights, setHeights] = useState<Record<string, number>>({});
-  const [cardYs, setCardYs] = useState<Record<string, Record<number, number>>>({});
+  const [cardYs, setCardYs] = useState<
+    Record<string, Record<number, { y: number; bottom: number }>>
+  >({});
   const [laneYs, setLaneYs] = useState<Record<string, Record<string, number>>>({});
-  const [laneSlots, setLaneSlots] = useState<Record<number, Record<number, number>>>({});
+  const [laneSlots, setLaneSlots] = useState<Record<string, Record<number, number>>>({});
   const [viewH, setViewH] = useState(0);
 
-  // 同一需求内每个仓取各阶段子行最高值为统一槽高，子行才能跨阶段水平对齐
+  // 同一行内每个仓取各阶段子行最高值为统一槽高，子行才能跨阶段水平对齐
   const sizedRows = useMemo(
     () =>
       rows.map((row) =>
         row.map((d) => {
           const datum = d.datum;
-          if (datum.kind !== "stage" || !datum.multi) return d;
-          const slots = laneSlots[datum.req.id];
+          if (datum.kind !== "stage" || !datum.multi || !datum.rowKey) return d;
+          const slots = laneSlots[datum.rowKey];
           return slots ? { ...d, datum: { ...datum, laneSlots: slots } } : d;
         }),
       ),
@@ -1199,9 +1336,9 @@ export default function WorkbenchFlow({
     const host = measureRef.current;
     if (!host) return;
     const next: Record<string, number> = {};
-    const nextYs: Record<string, Record<number, number>> = {};
+    const nextYs: Record<string, Record<number, { y: number; bottom: number }>> = {};
     const nextLaneYs: Record<string, Record<string, number>> = {};
-    const nextSlots: Record<number, Record<number, number>> = {};
+    const nextSlots: Record<string, Record<number, number>> = {};
     host.querySelectorAll<HTMLElement>("[data-wb-id]").forEach((el) => {
       const id = el.dataset.wbId!;
       const rect = el.getBoundingClientRect();
@@ -1209,15 +1346,17 @@ export default function WorkbenchFlow({
       if (!rect.height) return;
       el.querySelectorAll<HTMLElement>("[data-card-id]").forEach((cardEl) => {
         const cr = cardEl.getBoundingClientRect();
-        (nextYs[id] ||= {})[Number(cardEl.dataset.cardId)] =
-          (cr.top + cr.height / 2 - rect.top) / rect.height;
+        (nextYs[id] ||= {})[Number(cardEl.dataset.cardId)] = {
+          y: (cr.top + cr.height / 2 - rect.top) / rect.height,
+          bottom: (cr.bottom - rect.top) / rect.height,
+        };
       });
       el.querySelectorAll<HTMLElement>("[data-lane-id]").forEach((laneEl) => {
         const lr = laneEl.getBoundingClientRect();
-        const reqId = Number(laneEl.dataset.reqId);
+        const rowKey = laneEl.dataset.rowKey;
         const sid = Number(laneEl.dataset.laneId);
-        if (reqId && sid) {
-          const m = (nextSlots[reqId] ||= {});
+        if (rowKey && sid) {
+          const m = (nextSlots[rowKey] ||= {});
           if (lr.height > (m[sid] || 0)) m[sid] = Math.ceil(lr.height);
         }
       });
@@ -1372,6 +1511,13 @@ export default function WorkbenchFlow({
                   { key: `in-${tid}`, placement: [0, y] as [number, number] },
                   { key: `out-${tid}`, placement: [1, y] as [number, number] },
                 ]),
+                // 任务卡底边端口：返工回返箭头从对应任务卡底边出发
+                ...Object.entries(
+                  (d.data?.cardBottoms as Record<string, number> | undefined) || {},
+                ).map(([tid, b]) => ({
+                  key: `down-${tid}`,
+                  placement: [0.5, b] as [number, number],
+                })),
                 // 多仓子行中心端口：同一仓跨阶段连线、汇入共享测试节点都按子行走
                 ...Object.entries(
                   (d.data?.lanePorts as Record<string, number> | undefined) || {},

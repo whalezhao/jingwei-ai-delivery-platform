@@ -914,10 +914,9 @@ body {
   color: var(--danger);
 }
 
-/* 方案返工卡：与技术方案同列、贴在原方案下方，琥珀色虚线区别于正常链路 */
+/* 方案返工卡：与技术方案同列、独立一行，琥珀色虚线区别于正常链路 */
 .wb-rework {
   width: 100%;
-  margin-top: 4px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -997,6 +996,11 @@ body {
   gap: 8px;
   width: 100%;
 }
+/* 某仓不参与当前分叉阶段时的占位槽：高度取同一行该仓各列的最大值，保证其他列子行对齐 */
+.wb-lane-spacer {
+  width: 100%;
+  flex: 0 0 auto;
+}
 .wb-lane {
   display: flex;
   flex-direction: column;
@@ -1013,7 +1017,8 @@ body {
   gap: 6px;
   width: 100%;
 }
-.wb-lane:first-child {
+.wb-lane:first-child,
+.wb-lane.first {
   padding-top: 0;
   border-top: 0;
 }
