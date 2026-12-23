@@ -1,0 +1,166 @@
+{
+  "base": "http://127.0.0.1:8280",
+  "startedAt": "2026-12-23T03:51:24.901Z",
+  "api": {
+    "setup": {
+      "system_id": 1,
+      "runner_node_id": 8
+    },
+    "bugCreate": {
+      "status": 200,
+      "id": 11,
+      "req_type": "bug",
+      "code": "REQ-E2E-2612-011"
+    },
+    "bugPlanTurn": {
+      "task_id": 17,
+      "result": {
+        "ok": true
+      }
+    },
+    "bugVersions": [
+      {
+        "id": 8,
+        "version": 1,
+        "is_final": false,
+        "created_at": "2026-12-23 03:51:44.351083+00:00",
+        "content": "## 修复方案\n\n### 问题定位\nBug 类型需求没有需求文档定稿阶段，但方案评审接口错误复用「必须存在定稿需求文档」门禁。\n\n### 改动\n- 方案评审门禁对 bug 类型跳过需求文档定稿校验。\n- 普通需求仍要求需求文档定稿后才能评审。\n\n### 改动点（按仓库）\n- e2e/demo：仅修改方案评审权限判断。"
+      }
+    ],
+    "bugReview": {
+      "url": "http://127.0.0.1:8280/api/requirements/11/plan/review",
+      "status": 200,
+      "body": "{\"id\":8,\"requirement_id\":11,\"plan_version_id\":8,\"status\":\"running\",\"report_md\":null,\"blockers\":0,\"findings\":[],\"mode\":\"light\",\"created_at\":\"2026-12-23 03:51:56.711599+00:00\"}",
+      "at": "{\"plan_version_id\":8,\"mode\":\"light\"}"
+    },
+    "bugReviewsRunning": [
+      {
+        "id": 8,
+        "requirement_id": 11,
+        "plan_version_id": 8,
+        "status": "running",
+        "report_md": null,
+        "blockers": 0,
+        "findings": [],
+        "mode": "light",
+        "created_at": "2026-12-23 03:51:56.711599+00:00"
+      }
+    ],
+    "bugReviewDone": {
+      "task_id": 18,
+      "result": {
+        "ok": true
+      }
+    },
+    "bugFinalize": {
+      "requirement": {
+        "status": "confirmed",
+        "plan_md": "## 修复方案\n\n### 问题定位\nBug 类型需求没有需求文档定稿阶段，但方案评审接口错误复用「必须存在定稿需求文档」门禁。\n\n### 改动\n- 方案评审门禁对 bug 类型跳过需求文档定稿校验。\n- 普通需求仍要求需求文档定稿后才能评审。\n\n### 改动点（按仓库）\n- e2e/demo：仅修改方案评审权限判断。"
+      },
+      "reviews": [
+        {
+          "id": 8,
+          "status": "done",
+          "blockers": 0,
+          "mode": "light"
+        }
+      ],
+      "tasks": [
+        {
+          "id": 6,
+          "code": "TASK-REQ-E2E-2612-011-1",
+          "status": "pending",
+          "title": "[E2E] Bug 方案评审跳过需求文档定稿"
+        }
+      ]
+    },
+    "featReviewBeforeDoc": {
+      "status": 400,
+      "detail": "需求文档未定稿，先定稿再评审方案"
+    },
+    "featDocFinalize": {
+      "doc": {
+        "id": 4,
+        "filename": "需求文档.md",
+        "version": 1,
+        "is_final": false,
+        "created": true
+      },
+      "finalize": {
+        "ok": true,
+        "final_version": 1
+      }
+    },
+    "featPlanTurn": {
+      "task_id": 19,
+      "result": {
+        "ok": true
+      }
+    },
+    "featVersions": [
+      {
+        "id": 9,
+        "version": 1,
+        "is_final": false,
+        "created_at": "2026-12-23 03:52:20.133669+00:00",
+        "content": "## 实现方案\n\n### 目标\n为普通需求实现可配置项。\n\n### 改动点（按仓库）\n- e2e/demo：新增配置项与测试。"
+      }
+    ],
+    "featReviewAfterDoc": {
+      "url": "http://127.0.0.1:8280/api/requirements/12/plan/review",
+      "status": 200,
+      "body": "{\"id\":9,\"requirement_id\":12,\"plan_version_id\":9,\"status\":\"running\",\"report_md\":null,\"blockers\":0,\"findings\":[],\"mode\":\"light\",\"created_at\":\"2026-12-23 03:52:42.986246+00:00\"}",
+      "at": "{\"plan_version_id\":9,\"mode\":\"light\"}"
+    },
+    "featReviewDone": {
+      "task_id": 20,
+      "result": {
+        "ok": true
+      }
+    },
+    "featFinalize": {
+      "requirement": {
+        "status": "confirmed",
+        "plan_md": "## 实现方案\n\n### 目标\n为普通需求实现可配置项。\n\n### 改动点（按仓库）\n- e2e/demo：新增配置项与测试。"
+      },
+      "tasks": [
+        {
+          "id": 7,
+          "code": "TASK-REQ-E2E-2612-012-1",
+          "status": "pending",
+          "title": "[E2E] 普通需求方案评审仍需需求定稿"
+        }
+      ]
+    }
+  },
+  "ui": {
+    "bug": {
+      "reviewResponses": [
+        {
+          "url": "http://127.0.0.1:8280/api/requirements/11/plan/review",
+          "status": 200,
+          "body": "{\"id\":8,\"requirement_id\":11,\"plan_version_id\":8,\"status\":\"running\",\"report_md\":null,\"blockers\":0,\"findings\":[],\"mode\":\"light\",\"created_at\":\"2026-12-23 03:51:56.711599+00:00\"}",
+          "at": "{\"plan_version_id\":8,\"mode\":\"light\"}"
+        },
+        {
+          "url": "http://127.0.0.1:8280/api/requirements/12/plan/review",
+          "status": 200,
+          "body": "{\"id\":9,\"requirement_id\":12,\"plan_version_id\":9,\"status\":\"running\",\"report_md\":null,\"blockers\":0,\"findings\":[],\"mode\":\"light\",\"created_at\":\"2026-12-23 03:52:42.986246+00:00\"}",
+          "at": "{\"plan_version_id\":9,\"mode\":\"light\"}"
+        }
+      ],
+      "consoleErrors": [],
+      "toastText": "已提交轻量评审 / 方案 v1 已定稿，任务已入任务池"
+    }
+  },
+  "screenshots": [
+    "bug-01-plan-snapshot.png",
+    "bug-02-light-review-submitted.png",
+    "bug-03-finalized-task-pool.png",
+    "feat-01-unfinalized-doc-plan.png",
+    "feat-02-review-submitted-after-doc.png",
+    "feat-03-finalized-task-pool.png"
+  ],
+  "done": true,
+  "finishedAt": "2026-12-23T03:53:05.411Z"
+}

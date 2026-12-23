@@ -220,3 +220,111 @@ async def test_switch_team_agent_rebuilds_session_with_history(admin_client, db,
     assert "agent-memory 绑定：团队 team-x，专家 agt-y" in prompt
     second_headers = _env(second)["ANTHROPIC_CUSTOM_HEADERS"]
     assert "x-team-id: team-x" in second_headers and "x-agent-id: agt-y" in second_headers
+
+
+async def test_bug_plan_review_and_finalize_without_final_doc(
+    client, db, seeded, req_cleanup
+):
+    """Bug 没有需求文档定稿阶段：轻量评审可手动发起，通过后可直接定稿入任务池。"""
+    from conftest import login_as
+
+    token, _ = await login_as(client, db, seeded["person"].gitlab_username)
+    client.headers["Authorization"] = f"Bearer {token}"
+
+    r = await client.post(
+        "/api/requirements",
+        json={"system_id": seeded["project"].id, "title": "支付回调 500", "req_type": "bug"},
+    )
+    assert r.status_code == 200, r.text
+    req_id = r.json()["id"]
+    req_cleanup.append(req_id)
+    assert (await client.post(f"/api/requirements/{req_id}/claim")).status_code == 200
+
+    r = await client.post(
+        f"/api/requirements/{req_id}/plan-versions", json={"content": "## 修复方案\n补空值判断"}
+    )
+    assert r.status_code == 200, r.text
+    vid = r.json()["id"]
+
+    # 手动发起轻量评审：不能因「需求文档未定稿」被拦
+    r = await client.post(
+        f"/api/requirements/{req_id}/plan/review",
+        json={"plan_version_id": vid, "mode": "light"},
+    )
+    assert r.status_code == 200, r.text
+    rev = r.json()
+    assert rev["status"] == "running" and rev["mode"] == "light"
+
+    await db.commit()
+    task = await db.scalar(
+        select(RunnerTask)
+        .where(RunnerTask.requirement_id == req_id, RunnerTask.type == "egm_review")
+        .order_by(RunnerTask.id.desc())
+    )
+    assert task is not None and task.payload["docs"] == []
+
+    # 评审通过（0 阻塞）后定稿并入任务池，全程不需要需求文档
+    row = await db.get(PlanReview, rev["id"])
+    row.status = "done"
+    await db.commit()
+    r = await client.post(f"/api/requirements/{req_id}/plan-versions/{vid}/finalize")
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "confirmed"
+    assert r.json()["plan_md"] == "## 修复方案\n补空值判断"
+
+
+async def test_bug_adopt_auto_enqueues_review_but_requirement_still_gated(
+    client, db, seeded, req_cleanup, monkeypatch
+):
+    """Bug 采用方案即自动送评审；普通需求未定稿仍禁止评审且不自动投递。"""
+    from conftest import login_as
+
+    monkeypatch.setattr(get_settings(), "egm_auto_review", True)
+    token, _ = await login_as(client, db, seeded["person"].gitlab_username)
+    client.headers["Authorization"] = f"Bearer {token}"
+
+    # Bug：采用方案同时自动入队 egm_review
+    r = await client.post(
+        "/api/requirements",
+        json={"system_id": seeded["project"].id, "title": "自动评审 Bug", "req_type": "bug"},
+    )
+    assert r.status_code == 200, r.text
+    bug_id = r.json()["id"]
+    req_cleanup.append(bug_id)
+    assert (await client.post(f"/api/requirements/{bug_id}/claim")).status_code == 200
+    r = await client.post(f"/api/requirements/{bug_id}/plan-versions", json={"content": "Bug 修复方案"})
+    assert r.status_code == 200, r.text
+    bug_vid = r.json()["id"]
+    await db.commit()
+    reviews = (
+        await db.scalars(select(PlanReview).where(PlanReview.requirement_id == bug_id))
+    ).all()
+    assert len(reviews) == 1 and reviews[0].plan_version_id == bug_vid
+    task = await db.scalar(
+        select(RunnerTask)
+        .where(RunnerTask.requirement_id == bug_id, RunnerTask.type == "egm_review")
+        .order_by(RunnerTask.id.desc())
+    )
+    assert task is not None and task.payload["trigger"] == "auto"
+
+    # 普通需求：未定稿时采用方案不自动评审，手动发起仍返回「需求文档未定稿」
+    r = await client.post(
+        "/api/requirements",
+        json={"system_id": seeded["project"].id, "title": "普通需求评审门禁"},
+    )
+    assert r.status_code == 200, r.text
+    req_id = r.json()["id"]
+    req_cleanup.append(req_id)
+    assert (await client.post(f"/api/requirements/{req_id}/claim")).status_code == 200
+    r = await client.post(f"/api/requirements/{req_id}/plan-versions", json={"content": "普通需求方案"})
+    assert r.status_code == 200, r.text
+    vid = r.json()["id"]
+    await db.commit()
+    assert (
+        await db.scalars(select(PlanReview).where(PlanReview.requirement_id == req_id))
+    ).all() == []
+    r = await client.post(
+        f"/api/requirements/{req_id}/plan/review", json={"plan_version_id": vid, "mode": "light"}
+    )
+    assert r.status_code == 400, r.text
+    assert "需求文档未定稿" in r.json()["detail"]

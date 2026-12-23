@@ -1181,6 +1181,11 @@ async def _has_final_doc(db: AsyncSession, req_id: int) -> bool:
     )
 
 
+async def _plan_review_doc_ready(db: AsyncSession, req: Requirement) -> bool:
+    """能否进入方案评审：Bug 没有需求文档阶段直接放行；普通需求必须有定稿文档。"""
+    return req.req_type == "bug" or await _has_final_doc(db, req.id)
+
+
 def _reject_bug_doc(req: Requirement) -> None:
     """Bug 没有需求文档阶段，文档相关接口一律拒绝。"""
     if req.req_type == "bug":
@@ -1736,7 +1741,7 @@ async def _enqueue_plan_review(
 async def _auto_review_on_adopt(db: AsyncSession, req: Requirement, version: PlanVersion) -> None:
     """采用方案即自动送 Goldfish 评审；投递失败只记日志，绝不影响「采用」本身。"""
     try:
-        if not await _has_final_doc(db, req.id):
+        if not await _plan_review_doc_ready(db, req):
             log.info("需求 %s 文档未定稿，跳过自动评审 version=%s", req.id, version.id)
             return
         review = await _enqueue_plan_review(db, req, version, trigger="auto")
@@ -1761,7 +1766,7 @@ async def create_plan_review(
     req = await _get_req(db, req_id)
     if req.claimant_id != me.id and not me.is_admin:
         raise HTTPException(403, "只有认领人可发起评审")
-    if not await _has_final_doc(db, req.id):
+    if not await _plan_review_doc_ready(db, req):
         raise HTTPException(400, "需求文档未定稿，先定稿再评审方案")
     if body.plan_version_id:
         version = await db.get(PlanVersion, body.plan_version_id)
