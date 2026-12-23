@@ -658,6 +658,15 @@ export function forkKeys(r: Req): NodeKey[] {
   return keys;
 }
 
+/** 全部开发任务已合入（未终态 online 之前，部署/测试阶段仍要显示）。 */
+function allTasksMerged(r: Req): boolean {
+  const tasks = asArray<Task>(r?.tasks);
+  return tasks.length > 0 && tasks.every((t) => t.outcome === "merged");
+}
+/** 部署/测试阶段对「全部任务已合入」的 confirmed 需求与 online 需求可见。 */
+function deployTestOpen(r: Req): boolean {
+  return r?.status === "online" || (r?.status === "confirmed" && allTasksMerged(r));
+}
 /** 项目配置决定轨道长度：评审/CI 看 audit_prefixes，自动合并看 auto_approve_prefixes；
  *  缺哪段就在 MR 建好后交给负责人（octo 通知），不再画空节点。 */
 export function nodeKeys(r: Req): NodeKey[] {
@@ -669,10 +678,10 @@ export function nodeKeys(r: Req): NodeKey[] {
     keys.push("dev");
     if (r?.review_on) keys.push("review", "ci");
     if (r?.review_on && r?.merge_on) keys.push("merge");
-    // 部署泳道：配了环境映射或命中部署事件时画；测试只在需求上线后才有意义
+    // 部署泳道：配了环境映射或命中部署事件时画；测试在全部任务合入后才有意义
     if (r?.deploy_on) keys.push("deploy");
   }
-  if (r?.status === "online") keys.push("test");
+  if (deployTestOpen(r)) keys.push("test");
   return keys;
 }
 
@@ -722,7 +731,7 @@ export function reqStages(r: Req): { key: NodeKey; state: St }[] {
   }
   if (r?.deploy_on) {
     state.deploy =
-      r.deploy && r.status === "online" ? (r.deploy.mapped === false ? "bad" : "ok") : "idle";
+      r.deploy && deployTestOpen(r) ? (r.deploy.mapped === false ? "bad" : "ok") : "idle";
   }
   if (keys.includes("test")) state.test = testState(r?.test?.status);
   return keys.map((k) => ({ key: k, state: state[k] || "idle" }));
@@ -758,7 +767,7 @@ export function sysStages(r: Req, sys: Sys, tasks: Task[]): { key: NodeKey; stat
   }
   if (sys.deploy_on) {
     state.deploy =
-      sys.deploy && r.status === "online" ? (sys.deploy.mapped === false ? "bad" : "ok") : "idle";
+      sys.deploy && deployTestOpen(r) ? (sys.deploy.mapped === false ? "bad" : "ok") : "idle";
   }
   return keys.map((k) => ({ key: k, state: state[k] || "idle" }));
 }

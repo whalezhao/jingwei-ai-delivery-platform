@@ -113,5 +113,5 @@ async def test_merged_or_closed_no_escalation(client, db, seeded, monkeypatch):
     await db.refresh(task)
     await db.refresh(req)
     assert task.status == "done" and task.escalated_level == 0
-    assert req.status == "online"  # 唯一任务已合入 → 需求置已上线
+    assert req.status == "confirmed"  # 合入后保持 confirmed，等部署+测试完成后才 online
     assert await _escalate_logs(db, task) == []

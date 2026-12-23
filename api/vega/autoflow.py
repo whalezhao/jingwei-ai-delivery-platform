@@ -16,7 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .gitlab import GitlabClient, client_ctx
 from .bug_feedback import mr_target_branch
-from .jobs import _gitlab, mark_requirement_online
+from .jobs import _gitlab
+from .terminal import mark_requirement_terminal
 from .models import DevGroup, DevTask, MrReview, Person, System, Requirement, utcnow
 from .notify import merge_mentions, notify, project_owners
 from .person_links import person_by_gitlab
@@ -143,13 +144,14 @@ async def try_autoflow(
         owners = await project_owners(db, project.id)
         dev.status = "done"
         dev.merged_at = utcnow()
-        await mark_requirement_online(db, req)
+        await mark_requirement_terminal(db, req.id)
         await db.commit()
         await notify(
             db,
             group,
-            f"✅ 任务 {dev.code} 已上线：MR !{review.mr_iid} 已自动放行合并到 {expected_target}\n"
-            f"需求 {req.code}《{req.title}》",
+            f"✅ 任务 {dev.code} 已合并：MR !{review.mr_iid} 已自动放行合并到 {expected_target}\n"
+            f"需求 {req.code}《{req.title}》\n"
+            "全部任务合入并部署成功、测试完成后需求自动上线",
             reason="mr_merged",
             mention=merge_mentions(creator, *owners),
         )

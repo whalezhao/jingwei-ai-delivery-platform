@@ -1,6 +1,7 @@
 """需求维度的测试入口：发起、进度、历史。
 
-测试在需求所有开发任务合入（Vega `status == "online"`）后开放，管理员可强制提前。
+手工入口：需求上线（online）后开放，管理员可强制提前发起。
+部署触发的 internal 入口：允许 confirmed/online（Vega deploy 已保证全部任务合入）。
 """
 
 import hmac
@@ -27,6 +28,16 @@ from ..schemas import InternalRequirementRunIn, RequirementRunIn, RequirementTes
 from ..taskstatus import ACTIVE_RUN_STATUSES
 from .batches import _run_aggregates, derive_status
 from .task_common import attach_features, spawn_runs, trim_task_batches
+
+
+def manual_run_denied(requirement_status: str, is_admin: bool) -> bool:
+    """手工发起测试门槛：非管理员仅 online（全部任务合入、部署成功且测试完成）。"""
+    return requirement_status != "online" and not is_admin
+
+
+def deploy_run_denied(requirement_status: str) -> bool:
+    """部署触发的内部入口：confirmed/online 均可（Vega deploy 已校验全部任务合入）。"""
+    return requirement_status not in ("confirmed", "online")
 
 router = APIRouter(tags=["requirement-tests"])
 
@@ -139,7 +150,7 @@ async def run_requirement_test(
 ) -> dict:
     requirement = await _requirement_or_404(db, requirement_id)
     await require_system_access(db, requirement.system_id, user)
-    if requirement.status != "online" and not user.is_admin:
+    if manual_run_denied(requirement.status, user.is_admin):
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "需求的所有开发任务尚未全部合入，暂不能发起测试",
@@ -168,8 +179,8 @@ async def internal_run_requirement_test(
     if not expected or not hmac.compare_digest(x_vega_service, expected):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "服务鉴权失败")
     requirement = await _requirement_or_404(db, requirement_id)
-    if requirement.status != "online":
-        raise HTTPException(status.HTTP_409_CONFLICT, "需求尚未全部合入")
+    if deploy_run_denied(requirement.status):
+        raise HTTPException(status.HTTP_409_CONFLICT, "需求尚未定稿或已归档")
     exists = await db.scalar(
         select(TestTask.id).where(
             TestTask.deploy_event_id == body.deploy_event_id,

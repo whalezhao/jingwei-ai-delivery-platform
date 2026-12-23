@@ -158,7 +158,7 @@ async def test_autoflow_merge_notify_mentions_project_owner(client, db, seeded):
     ).all()
     mine = [l for l in logs if "TASK-AF-OWNER" in l.content]
     assert len(mine) == 1 and "uid-owner-autoflow" in mine[0].mentioned_uids
-    assert req.status == "online"  # 需求下任务全合入 → 已上线
+    assert req.status == "confirmed"  # 全部任务合入只置 confirmed；部署成功且测试完成才 online
 
 
 async def test_autoflow_gate_recheck_needs_green(client, db, seeded):

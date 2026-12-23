@@ -18,7 +18,7 @@ from sqlalchemy.orm import load_only
 from ..auth import current_person
 from ..bug_feedback import iteration_branch
 from ..db import get_db
-from ..jobs import MR_CLOSED_MARK
+from ..terminal import task_state, terminal_ready_map
 from ..models import (
     DeployEvent,
     DevGroup,
@@ -530,21 +530,18 @@ async def _qa_test_summaries(db: AsyncSession, req_ids: list[int]) -> dict[int, 
 
 def task_outcome(t: DevTask, m: MrReview | None) -> str | None:
     """单任务终态：merged / failed / closed；None=还在流水线上。"""
-    if t.status == "failed":
-        return "failed"
-    if t.status == "done":
-        if (t.error or "").startswith(MR_CLOSED_MARK):
-            return "closed"
-        return "merged"
-    return None
+    return task_state(t)
 
 
-def requirement_graduation(outcomes: list[str | None]) -> str | None:
-    """全部任务终态 → 需求收尾（不再上流程图）；全 merged=done，有 failed=failed，否则 closed。"""
+def requirement_graduation(
+    outcomes: list[str | None], *, terminal_ready: bool = True
+) -> str | None:
+    """全部任务终态 → 需求收尾（不再上流程图）；全 merged 且部署+测试门槛通过=done，
+    有 failed=failed，否则 closed。全 merged 但未部署/未测完返回 None（继续留在工作台）。"""
     if not outcomes or any(o is None for o in outcomes):
         return None
     if all(o == "merged" for o in outcomes):
-        return "done"
+        return "done" if terminal_ready else None
     if "failed" in outcomes:
         return "failed"
     return "closed"
@@ -611,6 +608,7 @@ async def workbench(
     # Bug 反馈轮次的父需求可能已上线毕业退场：把仍在流程中的 Bug 子需求祖先保留下来，
     # 前端才能从父需求的 deploy 节点拉线到子需求的 plan 节点。
     ancestor_ids: set[int] = set()
+    terminal_ready: dict[int, bool] = {}
     initial_req_ids = {r.id for r in reqs}
     maybe_tasks: list[DevTask] = []
     if reqs:
@@ -626,11 +624,13 @@ async def workbench(
         for t in maybe_tasks:
             maybe_by_req.setdefault(t.requirement_id, []).append(t)
         req_by_id = {r.id: r for r in reqs}
+        terminal_ready = await terminal_ready_map(db, reqs, maybe_by_req)
         active = [
             r
             for r in reqs
             if requirement_graduation(
-                [task_outcome(t, None) for t in maybe_by_req.get(r.id, [])]
+                [task_outcome(t, None) for t in maybe_by_req.get(r.id, [])],
+                terminal_ready=terminal_ready.get(r.id, False) and r.status == "online",
             )
             is None
         ]
@@ -1102,7 +1102,7 @@ async def workbench(
 
         各仓合入时间可能错开：按任务归属取该仓自己的最后合入时间，避免先合入仓的部署被后合入仓拖掉；
         该仓没有合并任务时回退到全需求最后合入时间。"""
-        if r.status != "online":
+        if r.status not in ("confirmed", "online"):
             return {}
         merged_by_system: dict[int, datetime] = {}
         for t, outcome in zip(r_tasks, r_outcomes):
@@ -1236,7 +1236,7 @@ async def workbench(
                     "ci": ci_out,
                 }
             )
-        if requirement_graduation(outcomes) and r.id not in ancestor_ids:
+        if requirement_graduation(outcomes, terminal_ready=terminal_ready.get(r.id, False) and r.status == "online") and r.id not in ancestor_ids:
             continue  # 已收尾的需求退场，页面只留实时工作的（Bug 反馈的父需求例外）
         deps_by_system = requirement_deploys(r, r_tasks, outcomes)
         dep = max(deps_by_system.values(), key=lambda ev: ev.deployed_at, default=None)

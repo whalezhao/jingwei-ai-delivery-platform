@@ -1,7 +1,7 @@
 """部署后自动触发需求测试：事件匹配、调用 QA 内部接口、汇总通知。
 
-匹配口径（与 CD-AUTOTEST.md 第 5 节一致）：
-- 只处理系统内 status=online 的需求
+匹配口径（item 302 后的终态语义）：
+- 处理系统内「全部任务已合入、尚未终态」的需求（status=confirmed/online，且至少一个任务属于本系统）
 - 末次合入时间晚于部署时间 → 跳过（下次部署再测）
 - 该需求在同一环境、合入之后已有部署触发的批次 → 跳过
 - 其余逐个调 QA 发起，返回的 4xx 记成跳过原因，5xx/连不上记成错误
@@ -27,6 +27,7 @@ from .models import (
     utcnow,
 )
 from .notify import merge_mentions, notify, project_owners, qa_owners
+from .terminal import task_state
 
 log = logging.getLogger(__name__)
 
@@ -197,12 +198,18 @@ async def handle_deploy_event(db: AsyncSession, event_id: int) -> dict:
                         )
                     ),
                 ),
-                Requirement.status == "online",
+                Requirement.status.in_(("confirmed", "online")),
             )
         )
     ).all()
     for req in reqs:
-        merged_at = await last_merge_at(db, req.id)
+        # 只测「全部任务已合入、等待部署后测试」的需求；还有在跑/失败/关闭任务的不触发
+        req_tasks = list(
+            (await db.scalars(select(DevTask).where(DevTask.requirement_id == req.id))).all()
+        )
+        if not req_tasks or any(task_state(t) != "merged" for t in req_tasks):
+            continue
+        merged_at = max((t.merged_at or t.updated_at) for t in req_tasks)
         if merged_at and merged_at > ev.deployed_at:
             skipped.setdefault("merged_after_deploy", []).append(req.code)
             continue

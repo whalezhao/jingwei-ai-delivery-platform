@@ -31,10 +31,10 @@ from ..jobs import (
     _gitlab,
     _notify_task_final,
     ci_failure_analysis,
-    mark_requirement_online,
     notify_review_mismatch,
     review_head_mismatch,
 )
+from ..terminal import mark_requirement_terminal
 from ..llm import am_user_key, build_claude_env, resolve_llm
 from ..notify import merge_mentions, notify, project_owners
 from ..bug_feedback import deploy_allowed_refs
@@ -677,7 +677,7 @@ async def _mark_task_final(
     task.status = "done"
     if merged:
         task.merged_at = utcnow()
-        await mark_requirement_online(db, req)
+        await mark_requirement_terminal(db, req.id)
         if approved := await review_head_mismatch(db, project.id, mr_iid, sha):
             await notify_review_mismatch(db, group, req, task, approved, sha)
         await _notify_task_final(db, group, req, task, "merged")

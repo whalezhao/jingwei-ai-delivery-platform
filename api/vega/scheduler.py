@@ -27,6 +27,7 @@ from .jobs import (
 from .notify import notify
 from .reports import build_code_report, report_range
 from .models import DevGroup
+from .terminal import poll_requirements
 from .queue import requeue_dead_nodes
 
 log = logging.getLogger(__name__)
@@ -142,6 +143,14 @@ async def _job_deploy_poll() -> None:
             log.exception("deploy_poll failed")
 
 
+async def _job_terminal_poll() -> None:
+    async with sessionmaker()() as s:
+        try:
+            log.info("terminal_poll %s", await poll_requirements(s))
+        except Exception:  # noqa: BLE001
+            log.exception("terminal_poll failed")
+
+
 async def _job_requeue_dead() -> None:
     try:
         n = await requeue_dead_nodes()
@@ -231,6 +240,7 @@ def start_scheduler() -> None:
     scheduler.add_job(_job_merge_poll, "interval", minutes=10, id="merge_poll", max_instances=1)
     scheduler.add_job(_job_mr_review_backfill, "interval", minutes=10, id="mr_review_backfill", max_instances=1)
     scheduler.add_job(_job_deploy_poll, "interval", minutes=10, id="deploy_poll", max_instances=1)
+    scheduler.add_job(_job_terminal_poll, "interval", minutes=2, id="terminal_poll", max_instances=1)
     scheduler.add_job(_job_mr_autoflow, "interval", minutes=5, id="mr_autoflow", max_instances=1)
     scheduler.add_job(_job_requeue_dead, "interval", minutes=1, id="requeue_dead", max_instances=1)
     scheduler.add_job(

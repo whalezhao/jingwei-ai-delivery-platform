@@ -20,6 +20,7 @@ from .gitlab import GitlabClient, client_ctx
 from .llm import resolve_llm
 from .llm_client import LLMError, ask_llm
 from .matching import run_matching
+from .terminal import MR_CLOSED_MARK, mark_requirement_terminal
 from .models import (
     CommitFile,
     DailyStat,
@@ -1232,7 +1233,7 @@ async def merge_poll(db: AsyncSession) -> dict:
             task.status = "done"
             task.merged_at = utcnow()
             merged += 1
-            await mark_requirement_online(db, req)
+            await mark_requirement_terminal(db, req.id)
             if approved := await review_head_mismatch(
                 db, proj.id, task.mr_iid, mr.get("sha")
             ):
@@ -1330,15 +1331,7 @@ async def deploy_poll(db: AsyncSession) -> dict:
     return {"created": created, "retried": len(stale)}
 
 
-# merge_poll 标记 MR 被关闭的哨兵文案；工作台据此区分「MR 关闭」与「已合入」
-MR_CLOSED_MARK = "MR 被关闭"
-
-
-async def mark_requirement_online(db: AsyncSession, req: Requirement) -> None:
-    """需求下所有任务都已合入 → 需求置「已上线」；还有在跑/失败/关闭的任务就不动。"""
-    tasks = (await db.scalars(select(DevTask).where(DevTask.requirement_id == req.id))).all()
-    if tasks and all(t.status == "done" and not (t.error or "").startswith(MR_CLOSED_MARK) for t in tasks):
-        req.status = "online"
+# MR_CLOSED_MARK 由 terminal.py 导入（re-export 给旧调用方）
 
 
 async def _notify_task_final(
@@ -1351,8 +1344,9 @@ async def _notify_task_final(
     owners = await project_owners(db, project.id) if project else []
     if kind == "merged":
         text = (
-            f"✅ 任务 {task.code} 已上线：MR !{task.mr_iid} 已合并到 {mr_target_branch(req, project)}\n"
-            f"需求 {req.code}《{req.title}》{task.mr_url or ''}"
+            f"✅ 任务 {task.code} 已合并：MR !{task.mr_iid} 已合并到 {mr_target_branch(req, project)}\n"
+            f"需求 {req.code}《{req.title}》{task.mr_url or ''}\n"
+            "全部任务合入并部署成功、测试完成后需求自动上线"
         )
     else:
         text = f"🚪 任务 {task.code} 结束（MR 被关闭）：!{task.mr_iid} {task.mr_url or ''}"

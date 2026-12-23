@@ -442,7 +442,7 @@ async def test_autoflow_uses_iteration_branch_target(db, seeded, fb_cleanup):
         await db.refresh(dev)
         if expect_merge:
             assert "merge" in gl.calls and review.flow_state == "merged"
-            assert dev.status == "done" and req.status == "online"
+            assert dev.status == "done" and req.status == "confirmed"
         else:
             assert "merge" not in gl.calls and review.flow_state == ""
             assert dev.status == "mr_created"
