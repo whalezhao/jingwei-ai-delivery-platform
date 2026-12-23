@@ -364,7 +364,7 @@ async def test_on_review_done_max_round_blocks_without_task(db, seeded, gate_cle
 
 
 async def test_plan_review_chain_allows_only_one_auto_rework_round(db, seeded, gate_cleanup):
-    """首次阻塞 → 自动修订 1 轮 → 复审再阻塞 → 停止自动循环并通知。"""
+    """首次阻塞 → 自动修订 1 轮 → 修订稿跳过评审直接派发；历史 reviewing 状态再阻塞则停止自动循环。"""
     req = await _rework_req(db, seeded, gate_cleanup, status="confirmed", rework_state="reviewing")
     await db.flush()
     version = PlanVersion(requirement_id=req.id, version=1, content=PLAN_PASS)
@@ -397,21 +397,31 @@ async def test_plan_review_chain_allows_only_one_auto_rework_round(db, seeded, g
     )
     assert len(turns) == 1 and turns[0].payload["rework_round"] == 1
 
-    # 修订轮产出方案块 → 自动成版并送复审
+    # 修订轮产出方案块 → 跳过方案评审，直接定稿并派发开发任务
     assert await rework.on_plan_turn_done(
         db, req, PLAN_PASS.join(["<!-- vega:plan:begin -->\n", "\n<!-- vega:plan:end -->"]),
         {"rework": True},
     )
     await db.commit()
     await db.refresh(req)
-    assert req.rework_state == "reviewing"
+    assert req.rework_state is None
     version2 = await db.scalar(
         select(PlanVersion)
         .where(PlanVersion.requirement_id == req.id, PlanVersion.version == 2)
     )
-    assert version2 is not None
+    assert version2 is not None and version2.is_final is True
+    assert (
+        await db.scalars(
+            select(PlanReview).where(PlanReview.plan_version_id == version2.id)
+        )
+    ).all() == []
+    assert (
+        await db.scalars(select(DevTask).where(DevTask.requirement_id == req.id))
+    ).all() != []
 
-    # 复审仍有阻塞：停止自动循环，不再派下一轮修订
+    # 历史 reviewing 状态回调：复审仍有阻塞且已达自动修订上限 → 停止自动循环，不再派下一轮修订
+    req.rework_state = "reviewing"
+    await db.commit()
     review2 = PlanReview(
         requirement_id=req.id,
         plan_version_id=version2.id,

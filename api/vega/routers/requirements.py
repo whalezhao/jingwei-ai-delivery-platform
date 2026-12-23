@@ -2149,7 +2149,7 @@ async def assert_version_review_passed(
 async def dispatch_plan_version(
     db: AsyncSession, req: Requirement, version: PlanVersion, *, actor_id: int | None = None
 ) -> list[DevTask]:
-    """唯一「定稿 + 按改动点建任务 + 入队」入口（人工定稿与返工复审通过共用）。"""
+    """唯一「定稿 + 按改动点建任务 + 入队」入口（人工定稿与返工定稿共用）。"""
     systems = await _linked_systems(db, req)
     if not systems:
         raise HTTPException(400, "需求未关联系统")
@@ -2188,6 +2188,7 @@ async def dispatch_plan_version(
             status="pending",
             creator_id=req.claimant_id or actor_id,
             title=req.title,
+            rework_round=req.rework_round or 0,
         )
         db.add(task)
         await db.flush()

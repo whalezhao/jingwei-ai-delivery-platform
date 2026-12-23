@@ -382,7 +382,7 @@ export const zh = {
       openReq: "查看需求详情",
     },
     reworkReviewLine: "评审：{{result}}",
-    rework: "方案返工：CRG 初审未通过，由方案专家修订后重新走 EGM 复审",
+    rework: "方案返工：CRG 初审未通过，由方案专家修订后直接派发开发任务",
     reworkPlanning: "返工修订中（第 {{n}} 轮）",
     reworkCard: "返工方案（第 {{n}} 轮）",
     reworkReviewing: "返工方案复审中",

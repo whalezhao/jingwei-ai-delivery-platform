@@ -281,6 +281,29 @@ test("返工轮次展示阶段：state 为空时按本轮任务区分开发中/�
     "done",
   );
   assert.equal(reworkPhase({ ...base, rework: { round: 1, state: null } }, 1), "stopped");
+  // 跳过方案评审的返工：state 为空且不显示复审中，按本轮任务判定开发中/已完成
+  assert.equal(
+    reworkPhase(
+      {
+        ...base,
+        rework: { round: 2, state: null },
+        tasks: [makeTask(1), makeTask(10, { rework_round: 2, status: "running" })],
+      },
+      2,
+    ),
+    "developing",
+  );
+  assert.equal(
+    reworkPhase(
+      {
+        ...base,
+        rework: { round: 2, state: null },
+        tasks: [makeTask(1), makeTask(10, { rework_round: 2, status: "done", outcome: "merged" })],
+      },
+      2,
+    ),
+    "done",
+  );
 });
 
 test("定稿后 4 系统只保留有任务或方案标明改动的仓，无改动仓不参与列布局", () => {

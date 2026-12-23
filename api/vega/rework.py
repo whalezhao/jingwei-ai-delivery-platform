@@ -1,10 +1,9 @@
-"""方案返工回路：CRG 初审判「需修改」时，由方案阶段的 AM 专家出修订稿。
+"""方案返工回路：CRG 初审判「需修改」时，由方案阶段的 AM 专家出修订稿后直接定稿派发。
 
-    初审 modify → 方案专家修订 → Goldfish 复审 → 无阻塞项则定稿并重新派发
-    ↑                                                        │
-    └──────────────── 复审仍有阻塞项且未达上限 ←──────────────┘
+    初审 modify → 方案专家修订 → 自动成版 → 直接定稿并重新派发开发任务（跳过方案评审）
 
 只接 CRG 的 `modify`（代码要改）。`failed` 多半是执行器/网络问题，不该触发返工。
+`on_review_done` 保留给仍处于 reviewing 的历史返工状态与方案评审自动修订链。
 """
 
 from __future__ import annotations
@@ -128,7 +127,7 @@ def _prompt(req: Requirement, findings: str, *, source: str = "mr") -> str:
 2. 禁止顺带重构、全量补测、拆大函数或借修订扩大范围。
 3. 每条阻塞项必须逐条回应怎么改+涉及文件+验证方式。
 4. 修订后的完整方案必须放在 `<!-- vega:plan:begin -->` 与 `<!-- vega:plan:end -->` 之间，
-   平台会用它自动成版并送评审复审。
+   平台会用它自动成版并直接派发开发任务。
 5. 涉及契约/迁移的结论必须依据代码库现网实现核对，不得假设。"""
     else:
         opening = (
@@ -139,7 +138,7 @@ def _prompt(req: Requirement, findings: str, *, source: str = "mr") -> str:
 2. 禁止顺带重构、全量补测、拆大函数或为了降低 CRG 指标扩大范围。
 3. 每条阻塞项必须逐条回应怎么改+涉及文件+验证方式。
 4. 修订后的完整方案必须放在 `<!-- vega:plan:begin -->` 与 `<!-- vega:plan:end -->` 之间，
-   平台会用它自动成版并送 Goldfish 复审。
+   平台会用它自动成版并直接派发开发任务。
 5. 声称已落地/保留的改动必须指出所在分支/commit 或文件证据；不得假设。"""
     return f"""{opening}
 
@@ -187,7 +186,7 @@ async def start_rework(
 async def on_plan_turn_done(
     db: AsyncSession, req: Requirement, text: str, payload: dict
 ) -> bool:
-    """返工轮产出：抽方案块 → 成版 → 自动送 Goldfish 复审。"""
+    """返工轮产出：抽方案块 → 成版 → 直接定稿并派发开发任务（跳过方案评审）。"""
     if not payload.get("rework"):
         return False
     match = _PLAN_BLOCK.search(text or "")
@@ -207,18 +206,25 @@ async def on_plan_turn_done(
     version = PlanVersion(requirement_id=req.id, version=nxt, content=content)
     db.add(version)
     await db.flush()
-    req.rework_state = "reviewing"
-    # 延迟导入：requirements 依赖本模块调用的同一批服务，模块级导入会成环
-    from .routers.requirements import _enqueue_plan_review
-
-    await _enqueue_plan_review(db, req, version, trigger="rework")
+    tasks = await _finalize_and_dispatch(db, req, version)
+    if not tasks:
+        # 失败原因与 rework_state 已在 _finalize_and_dispatch 中处理并通知
+        return False
+    req.rework_state = None
+    await _notify(
+        db,
+        req,
+        "✅ 返工方案已直接派发（跳过方案评审）",
+        f"第 {req.rework_round} 轮修订稿已定稿并派发开发任务。",
+    )
+    await db.commit()
     return True
 
 
 async def _finalize_and_dispatch(
     db: AsyncSession, req: Requirement, version: PlanVersion
 ) -> list[DevTask]:
-    """复审通过：复用 requirements.dispatch_plan_version 统一派发入口（按改动点跳过 no-change 仓）。
+    """定稿派发：复用 requirements.dispatch_plan_version 统一派发入口（按改动点跳过 no-change 仓）。
 
     未关联系统 / 所有系统无改动时 dispatch 会抛 HTTPException(400)：返工链路来自 runner
     结果回调，这里必须收口并通知人工，不能让异常冒泡成 500 且把 rework_state 卡在 reviewing。

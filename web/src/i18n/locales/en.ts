@@ -386,7 +386,7 @@ export const en = {
       openReq: "Open requirement details",
     },
     reworkReviewLine: "Review: {{result}}",
-    rework: "Plan rework: CRG review failed; the plan expert revises it before EGM re-review",
+    rework: "Plan rework: CRG review failed; the plan expert revises it and dispatches dev tasks directly",
     reworkPlanning: "Revising plan (round {{n}})",
     reworkCard: "Rework plan (round {{n}})",
     reworkReviewing: "Re-reviewing revised plan",

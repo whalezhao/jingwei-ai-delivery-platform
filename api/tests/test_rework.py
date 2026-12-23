@@ -1,4 +1,4 @@
-"""方案返工回路：轮次上限、修订稿自动成版、进入复审状态。"""
+"""方案返工回路：轮次上限、修订稿自动成版并直接派发开发任务（跳过方案评审）。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,15 @@ from sqlalchemy import select
 from vega import rework
 from vega.config import get_settings
 from vega.crypto import decrypt
-from vega.models import PlanMessage, PlanReview, PlanVersion, Requirement, RunnerTask
+from vega.models import (
+    DevTask,
+    NotifyLog,
+    PlanMessage,
+    PlanReview,
+    PlanVersion,
+    Requirement,
+    RunnerTask,
+)
 
 PLAN_TEXT = "说明\n<!-- vega:plan:begin -->\n# 修订方案\n<!-- vega:plan:end -->\n"
 
@@ -56,7 +64,27 @@ async def req(db, seeded):
         await db.scalars(select(PlanReview).where(PlanReview.requirement_id == row.id))
     ).all():
         await db.delete(r)
+    for v in (
+        await db.scalars(select(PlanVersion).where(PlanVersion.requirement_id == row.id))
+    ).all():
+        await db.delete(v)
+    for t in (
+        await db.scalars(select(DevTask).where(DevTask.requirement_id == row.id))
+    ).all():
+        await db.delete(t)
     await db.commit()
+
+
+async def _notify_logs(db, group_id: int) -> list[NotifyLog]:
+    return list(
+        (
+            await db.scalars(
+                select(NotifyLog)
+                .where(NotifyLog.group_id == group_id, NotifyLog.reason == "plan_rework")
+                .order_by(NotifyLog.id)
+            )
+        ).all()
+    )
 
 
 async def test_start_rework_stops_at_round_cap(db, req):
@@ -75,23 +103,47 @@ async def test_start_rework_is_idempotent_while_running(db, req):
     assert req.rework_round == 0
 
 
-async def test_plan_turn_done_builds_version_and_queues_review(db, req):
+async def test_plan_turn_done_builds_version_and_dispatches_without_review(
+    db, seeded, req
+):
     req.rework_state = "planning"
+    req.rework_round = 1
     await db.commit()
 
-    assert await rework.on_plan_turn_done(db, req, PLAN_TEXT, {"rework": True})
+    assert await rework.on_plan_turn_done(db, req, PLAN_TEXT, {"rework": True}) is True
+    await db.refresh(req)
     versions = (
         await db.scalars(select(PlanVersion).where(PlanVersion.requirement_id == req.id))
     ).all()
     assert [v.content for v in versions] == ["# 修订方案"]
-    assert req.rework_state == "reviewing"
-    review = await db.scalar(select(PlanReview).where(PlanReview.requirement_id == req.id))
-    assert review is not None and review.status == "running"
-    task = await db.get(RunnerTask, review.runner_task_id)
-    assert task is not None and task.type == "egm_review" and task.payload["trigger"] == "rework"
+    assert versions[0].is_final is True
+    assert req.rework_state is None
+    assert req.status == "confirmed"
+    assert req.plan_md == "# 修订方案"
+
+    # 跳过方案评审：不建 PlanReview / egm_review 任务
+    assert (
+        await db.scalars(select(PlanReview).where(PlanReview.requirement_id == req.id))
+    ).all() == []
+    runner_tasks = (
+        await db.scalars(select(RunnerTask).where(RunnerTask.requirement_id == req.id))
+    ).all()
+    assert all(t.type != "egm_review" for t in runner_tasks)
+
+    # 直接派发开发任务，且任务归属本轮返工
+    dev_tasks = (
+        await db.scalars(select(DevTask).where(DevTask.requirement_id == req.id))
+    ).all()
+    assert len(dev_tasks) == 1
+    assert dev_tasks[0].rework_round == 1
+    dev_rts = [t for t in runner_tasks if t.type == "dev_task"]
+    assert len(dev_rts) == 1 and dev_rts[0].status == "queued"
+
+    logs = await _notify_logs(db, seeded["group"].id)
+    assert logs and "返工方案已直接派发（跳过方案评审）" in logs[-1].content
 
 
-async def test_plan_turn_without_block_stops_the_loop(db, req):
+async def test_plan_turn_without_block_stops_the_loop(db, seeded, req):
     req.rework_state = "planning"
     await db.commit()
 
@@ -100,6 +152,33 @@ async def test_plan_turn_without_block_stops_the_loop(db, req):
     assert (
         await db.scalars(select(PlanVersion).where(PlanVersion.requirement_id == req.id))
     ).all() == []
+    logs = await _notify_logs(db, seeded["group"].id)
+    assert logs and "方案返工未产出方案块" in logs[-1].content
+
+
+async def test_plan_turn_done_all_no_change_closes_loop_and_notifies(db, seeded, req):
+    """返工方案所有系统无改动：dispatch 400 被收口，不建任务、状态归零并通知。"""
+    no_change = (
+        "<!-- vega:plan:begin -->\n"
+        "## 改动点（按仓库）\n"
+        "### team/repo\n- 是否有改动：否（无改动）\n本仓无需修改。\n"
+        "<!-- vega:plan:end -->\n"
+    )
+    req.rework_state = "planning"
+    req.rework_round = 1
+    await db.commit()
+
+    assert await rework.on_plan_turn_done(db, req, no_change, {"rework": True}) is False
+    await db.refresh(req)
+    assert req.rework_state is None
+    assert (
+        await db.scalars(select(DevTask).where(DevTask.requirement_id == req.id))
+    ).all() == []
+    assert (
+        await db.scalars(select(PlanReview).where(PlanReview.requirement_id == req.id))
+    ).all() == []
+    logs = await _notify_logs(db, seeded["group"].id)
+    assert logs and "无法定稿派发" in logs[-1].content and "无改动" in logs[-1].content
 
 
 async def test_non_rework_turn_is_ignored(db, req):
