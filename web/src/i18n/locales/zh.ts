@@ -1268,6 +1268,9 @@ export const zh = {
     reviewExpand: "展开评审详情",
     reviewReport: "评审报告",
     reviewFindings: "问题列表",
+    reviewDelete: "删除评审",
+    reviewDeleteConfirm: "删除这条评审记录？删除后不可恢复，关联的评审任务日志会保留。",
+    reviewDeleted: "评审已删除",
   },
   qa: {
     title: "功能测试",

@@ -1,0 +1,192 @@
+{
+  "base": "http://127.0.0.1:8291",
+  "req_id": 35,
+  "startedAt": "2026-12-23T07:44:17.918Z",
+  "api": {
+    "before": [
+      {
+        "id": 101,
+        "status": "running",
+        "plan_version_id": 42
+      },
+      {
+        "id": 31,
+        "status": "done",
+        "plan_version_id": 43
+      },
+      {
+        "id": 30,
+        "status": "done",
+        "plan_version_id": 42
+      },
+      {
+        "id": 29,
+        "status": "cancelled",
+        "plan_version_id": 42
+      }
+    ]
+  },
+  "ui": {
+    "previewBefore": "方案评审结论 已完成 轻量评审 12/23 14:43 查看完整报告 评审通过，可定稿并进入任务池",
+    "previewAfter": "方案评审结论 运行中 轻量评审 12/23 15:43 排队中 · 已运行 1m 42s · 最后活动 12/23 15:43 查看完整报告 方案评审进行中，请稍候",
+    "deleteResponses": [
+      {
+        "url": "/api/requirements/35/plan/reviews/29",
+        "status": 200,
+        "body": "{\"ok\":true}"
+      },
+      {
+        "url": "/api/requirements/35/plan/reviews/31",
+        "status": 200,
+        "body": "{\"ok\":true}"
+      }
+    ],
+    "consoleErrors": [
+      "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    ],
+    "httpErrors": [
+      "404 /api/requirements/35/tests"
+    ]
+  },
+  "checks": [
+    {
+      "name": "运行中评审删除接口返回 400 且提示先停止",
+      "ok": true,
+      "detail": {
+        "status": 400,
+        "data": {
+          "detail": "评审进行中，请先停止评审"
+        }
+      }
+    },
+    {
+      "name": "运行中评审仍存在",
+      "ok": true,
+      "detail": [
+        101,
+        31,
+        30,
+        29
+      ]
+    },
+    {
+      "name": "运行中评审有停止按钮",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "运行中评审没有删除按钮",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "已取消评审有删除按钮与重试按钮",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "已完成评审有删除按钮",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "折叠前已取消评审显示无报告占位",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "折叠后报告/详情隐藏",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "删除已取消评审接口返回 200",
+      "ok": true,
+      "detail": {
+        "url": "/api/requirements/35/plan/reviews/29",
+        "status": 200,
+        "body": "{\"ok\":true}"
+      }
+    },
+    {
+      "name": "抽屉中已取消评审行消失",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "接口列表中已取消评审消失",
+      "ok": true,
+      "detail": [
+        101,
+        31,
+        30
+      ]
+    },
+    {
+      "name": "其它评审仍在（运行中/已完成）",
+      "ok": true,
+      "detail": [
+        101,
+        31,
+        30
+      ]
+    },
+    {
+      "name": "另一标签页通过 SSE 同步移除已删评审",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "预览评审删除后接口列表已移除",
+      "ok": true,
+      "detail": [
+        101,
+        30
+      ]
+    },
+    {
+      "name": "预览卡片不再显示已删除评审的通过结论",
+      "ok": true,
+      "detail": "方案评审结论 运行中 轻量评审 12/23 15:43 排队中 · 已运行 1m 42s · 最后活动 12/23 15:43 查看完整报告 方案评审进行中，请稍候"
+    },
+    {
+      "name": "预览卡片已回退到其余最新评审",
+      "ok": true,
+      "detail": "方案评审结论 运行中 轻量评审 12/23 15:43 排队中 · 已运行 1m 42s · 最后活动 12/23 15:43 查看完整报告 方案评审进行中，请稍候"
+    },
+    {
+      "name": "删除后运行中评审仍在且无删除按钮",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "重复删除返回 404",
+      "ok": true,
+      "detail": {
+        "status": 404,
+        "data": {
+          "detail": "评审不存在"
+        }
+      }
+    },
+    {
+      "name": "无意外失败请求（除既有 /tests 探测）",
+      "ok": true,
+      "detail": [
+        "404 /api/requirements/35/tests"
+      ]
+    },
+    {
+      "name": "无其他浏览器 console error",
+      "ok": true,
+      "detail": []
+    }
+  ],
+  "screenshots": [
+    "00-req35-page.png",
+    "01-drawer-before-delete.png",
+    "02-confirm-delete.png",
+    "03-after-delete-cancelled.png",
+    "04-after-delete-preview-review.png"
+  ]
+}

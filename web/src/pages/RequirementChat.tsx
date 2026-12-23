@@ -260,6 +260,14 @@ function reviewBlockerTitles(review: any): string[] {
     .filter(Boolean);
 }
 
+/** 删除某个评审 id 的本地 UI 状态（折叠/展开/事件缓存），避免残留到后续列表。 */
+function omitKey<T>(m: Record<number, T>, key: number): Record<number, T> {
+  if (!(key in m)) return m;
+  const next = { ...m };
+  delete next[key];
+  return next;
+}
+
 /** 评审批注：把 finding 的 Affected Scope 对到方案章节上。 */
 interface Finding {
   title?: string;
@@ -1581,6 +1589,7 @@ export default function RequirementChat() {
   const [annoOpen, setAnnoOpen] = useState<string | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
   const [reviewStopping, setReviewStopping] = useState<number | null>(null);
+  const [reviewDeleting, setReviewDeleting] = useState<number | null>(null);
   const [reviewCollapsed, setReviewCollapsed] = useState<Record<number, boolean>>({});
   const [reviewReportOpen, setReviewReportOpen] = useState<Record<number, boolean>>({});
   const [reviewFindingsOpen, setReviewFindingsOpen] = useState<Record<number, boolean>>({});
@@ -1777,6 +1786,17 @@ export default function RequirementChat() {
     [reqId],
   );
 
+  /** 本地移除一条评审并清掉它的抽屉/批注展开状态；预览结论由 reviews 派生自动回退。 */
+  const removeReviewLocal = useCallback((reviewId: number) => {
+    setReviews((list) => list.filter((r) => r.id !== reviewId));
+    setReviewCollapsed((m) => omitKey(m, reviewId));
+    setReviewReportOpen((m) => omitKey(m, reviewId));
+    setReviewFindingsOpen((m) => omitKey(m, reviewId));
+    setReviewEventsOpen((m) => omitKey(m, reviewId));
+    setReviewEvents((m) => omitKey(m, reviewId));
+    setAnnoOpen(null);
+  }, []);
+
   const anyReviewRunning = reviews.some((r) => r.status === "running");
 
   const reload = async () => {
@@ -1809,6 +1829,7 @@ export default function RequirementChat() {
     setViewMode(null);
     setAsk(null);
     setReviewStopping(null);
+    setReviewDeleting(null);
     setReviewCollapsed({});
     setReviewReportOpen({});
     setReviewFindingsOpen({});
@@ -2159,6 +2180,10 @@ export default function RequirementChat() {
                     : r.status;
                   toast.warning(i18n.t("reqChat.reviewUnfinished", { status: stText }));
                 }
+              } else if (evt.type === "plan_review_deleted") {
+                // 其它标签页/人删除了评审：同步移除，预览结论随之回退或清空
+                const rid = Number(evt.review_id ?? evt.id);
+                if (Number.isFinite(rid)) removeReviewLocal(rid);
               }
             },
             mode,
@@ -2465,6 +2490,28 @@ export default function RequirementChat() {
     }
     await runReview(reviewModeOf(r), r.plan_version_id ?? undefined);
   };
+  /** 删除一条已结束的评审记录：二次确认后调接口，本地移除并同步刷新。 */
+  const deleteReview = async (r: any) => {
+    if (r.status === "running" || reviewDeleting !== null) return;
+    const ok = await confirm({
+      title: t("reqChat.reviewDeleteConfirm"),
+      confirmText: t("common.delete"),
+      danger: true,
+    });
+    if (!ok) return;
+    setReviewDeleting(r.id);
+    try {
+      await api(`/api/requirements/${reqId}/plan/reviews/${r.id}`, { method: "DELETE" });
+      toast.success(t("reqChat.reviewDeleted"));
+      removeReviewLocal(r.id);
+      void refreshReviews();
+    } catch (e: any) {
+      toast.error(e.message);
+    } finally {
+      setReviewDeleting(null);
+    }
+  };
+
   const finalizeDoc = async (doc: any) => {
     try {
       await api(`/api/requirements/${reqId}/docs/${doc.id}/finalize`, { method: "POST" });
@@ -4457,6 +4504,19 @@ export default function RequirementChat() {
                       >
                         {t("reqChat.reviseByThis")}
                       </Button>
+                      {!running && canChat && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="rounded-lg text-destructive"
+                          disabled={reviewDeleting === r.id || reviewStopping !== null}
+                          title={t("reqChat.reviewDelete")}
+                          onClick={() => void deleteReview(r)}
+                        >
+                          <Trash2 size={13} />
+                          {t("reqChat.reviewDelete")}
+                        </Button>
+                      )}
                     </div>
                     {!collapsed && (
                       <>

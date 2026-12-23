@@ -1276,6 +1276,9 @@ export const en = {
     reviewExpand: "Expand review details",
     reviewReport: "Review report",
     reviewFindings: "Findings",
+    reviewDelete: "Delete review",
+    reviewDeleteConfirm: "Delete this review record? This cannot be undone; the related task logs are kept.",
+    reviewDeleted: "Review deleted",
   },
   qa: {
     title: "Functional testing",

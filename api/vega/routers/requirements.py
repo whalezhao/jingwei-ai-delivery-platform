@@ -2155,6 +2155,37 @@ async def cancel_plan_review(
     return out
 
 
+@router.delete("/{req_id}/plan/reviews/{review_id}")
+async def delete_plan_review(
+    req_id: int,
+    review_id: int,
+    db: AsyncSession = Depends(get_db),
+    me: Person = Depends(current_person),
+) -> dict:
+    """删除一条已结束的方案评审记录；保留关联 runner_task 供审计，运行中必须先停止。"""
+    req = await _get_req(db, req_id)
+    if req.claimant_id != me.id and not me.is_admin:
+        raise HTTPException(403, "只有认领人可删除评审")
+    async with _plan_review_lock(req.id):
+        await _lock_requirement_row(db, req.id)
+        review = await db.scalar(
+            select(PlanReview)
+            .where(PlanReview.id == review_id, PlanReview.requirement_id == req.id)
+            .with_for_update()
+        )
+        if not review:
+            raise HTTPException(404, "评审不存在")
+        if review.status == "running":
+            raise HTTPException(400, "评审进行中，请先停止评审")
+        await db.delete(review)
+        await db.commit()
+    bus.publish(
+        req.id,
+        {"type": "plan_review_deleted", "mode": "plan", "review_id": review_id},
+    )
+    return {"ok": True}
+
+
 @router.post("/{req_id}/plan/stop")
 async def stop_plan_turn(
     req_id: int,
