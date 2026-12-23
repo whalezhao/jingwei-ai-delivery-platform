@@ -546,6 +546,14 @@ class _Parser:
             val = w.literal()
             if val is None or val == "":
                 raise _Deny("for 循环列表词必须是字面量，已拒绝")
+            # 列表词若含空白/通配符/$/反引号，循环变量展开到未加引号的命令参数时会分词或
+            # 通配成额外参数（如 "a --output=/tmp/x" 注入 --output），只读阶段必须拒绝
+            if any(ch.isspace() or ch in "*?[$`{}" for ch in val):
+                raise _Deny(
+                    "for 循环列表词不能含空白、通配符（* ? [）、花括号或 $/反引号"
+                    "（未加引号的循环变量会分词/通配/展开注入选项）；"
+                    "请写成 for f in a b; do ...; done 这样的安全字面量"
+                )
             values.append(val)
             self.pos += 1
         if not values:
@@ -1011,6 +1019,11 @@ def _validate_find(args: list[Word], loop_vars: dict[str, list[str]]) -> None:
         "-xtype",
     }
     for combo in _expand_argv(args, loop_vars):
+        for a in combo:
+            if a.val is None and not a.safe_dynamic:
+                raise _Deny(
+                    "find 参数含未解析变量/命令替换（未加引号会分词注入 -exec/-delete）；请写明确路径或字面量"
+                )
         expect_value = False
         for a in combo:
             if a.val is None:
@@ -1193,10 +1206,12 @@ def _scan_sed_flags(script: str) -> bool:
 
 def _validate_sed(args: list[Word], loop_vars: dict[str, list[str]]) -> None:
     for combo in _expand_argv(args, loop_vars):
-        if any(a.val is None for a in combo):
-            if not all(a.val is not None or (a.prefix and not a.prefix.startswith("-")) for a in combo):
+        for a in combo:
+            if a.val is None and (
+                not a.safe_dynamic or not a.prefix or a.prefix.startswith("-")
+            ):
                 raise _Deny(
-                    "sed 参数含未解析变量/命令替换，可能被当作 -i 等写选项；请写明确的选项和脚本"
+                    "sed 参数含未解析变量/命令替换（未加引号会分词注入 -i 等写选项）；请写明确的选项和脚本"
                 )
         # 选项可能出现在脚本之后（GNU getopt 会置换参数），逐 token 解析
         scripts: list[str] = []
@@ -1285,6 +1300,11 @@ def _validate_sed(args: list[Word], loop_vars: dict[str, list[str]]) -> None:
 
 def _validate_sort(args: list[Word], loop_vars: dict[str, list[str]]) -> None:
     for combo in _expand_argv(args, loop_vars):
+        for a in combo:
+            if a.val is None and not a.safe_dynamic:
+                raise _Deny(
+                    "sort 参数含未解析变量/命令替换（未加引号会分词注入 -o 等写选项）；请写明确路径或字面量"
+                )
         end_opts = False
         for a in combo:
             if a.val is None:
@@ -1315,6 +1335,11 @@ def _validate_sort(args: list[Word], loop_vars: dict[str, list[str]]) -> None:
 
 def _validate_uniq(args: list[Word], loop_vars: dict[str, list[str]]) -> None:
     for combo in _expand_argv(args, loop_vars):
+        for a in combo:
+            if a.val is None and not a.safe_dynamic:
+                raise _Deny(
+                    "uniq 参数含未解析变量/命令替换（未加引号会分词注入输出文件参数）；请写明确路径或字面量"
+                )
         pos: list[_Arg] = []
         i = 0
         end_opts = False
@@ -1363,6 +1388,11 @@ def _validate_uniq(args: list[Word], loop_vars: dict[str, list[str]]) -> None:
 
 def _validate_tree(args: list[Word], loop_vars: dict[str, list[str]]) -> None:
     for combo in _expand_argv(args, loop_vars):
+        for a in combo:
+            if a.val is None and not a.safe_dynamic:
+                raise _Deny(
+                    "tree 参数含未解析变量/命令替换（未加引号会分词注入 -o 等写选项）；请写明确路径或字面量"
+                )
         i = 0
         end_opts = False
         value_long = {"--filelimit", "--timefmt", "--charset", "--sort"}
@@ -1407,6 +1437,11 @@ def _validate_tree(args: list[Word], loop_vars: dict[str, list[str]]) -> None:
 
 def _validate_xxd(args: list[Word], loop_vars: dict[str, list[str]]) -> None:
     for combo in _expand_argv(args, loop_vars):
+        for a in combo:
+            if a.val is None and not a.safe_dynamic:
+                raise _Deny(
+                    "xxd 参数含未解析变量/命令替换（未加引号会分词注入输出文件参数）；请写明确路径或字面量"
+                )
         pos: list[_Arg] = []
         i = 0
         end_opts = False
@@ -1454,6 +1489,10 @@ def _validate_rg(args: list[Word], loop_vars: dict[str, list[str]]) -> None:
     for combo in _expand_argv(args, loop_vars):
         for a in combo:
             if a.val is None:
+                if not a.safe_dynamic:
+                    raise _Deny(
+                        "rg 参数含未解析变量/命令替换（未加引号会分词注入 --pre 执行选项）；请写明确的模式/路径"
+                    )
                 if a.prefix and not a.prefix.startswith("-"):
                     continue
                 raise _Deny(
@@ -1470,6 +1509,11 @@ def _validate_rg(args: list[Word], loop_vars: dict[str, list[str]]) -> None:
 
 def _validate_date(args: list[Word], loop_vars: dict[str, list[str]]) -> None:
     for combo in _expand_argv(args, loop_vars):
+        for a in combo:
+            if a.val is None and not a.safe_dynamic:
+                raise _Deny(
+                    "date 参数含未解析变量/命令替换（未加引号会分词注入 -s 等选项）；请写明确参数或字面量"
+                )
         i = 0
         end_opts = False
         while i < len(combo):
@@ -1598,18 +1642,16 @@ def _git_arg_is_write_option(v: str) -> bool:
 def _git_check_common_args(combo: list[_Arg]) -> None:
     for a in combo:
         if a.val is None:
-            if a.prefix.startswith("-"):
-                raise _Deny(
-                    f"git 选项值 {a.prefix}... 不能使用变量/命令替换，无法确认不是 --output 等写选项；"
-                    "请写字面量参数"
-                )
-            if a.prefix:
-                # 字面量开头非 - 的参数不可能是选项
-                continue
+            # 未加引号的变量/命令替换会分词：即使字面量前缀不是 -，替换输出里的空格
+            # 也能拆出 --output 等写选项（HEAD:$(printf 'a --output=/tmp/x')）；只放行 safe_dynamic
             if not a.safe_dynamic:
                 raise _Deny(
-                    "git 参数含未解析变量/命令替换，可能被当作 --output 等写选项；"
+                    "git 参数含未解析变量/命令替换（未加引号会分词注入 --output 等写选项）；"
                     "请写字面量，或用 git merge-base/rev-parse 等只读子命令替换"
+                )
+            if _git_arg_is_write_option(a.prefix):
+                raise _Deny(
+                    f"git 选项 {a.prefix}... 可写文件或执行外部程序，只读阶段禁止；请输出到 stdout"
                 )
             continue
         v = a.val
@@ -1628,8 +1670,8 @@ def _git_grep_check(args: list[_Arg]) -> None:
     while i < len(args):
         a = args[i]
         if a.val is None:
-            if a.prefix.startswith("-"):
-                raise _Deny("git grep 选项含未解析变量/命令替换，无法确认是否只读")
+            if not a.safe_dynamic or a.prefix.startswith("-"):
+                raise _Deny("git grep 参数含未解析变量/命令替换（可能拆分/注入选项），无法确认是否只读")
             i += 1
             continue
         v = a.val
@@ -1670,8 +1712,6 @@ def _validate_git(args: list[Word], loop_vars: dict[str, list[str]]) -> None:
         while i < len(combo):
             a = combo[i]
             if a.val is None:
-                if a.prefix and not a.prefix.startswith("-"):
-                    break
                 raise _Deny(
                     "git 全局参数不能使用变量/命令替换；只读阶段仅允许 git -C <目录> [--no-pager] <只读子命令>"
                 )
@@ -1679,6 +1719,17 @@ def _validate_git(args: list[Word], loop_vars: dict[str, list[str]]) -> None:
             if v == "-C":
                 if i + 1 >= len(combo):
                     raise _Deny("git -C 缺少目录参数")
+                target = combo[i + 1]
+                if target.val is None:
+                    if not target.safe_dynamic or target.prefix.startswith("-"):
+                        raise _Deny(
+                            "git -C 目录参数不能含未解析变量/命令替换（未加引号会分词注入 -c 等全局选项）；"
+                            "请写字面量目录，或用 git merge-base/rev-parse 等只读子命令替换"
+                        )
+                elif target.val.startswith("-"):
+                    raise _Deny(
+                        f"git -C 目录参数不能以 - 开头（{target.val}）；请写明确目录路径"
+                    )
                 i += 2
                 continue
             if v == "--no-pager":
@@ -1736,8 +1787,8 @@ def _git_cat_file(args: list[_Arg]) -> None:
     got = False
     for a in args:
         if a.val is None:
-            if not a.prefix or a.prefix.startswith("-"):
-                raise _Deny("git cat-file 参数含未解析变量/命令替换，无法确认是否只读")
+            if not a.safe_dynamic:
+                raise _Deny("git cat-file 参数含未解析变量/命令替换（未加引号会分词注入选项），无法确认是否只读")
             continue
         v = a.val
         if v == "--":
@@ -1759,6 +1810,8 @@ def _git_branch(args: list[_Arg]) -> None:
     while i < len(args):
         a = args[i]
         if a.val is None:
+            if not a.safe_dynamic:
+                raise _Deny("git branch 参数含未解析变量/命令替换（未加引号会分词注入选项），无法确认是否只读")
             if end_opts or (a.prefix and not a.prefix.startswith("-")):
                 if not filter_mode:
                     raise _Deny("git branch 的参数含未解析变量，无法确认是列表过滤还是创建/删除分支")
@@ -1856,6 +1909,8 @@ def _git_tag(args: list[_Arg]) -> None:
     while i < len(args):
         a = args[i]
         if a.val is None:
+            if not a.safe_dynamic:
+                raise _Deny("git tag 参数含未解析变量/命令替换（未加引号会分词注入选项），无法确认是否只读")
             if end_opts or (a.prefix and not a.prefix.startswith("-")):
                 if not filter_mode:
                     raise _Deny("git tag 参数含未解析变量，无法确认是列表过滤还是创建/删除标签")
@@ -1936,6 +1991,8 @@ def _git_reflog(args: list[_Arg]) -> None:
     first_non_opt: str | None = None
     for a in args:
         if a.val is None:
+            if not a.safe_dynamic:
+                raise _Deny("git reflog 参数含未解析变量/命令替换（未加引号会分词注入选项），无法确认是否只读")
             if a.prefix and not a.prefix.startswith("-"):
                 continue
             raise _Deny("git reflog 参数含未解析变量/命令替换，无法确认是否只读")
@@ -1957,6 +2014,8 @@ def _git_config(args: list[_Arg]) -> None:
     while i < len(args):
         a = args[i]
         if a.val is None:
+            if not a.safe_dynamic:
+                raise _Deny("git config 参数含未解析变量/命令替换（未加引号会分词注入选项），无法确认是只读查询")
             if a.prefix and not a.prefix.startswith("-"):
                 i += 1
                 continue
@@ -2003,8 +2062,8 @@ def _git_worktree(args: list[_Arg]) -> None:
     # list 后的参数仅展示选项（-v/--porcelain），不会写；通用写选项已查
     for a in args[1:]:
         if a.val is None:
-            if not a.prefix or a.prefix.startswith("-"):
-                raise _Deny("git worktree list 参数含未解析变量/命令替换")
+            if not a.safe_dynamic or not a.prefix or a.prefix.startswith("-"):
+                raise _Deny("git worktree list 参数含未解析变量/命令替换（未加引号会分词注入选项）")
 
 
 def _git_submodule(args: list[_Arg]) -> None:

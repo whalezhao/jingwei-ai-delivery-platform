@@ -28,7 +28,7 @@ ALLOWED = [
     "for f in alpha beta; do echo \"item:$f\"; done",
     "for f in a b; do git -C /repo diff --stat HEAD:$f; done",
     "for f in a b; do find . -name \"$f\" -type f; done",
-    "for f in 'a b' c; do cat \"$f\"; done",
+    "for f in 'a' c; do cat \"$f\"; done",
     # req33：git grep | head、git grep -A
     "git -C /root/vega-workspace/app-1 grep -n -E 'report|导出' HEAD -- '*.yml' '*.yaml' | head -80",
     "git -C /root/vega-workspace/app-1 grep -n -A 120 'getReportFields' HEAD -- src",
@@ -115,6 +115,11 @@ ALLOWED = [
     f"curl -sS {AM}/skill-bridge/list?scope=all",
     f"curl -s --request POST --data-raw '{{\"q\":\"x\"}}' {KN}/v3/tools/search",
     "for u in http://am.test:8096/memory-bridge/a http://am.test:8096/memory-bridge/b; do curl -s $u; done",
+    # 安全动态参数（safe_dynamic 输出形状可控）与 echo 的 printf 替换
+    "git show HEAD:$(git merge-base HEAD x)",
+    "git cat-file -p $(git merge-base HEAD x)",
+    "git -C $(pwd) log --oneline -1",
+    "echo $(printf -- --output=/tmp/x)",
 ]
 
 # 线上报错 #4（写 /tmp 重定向被拒，提示模型直接用 stdout）+ 全部写/逃逸手段
@@ -312,6 +317,39 @@ DENIED = [
     f"curl -s -X DELETE {AM}/memory-bridge/x",
     f"curl -s -X POST {AM}/memory-bridge/x --output=/tmp/out",
     "for u in http://evil.test/a; do curl -s $u; done",
+    # 评审回归：动态参数分词注入写选项（prefix 非 - 也必须 safe_dynamic）
+    "git show HEAD:$(printf 'a --output=/tmp/x')",
+    "git show HEAD:$(echo a --output=/tmp/x)",
+    "git show $(printf 'a --output=/tmp/x')",
+    "git grep $(printf '--open-files-in-pager=sh') foo",
+    "git cat-file -p $(printf x)",
+    "git branch -l $(printf -- '-D x')",
+    "git tag -l $(printf -- '-d v1')",
+    "git config --get $(printf 'x')",
+    "git reflog $(printf 'x')",
+    "git worktree list $(printf 'x')",
+    "git submodule status $(printf 'x')",
+    "git stash list $(printf 'x')",
+    "git remote show $(printf 'x')",
+    # git -C 目录参数必须字面量或 safe_dynamic，且字面量不能以 - 开头
+    "git -C $X log",
+    "git -C /repo/$X log",
+    "git -C -c log",
+    "git -C --output=x log",
+    "git -C /repo -c alias.x=!sh log",
+    "git -C $(printf '/repo -c alias.x=!sh') log",
+    # for 列表词含空白/通配符/$/反引号（未加引号的循环变量可分词/通配注入选项）
+    'for f in "a --output=/tmp/x"; do git show HEAD:$f; done',
+    "for f in *.txt; do git show HEAD:$f; done",
+    "for f in a?.txt; do cat $f; done",
+    "for f in [ab].txt; do cat $f; done",
+    "for f in '$HOME'; do cat \"$f\"; done",
+    "for f in {--output=/tmp/x,--output=/tmp/y}; do git show $f; done",
+    # 其它 guard 命令的动态参数同样要 safe_dynamic（防分词注入 -exec/-i/-o/-s 等）
+    "find src/$(printf 'x -exec rm {} \\;')",
+    "sed -n '1p' dir/$(printf 'x -i')",
+    "sort dir/$(printf 'x -o out') file",
+    "date dir/$(printf 'x -s 2020')",
 ]
 
 
