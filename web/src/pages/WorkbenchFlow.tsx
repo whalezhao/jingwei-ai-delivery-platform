@@ -33,6 +33,7 @@ import {
   reqStages,
   reqSystems,
   reworkPhase,
+  showStageSlot,
   stageCards,
   stageCut,
   stageLinks,
@@ -62,8 +63,6 @@ export type { Mr, Req, Task } from "./workbenchFlowModel";
 
 const fmtT = (s?: string | null) => (s ? dayjs(s).format("MM-DD HH:mm") : null);
 const fullT = (s?: string | null) => (s ? dayjs(s).format("YYYY-MM-DD HH:mm:ss") : "—");
-const stamped = (key: MsgKey, s?: string | null) => (s ? `${i18n.t(key)} ${fmtT(s)}` : null);
-
 const REQ_STATUS: Record<string, [BadgeTone, MsgKey]> = {
   pool: ["neutral", "workbench.reqStatus.pool"],
   claimed: ["info", "workbench.reqStatus.claimed"],
@@ -83,24 +82,6 @@ const TASK_STATUS: Record<string, MsgKey> = {
   failed: "workbench.taskStatus.failed",
 };
 
-function ciChip(task: Task) {
-  const m = task?.mr;
-  if (!m) return null;
-  const gate = typeof m.gate === "string" ? m.gate : "";
-  if (!gate) return { cls: "ok", text: i18n.t("workbench.ciOk") };
-  if (["ci:failed", "ci:canceled"].includes(gate))
-    return { cls: "bad", text: i18n.t("workbench.ciFailed", { status: gate.slice(3) }) };
-  return { cls: "wait", text: i18n.t("workbench.ciWait", { status: gate.slice(3) }) };
-}
-function mergeChip(task: Task) {
-  const m = task?.mr;
-  if (!m) return null;
-  if (m.flow_state === "merged")
-    return { cls: "ok", text: i18n.t("workbench.mergedBranch", { branch: m.target_branch }) };
-  if (m.flow_state === "conflict_notified") return { cls: "bad", text: i18n.t("workbench.conflict") };
-  if (m.flow_state === "hold_not_mergeable") return { cls: "wait", text: i18n.t("workbench.holdMergeable") };
-  return null;
-}
 const NODE_LABEL: Record<NodeKey, MsgKey> = {
   doc: "workbench.node.doc",
   plan: "workbench.node.plan",
@@ -119,11 +100,6 @@ function reqNodes(r: Req): { key: NodeKey; label: MsgKey; state: St }[] {
   return reqStages(r).map((n) => ({ key: n.key, label: NODE_LABEL[n.key], state: n.state }));
 }
 
-const VERDICT: Record<string, MsgKey> = {
-  approve: "workbench.verdict.approve",
-  modify: "workbench.verdict.modify",
-  failed: "workbench.verdict.failed",
-};
 const STEP_TEXT: Record<string, MsgKey> = {
   ok: "workbench.step.ok",
   live: "workbench.step.live",
@@ -236,126 +212,6 @@ function ciStatusOf(task: Task): string | null {
   return null;
 }
 
-/** 阶段卡上的核心信息：没挂任务卡时，这一格也要看出「做了什么、什么时候」 */
-function nodeInfo(r: Req, key: NodeKey, state: St): { main: string; sub?: string | null; at?: string | null } {
-  const tasks = Array.isArray(r?.tasks) ? r.tasks : [];
-  const owners = Array.isArray(r?.owners) ? r.owners : [];
-  const first = tasks[0];
-  const m = first?.mr || null;
-  const step = i18n.t(STEP_TEXT[state]);
-  if (key === "doc")
-    return {
-      main: r.doc ? i18n.t("workbench.docVersion", { version: r.doc.version, file: r.doc.filename }) : step,
-      at: stamped("workbench.stampedDoc", r.doc?.time),
-    };
-  if (key === "plan")
-    return state === "ok"
-      ? {
-          main: r.plan
-            ? i18n.t("workbench.finalizedV", { version: r.plan.version })
-            : i18n.t("workbench.finalized"),
-          at: stamped("workbench.stampedDoc", r.plan?.time),
-        }
-      : { main: i18n.t("workbench.discussing") };
-  if (key === "plan_review") {
-    const review = latestPlanReview(r);
-    if (!review) return { main: i18n.t("workbench.planReview.none") };
-    const meta = [reviewModeText(review)];
-    if (review.version != null) meta.push(`v${review.version}`);
-    return {
-      main: reviewResultText(review),
-      sub: meta.join(" · "),
-      at: stamped("workbench.stampedReview", review.created_at),
-    };
-  }
-  if (key === "dev")
-    return {
-      main: tasks.length ? i18n.t("workbench.tasksN", { n: tasks.length }) : step,
-      sub: first?.runner_name ? `⚡ ${first.runner_name}` : null,
-      at: stamped("workbench.stampedStart", first?.created_at),
-    };
-  if (key === "review") {
-    if (!m) return { main: step };
-    return {
-      main: `${VERDICT[m.verdict] ? i18n.t(VERDICT[m.verdict]) : i18n.t("workbench.verdict.pending")}${
-        m.issues ? i18n.t("workbench.issues", { n: m.issues }) : ""
-      }`,
-      at: stamped("workbench.stampedReview", m.created_at),
-    };
-  }
-  if (key === "ci")
-    return {
-      main: (first && ciChip(first)?.text) || step,
-      at: stamped("workbench.stampedUpdate", m?.updated_at),
-    };
-  if (key === "merge")
-    return {
-      main: (first && mergeChip(first)?.text) || step,
-      at: stamped("workbench.stampedUpdate", m?.updated_at),
-    };
-  return {
-    main: owners.length
-      ? i18n.t("workbench.octoOwners", { owners: owners.join(i18n.t("projects.listSep")) })
-      : i18n.t("workbench.noOwners"),
-    at: stamped("workbench.stampedMr", m?.created_at),
-  };
-}
-
-/** 多仓子行的阶段信息：任务/MR/部署都只看这个仓自己的数据。 */
-function sysNodeInfo(
-  r: Req,
-  sys: Sys,
-  key: NodeKey,
-  state: St,
-  tasks: Task[],
-): { main: string; sub?: string | null; at?: string | null } {
-  const taskList = Array.isArray(tasks) ? tasks : [];
-  const first = taskList[0];
-  const m = first?.mr || null;
-  const step = i18n.t(STEP_TEXT[state]);
-  if (key === "dev")
-    return {
-      main: taskList.length ? i18n.t("workbench.tasksN", { n: taskList.length }) : step,
-      sub: first?.runner_name ? `⚡ ${first.runner_name}` : null,
-      at: stamped("workbench.stampedStart", first?.created_at),
-    };
-  if (key === "review") {
-    if (!m) return { main: step };
-    return {
-      main: `${VERDICT[m.verdict] ? i18n.t(VERDICT[m.verdict]) : i18n.t("workbench.verdict.pending")}${
-        m.issues ? i18n.t("workbench.issues", { n: m.issues }) : ""
-      }`,
-      at: stamped("workbench.stampedReview", m.created_at),
-    };
-  }
-  if (key === "ci")
-    return {
-      main: (first && ciChip(first)?.text) || step,
-      at: stamped("workbench.stampedUpdate", m?.updated_at),
-    };
-  if (key === "merge")
-    return {
-      main: (first && mergeChip(first)?.text) || step,
-      at: stamped("workbench.stampedUpdate", m?.updated_at),
-    };
-  if (key === "deploy")
-    return sys.deploy
-      ? {
-          main: `${sys.deploy.environment ?? ""} · ${String(sys.deploy.sha ?? "").slice(0, 8)}`,
-          at: stamped("workbench.stampedDeploy", sys.deploy.at),
-        }
-      : { main: step };
-  const sysOwners = Array.isArray(sys.owners) ? sys.owners : [];
-  const reqOwners = Array.isArray(r.owners) ? r.owners : [];
-  const owners = sysOwners.length ? sysOwners : reqOwners;
-  return {
-    main: owners.length
-      ? i18n.t("workbench.octoOwners", { owners: owners.join(i18n.t("projects.listSep")) })
-      : i18n.t("workbench.noOwners"),
-    at: stamped("workbench.stampedMr", m?.created_at),
-  };
-}
-
 type FlowCtx = {
   onOpenReq: (r: Req) => void;
   onOpenTask: (task: Task) => void;
@@ -371,7 +227,6 @@ type LaneModel = {
   cards: Task[];
   state: St;
   expert: string | null;
-  info: ReturnType<typeof nodeInfo>;
   /** 该仓本轮全部任务：各阶段列按同一顺序渲染，当前列没有卡片的任务用透明占位卡保持同行 */
   slots?: Task[];
   /** 非开发列补一个透明专家位，避免开发列的专家把卡片顶低导致跨列错位 */
@@ -387,7 +242,6 @@ type FlowStage = {
   state: St;
   cards: Task[];
   expert: string | null;
-  info: ReturnType<typeof nodeInfo>;
   /** 多仓需求的分叉阶段：同一阶段节点内按仓库分子行 */
   multi?: boolean;
   lanes?: LaneModel[];
@@ -1449,18 +1303,31 @@ function NodeBody({ datum, ctx }: { datum: FlowDatum; ctx: FlowCtx }) {
     ));
   };
   if (Array.isArray(lanes)) {
-    const firstReal = lanes.findIndex((l) => !l.spacer);
+    const hiddenIdle = lanes.map((lane) => !lane.spacer && !showStageSlot(datum.key, lane.state, lane.cards));
+    const firstReal = lanes.findIndex((lane, li) => !lane.spacer && !hiddenIdle[li]);
     return (
       <div className={`wb-node multi ${state}`}>
         <div className="wb-lanes">
           {lanes.map((lane, li) =>
-            lane.spacer ? (
+            lane.spacer || hiddenIdle[li] ? (
               <div
                 key={lane.system.id}
                 className="wb-lane-spacer"
+                data-lane-id={hiddenIdle[li] ? lane.system.id : undefined}
+                data-row-key={hiddenIdle[li] ? datum.rowKey : undefined}
                 aria-hidden
                 style={{ height: laneSlots?.[lane.system.id] || 0 }}
-              />
+              >
+                {hiddenIdle[li] && (
+                  <div
+                    data-lane-anchor={lane.system.id}
+                    style={{
+                      height: `calc(100% - ${li === 0 ? 0 : 8}px)`,
+                      marginTop: li === 0 ? 0 : 8,
+                    }}
+                  />
+                )}
+              </div>
             ) : (
               <div
                 className={`wb-lane${lane.cards.length ? "" : " no-cards"}${li === firstReal ? " first" : ""}`}
@@ -1515,6 +1382,7 @@ function NodeBody({ datum, ctx }: { datum: FlowDatum; ctx: FlowCtx }) {
       </div>
     );
   }
+  if (!showStageSlot(datum.key, state, cards)) return <div className="wb-node" aria-hidden />;
   return (
     <div className={`wb-node ${state}`}>
       {expert || (expertPad && cards.length > 0) ? (
@@ -1651,7 +1519,6 @@ function buildRows(
                   cards: [],
                   state: "idle",
                   expert: null,
-                  info: { main: "" },
                   spacer: true,
                 };
               }
@@ -1667,7 +1534,6 @@ function buildRows(
                 expert: n.key === "dev" ? sysExpert : null,
                 expertPad: n.key === "dev" ? null : sysExpert,
                 slots: sysTasks,
-                info: sysNodeInfo(view, sys, n.key, laneState, sysTasks),
               };
             });
             out.push({
@@ -1681,7 +1547,6 @@ function buildRows(
                 state: n.state,
                 cards: [],
                 expert: null,
-                info: { main: "" },
                 multi: true,
                 rowKey,
                 lanes,
@@ -1700,7 +1565,6 @@ function buildRows(
               state: n.state,
               cards: [],
               expert: expertFor(n.key),
-              info: nodeInfo(view, n.key, n.state),
             },
           });
         });
@@ -1750,7 +1614,6 @@ function buildRows(
             state: n.state,
             cards: cardsByNode[n.key] || [],
             expert: expertFor(n.key),
-            info: nodeInfo(view, n.key, n.state),
             taskSlots: tasks,
             expertPad: n.key === "dev" ? null : devExpert,
           },

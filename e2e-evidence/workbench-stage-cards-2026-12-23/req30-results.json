@@ -1,0 +1,95 @@
+{
+  "generatedAt": "2026-12-23T02:02:38.722Z",
+  "base": "http://127.0.0.1:5188",
+  "errors": [],
+  "checks": {
+    "reviewBackendShowsMr69": true,
+    "ciBackendIsEmptySpacer": true,
+    "ciFrontendHasCard": true,
+    "mergeBackendIsEmptySpacer": true,
+    "mergeFrontendHasCard": true,
+    "ciColumnDoesNotShowBackendTask": true,
+    "mergeColumnDoesNotShowBackendTask": true
+  },
+  "review": {
+    "text": "backend-service 需修改 12-23 17:10 MR !69 · 后端订单接口 问题 2（阻塞 1 · 建议 1） 需要补充边界条件处理 送审 12-22 14:00 · 完成 12-23 17:10 打开 MR ↗ frontend-web 可批准 12-22 17:30 MR !70 · 前端订单页面 问题 0（阻塞 0 · 建议 0） 已自动放行合并 送审 12-22 16:00 · 完成 12-22 17:30 打开 MR ↗",
+    "lanes": [
+      {
+        "id": "301",
+        "spacer": false,
+        "text": "backend-service 需修改 12-23 17:10 MR !69 · 后端订单接口 问题 2（阻塞 1 · 建议 1） 需要补充边界条件处理 送审 12-22 14:00 · 完成 12-23 17:10 打开 MR ↗",
+        "cards": [
+          "需修改 12-23 17:10 MR !69 · 后端订单接口 问题 2（阻塞 1 · 建议 1） 需要补充边界条件处理 送审 12-22 14:00 · 完成 12-23 17:10 打开 MR ↗"
+        ]
+      },
+      {
+        "id": "302",
+        "spacer": false,
+        "text": "frontend-web 可批准 12-22 17:30 MR !70 · 前端订单页面 问题 0（阻塞 0 · 建议 0） 已自动放行合并 送审 12-22 16:00 · 完成 12-22 17:30 打开 MR ↗",
+        "cards": [
+          "可批准 12-22 17:30 MR !70 · 前端订单页面 问题 0（阻塞 0 · 建议 0） 已自动放行合并 送审 12-22 16:00 · 完成 12-22 17:30 打开 MR ↗"
+        ]
+      }
+    ],
+    "stages": [
+      {
+        "cls": "wb-card wb-stage st-review s-bad",
+        "text": "需修改 12-23 17:10 MR !69 · 后端订单接口 问题 2（阻塞 1 · 建议 1） 需要补充边界条件处理 送审 12-22 14:00 · 完成 12-23 17:10 打开 MR ↗"
+      },
+      {
+        "cls": "wb-card wb-stage st-review s-ok",
+        "text": "可批准 12-22 17:30 MR !70 · 前端订单页面 问题 0（阻塞 0 · 建议 0） 已自动放行合并 送审 12-22 16:00 · 完成 12-22 17:30 打开 MR ↗"
+      }
+    ]
+  },
+  "ci": {
+    "text": "frontend-web 成功 12-22 17:25 verify 耗时 2m 25s 更新 12-22 17:25 打开流水线 ↗",
+    "lanes": [
+      {
+        "id": "301",
+        "spacer": true,
+        "text": "",
+        "cards": []
+      },
+      {
+        "id": "302",
+        "spacer": false,
+        "text": "frontend-web 成功 12-22 17:25 verify 耗时 2m 25s 更新 12-22 17:25 打开流水线 ↗",
+        "cards": [
+          "成功 12-22 17:25 verify 耗时 2m 25s 更新 12-22 17:25 打开流水线 ↗"
+        ]
+      }
+    ],
+    "stages": [
+      {
+        "cls": "wb-card wb-stage st-ci s-ok",
+        "text": "成功 12-22 17:25 verify 耗时 2m 25s 更新 12-22 17:25 打开流水线 ↗"
+      }
+    ]
+  },
+  "merge": {
+    "text": "frontend-web 已合并 12-22 17:30 MR !70 → main 合并 commit cccccccc 合并时间 12-22 17:30 打开 MR ↗",
+    "lanes": [
+      {
+        "id": "301",
+        "spacer": true,
+        "text": "",
+        "cards": []
+      },
+      {
+        "id": "302",
+        "spacer": false,
+        "text": "frontend-web 已合并 12-22 17:30 MR !70 → main 合并 commit cccccccc 合并时间 12-22 17:30 打开 MR ↗",
+        "cards": [
+          "已合并 12-22 17:30 MR !70 → main 合并 commit cccccccc 合并时间 12-22 17:30 打开 MR ↗"
+        ]
+      }
+    ],
+    "stages": [
+      {
+        "cls": "wb-card wb-stage st-merge s-ok",
+        "text": "已合并 12-22 17:30 MR !70 → main 合并 commit cccccccc 合并时间 12-22 17:30 打开 MR ↗"
+      }
+    ]
+  }
+}

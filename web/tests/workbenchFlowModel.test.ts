@@ -12,6 +12,7 @@ import {
   reqStages,
   reqSystems,
   reworkPhase,
+  showStageSlot,
   stageCards,
   stageCut,
   stageLinks,
@@ -213,6 +214,45 @@ test("双仓需求：任务按 system_id 分仓，评审/CI/合并子行互不�
   assert.equal(sysStages(r, s1, [t1]).find((s) => s.key === "review")?.state, "live");
   assert.equal(sysStages(r, s2, [t2]).find((s) => s.key === "dev")?.state, "live");
   assert.equal(sysStages(r, s2, [t2]).find((s) => s.key === "review")?.state, "idle");
+});
+
+test("双仓需求一行在评审、一行已合并：评审行 CI/自动合并列只留空槽不渲染占位卡", () => {
+  const s1 = makeSys(1);
+  const s2 = makeSys(2);
+  const reviewTask = makeTask(1, {
+    system_id: 1,
+    status: "mr_created",
+    mr: makeMr({ verdict: "modify" }),
+  });
+  const mergedTask = makeTask(2, {
+    system_id: 2,
+    status: "done",
+    outcome: "merged",
+    mr: makeMr({ verdict: "approve", flow_state: "merged" }),
+  });
+  const r = makeReq([reviewTask, mergedTask], { systems: [s1, s2] });
+  const stages = multiStages(r, [reviewTask, mergedTask]);
+  assert.equal(stages[multiStageCut(r, [reviewTask, mergedTask], stages)]?.key, "merge");
+
+  const reviewCards = sysStageCards([reviewTask], r, s1);
+  const reviewStates = sysStages(r, s1, [reviewTask]);
+  assert.deepEqual(reviewCards.dev?.map((t) => t.id), [1]);
+  assert.deepEqual(reviewCards.review?.map((t) => t.id), [1]);
+  assert.equal(reviewCards.ci, undefined);
+  assert.equal(reviewCards.merge, undefined);
+  for (const key of ["ci", "merge"] as const) {
+    const state = reviewStates.find((s) => s.key === key)?.state || "idle";
+    assert.equal(state, "idle");
+    assert.equal(showStageSlot(key, state, reviewCards[key] || []), false);
+  }
+  assert.equal(showStageSlot("review", "live", reviewCards.review || []), true);
+
+  const mergedCards = sysStageCards([mergedTask], r, s2);
+  const mergedStates = sysStages(r, s2, [mergedTask]);
+  for (const key of ["ci", "merge"] as const) {
+    assert.equal(mergedCards[key]?.length, 1);
+    assert.equal(showStageSlot(key, mergedStates.find((s) => s.key === key)?.state || "idle", mergedCards[key] || []), true);
+  }
 });
 
 test("双仓部署按仓分别呈现，测试节点只出现一次且汇合在上线后", () => {

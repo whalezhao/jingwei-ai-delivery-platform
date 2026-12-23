@@ -451,6 +451,12 @@ export function normalizeReq(raw: unknown): Req {
 
 /** 任务卡能停靠的阶段（部署/测试是需求级节点，不挂任务卡） */
 export const TASK_STAGE_KEYS: NodeKey[] = ["dev", "review", "ci", "merge", "notify"];
+/** 任务阶段列（开发/评审/CI/自动合并）未到达且无卡片时只留空槽，不画占位卡 */
+export const TASK_COLUMN_KEYS: NodeKey[] = ["dev", "review", "ci", "merge"];
+export function showStageSlot(stage: NodeKey, state: St, cards: Task[]): boolean {
+  if (asArray(cards).length > 0) return true;
+  return !(TASK_COLUMN_KEYS.includes(stage) && state === "idle");
+}
 
 /** 连线与圆点的动效档位：bad 红闪 / ok 绿实线 / live 蓝虚线流动 / idle 灰静态 */
 export function flowCls(task: Task): St {

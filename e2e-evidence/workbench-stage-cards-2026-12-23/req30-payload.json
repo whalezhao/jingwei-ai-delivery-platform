@@ -1,0 +1,203 @@
+{
+  "requirements": [
+    {
+      "id": 30,
+      "code": "REQ-30",
+      "title": "需求 30：多仓任务进度分叉",
+      "req_type": "requirement",
+      "status": "confirmed",
+      "parent_requirement_id": null,
+      "bug_round": 0,
+      "bug_summary": null,
+      "iteration_branches": {},
+      "can_open": true,
+      "claimant_name": "张三",
+      "created_at": "2026-12-22T02:00:00Z",
+      "system_id": 301,
+      "system_name": "backend-service",
+      "systems": [
+        {
+          "id": 301,
+          "name": "backend-service",
+          "path": "demo/backend-service",
+          "role": "primary",
+          "scope": "change",
+          "review_on": true,
+          "merge_on": true,
+          "deploy_on": true,
+          "owners": [
+            "王五"
+          ],
+          "deploy": null
+        },
+        {
+          "id": 302,
+          "name": "frontend-web",
+          "path": "demo/frontend-web",
+          "role": "related",
+          "scope": "change",
+          "review_on": true,
+          "merge_on": true,
+          "deploy_on": true,
+          "owners": [
+            "赵六"
+          ],
+          "deploy": null
+        }
+      ],
+      "group_id": 1,
+      "doc_final": true,
+      "plan_final": true,
+      "doc": {
+        "version": 1,
+        "filename": "订单改造方案-v1.md",
+        "time": "2026-12-22T03:00:00Z"
+      },
+      "plan": {
+        "version": 1,
+        "time": "2026-12-22T04:00:00Z",
+        "chars": 1280
+      },
+      "plan_egm": false,
+      "plan_reviews": [
+        {
+          "id": 1,
+          "plan_version_id": 1,
+          "version": 1,
+          "status": "done",
+          "blockers": 0,
+          "mode": "light",
+          "created_at": "2026-12-22T04:10:00Z",
+          "updated_at": "2026-12-22T04:16:00Z"
+        }
+      ],
+      "review_on": true,
+      "merge_on": true,
+      "owners": [
+        "王五",
+        "赵六"
+      ],
+      "doc_agent": null,
+      "plan_agent": null,
+      "deploy_on": true,
+      "rework": null,
+      "deploy": null,
+      "test": null,
+      "notify": null,
+      "tasks": [
+        {
+          "id": 3001,
+          "code": "TASK-3001",
+          "title": "后端订单接口开发",
+          "status": "reviewing",
+          "system_id": 301,
+          "system_name": "backend-service",
+          "rework_round": 0,
+          "can_open": true,
+          "branch": "feat/order-api",
+          "runner_name": "runner-01",
+          "expert_name": "李四",
+          "mr_iid": 69,
+          "mr_url": "https://gitlab.example/demo/-/merge_requests/69",
+          "error": null,
+          "outcome": null,
+          "merge_blocker": "review_modify",
+          "agents": {
+            "sub": 1,
+            "events": 20
+          },
+          "notify": null,
+          "created_at": "2026-12-22T05:00:00Z",
+          "started_at": "2026-12-22T05:02:00Z",
+          "finished_at": "2026-12-22T05:30:00Z",
+          "updated_at": "2026-12-23T09:10:00Z",
+          "merged_at": null,
+          "mr": {
+            "verdict": "modify",
+            "gate": "ci:running",
+            "pipeline_url": "https://gitlab.example/demo/-/pipelines/69",
+            "flow_state": "opened",
+            "target_branch": "main",
+            "title": "后端订单接口",
+            "summary": "需要补充边界条件处理",
+            "issues": 2,
+            "blockers": 1,
+            "suggestions": 1,
+            "merge_commit_sha": null,
+            "error": null,
+            "created_at": "2026-12-22T06:00:00Z",
+            "updated_at": "2026-12-23T09:10:00Z"
+          },
+          "ci": {
+            "status": "running",
+            "pipeline_id": 69,
+            "name": "verify",
+            "url": "https://gitlab.example/demo/-/pipelines/69",
+            "duration": null,
+            "updated_at": "2026-12-23T09:10:00Z",
+            "failed_jobs": []
+          }
+        },
+        {
+          "id": 3002,
+          "code": "TASK-3002",
+          "title": "前端订单页面适配",
+          "status": "done",
+          "system_id": 302,
+          "system_name": "frontend-web",
+          "rework_round": 0,
+          "can_open": true,
+          "branch": "feat/order-web",
+          "runner_name": "runner-02",
+          "expert_name": "王五",
+          "mr_iid": 70,
+          "mr_url": "https://gitlab.example/demo/-/merge_requests/70",
+          "error": null,
+          "outcome": "merged",
+          "merge_blocker": null,
+          "agents": {
+            "sub": 0,
+            "events": 12
+          },
+          "notify": {
+            "at": "2026-12-22T09:30:00Z",
+            "ok": true,
+            "reason": "mr_merged",
+            "channel": "octo"
+          },
+          "created_at": "2026-12-22T07:00:00Z",
+          "started_at": "2026-12-22T07:02:00Z",
+          "finished_at": "2026-12-22T09:18:00Z",
+          "updated_at": "2026-12-22T09:30:00Z",
+          "merged_at": "2026-12-22T09:30:00Z",
+          "mr": {
+            "verdict": "approve",
+            "gate": "",
+            "pipeline_url": "https://gitlab.example/demo/-/pipelines/88",
+            "flow_state": "merged",
+            "target_branch": "main",
+            "title": "前端订单页面",
+            "summary": "已自动放行合并",
+            "issues": 0,
+            "blockers": 0,
+            "suggestions": 0,
+            "merge_commit_sha": "cccccccccccccccccccccccccccccccccccccccc",
+            "error": null,
+            "created_at": "2026-12-22T08:00:00Z",
+            "updated_at": "2026-12-22T09:30:00Z"
+          },
+          "ci": {
+            "status": "success",
+            "pipeline_id": 88,
+            "name": "verify",
+            "url": "https://gitlab.example/demo/-/pipelines/88",
+            "duration": 145,
+            "updated_at": "2026-12-22T09:25:00Z",
+            "failed_jobs": []
+          }
+        }
+      ]
+    }
+  ],
+  "default_group_id": 1
+}
