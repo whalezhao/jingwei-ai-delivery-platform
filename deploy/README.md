@@ -186,6 +186,7 @@ DOCKER_DEFAULT_PLATFORM=linux/amd64 docker compose build
 - 默认国内镜像作为 build args 透传：`PIP_INDEX_URL`（清华）、`NPM_REGISTRY`（npmmirror）、`APT_MIRROR`（清华）。
 - 慢网 jdtls 可本地起 HTTP 服务覆盖：`JDTLS_URL=http://<host>:18099/jdtls.tar.gz docker compose --profile runner build runner`。
 - rtk 默认从 GitHub Releases 下载，超时/被墙可覆盖为镜像前缀（保留路径）：`RTK_BASE_URL=https://gh-proxy.com/https://github.com/rtk-ai/rtk/releases/download docker compose --profile runner build runner`（写进 `.env` 亦可）。
+- rtk 版本默认 `1.4.0`（`RTK_VERSION` 透传）。v1.2.0+ 的 x86_64 musl 二进制含未保护的 AVX2 指令，无 AVX2 的老 CPU（如 Intel Xeon E5-2620 v2）运行会 `Illegal instruction`；这类机器设 `RTK_VERSION=1.1.0` 重新构建即可（上游 issue #5043/#5115/#5526）。
 - 代理坑：宿主 `http_proxy=http://127.0.0.1:…`（mihomo）与 `~/.docker/config.json` 的 `proxies` 会被注入构建容器，`127.0.0.1` 指向容器自身导致 pip/npm 连不上。清掉 `proxies` 段或换可达地址，并：
 
 ```bash

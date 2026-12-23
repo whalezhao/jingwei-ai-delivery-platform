@@ -292,6 +292,8 @@ services:
         JDTLS_URL: ${JDTLS_URL:-https://download.eclipse.org/jdtls/snapshots/jdt-language-server-latest.tar.gz}
         # rtk release 默认 GitHub 官方，可覆盖为镜像前缀（保留原路径）
         RTK_BASE_URL: ${RTK_BASE_URL:-https://github.com/rtk-ai/rtk/releases/download}
+        # rtk 版本；无 AVX2 的老 CPU 设 1.1.0（上游 issue #5043/#5115/#5526）
+        RTK_VERSION: ${RTK_VERSION:-1.4.0}
         # apt 默认官方源（国内实测 14 KB/s），传到镜像站
         APT_MIRROR: ${APT_MIRROR:-deb.debian.org}
     restart: unless-stopped
