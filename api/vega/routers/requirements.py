@@ -33,6 +33,7 @@ from ..models import (
     PlanMessage,
     PlanReview,
     PlanVersion,
+    MrReview,
     System,
     Requirement,
     RequirementDoc,
@@ -41,6 +42,7 @@ from ..models import (
     RunnerTask,
     utcnow,
 )
+from ..jobs import MR_CLOSED_MARK
 from ..numbering import gen_session_id, next_requirement_code, next_task_code
 from ..notify import merge_mentions, notify, project_owners
 from ..queue import enqueue
@@ -527,34 +529,43 @@ async def delete_requirement(
 ) -> dict:
     """删除需求及其全部过程数据（文档、方案、会话、事件、任务）。
 
-    只允许删还没进开发流程的：任务一旦推到 GitLab 就带着 MR 关联，删了需求会让
-    webhook 按 (project, mr_iid) 找不到 DevTask 而静默 return，那条 MR 永远毕不了业。
+    任务必须全部处于终态且 MR 已收尾（closed/merged），否则 webhook 按
+    (project, mr_iid) 找不到 DevTask 会静默 return，还开着的 MR 永远毕不了业。
     """
     req = await _get_req(db, req_id)
     if req.claimant_id != me.id and (req.claimant_id is not None or req.proposer_id is not None) and not me.is_admin:
         raise HTTPException(403, "只有认领人或管理员可删除需求")
 
     tasks = (await db.scalars(select(DevTask).where(DevTask.requirement_id == req.id))).all()
-    if any(t.mr_iid or t.status not in ("pending", "failed") for t in tasks):
+
+    def _finished(t: DevTask) -> bool:
+        if t.mr_iid:
+            # MR 已关闭，或已合入（webhook / merge_poll 收尾置 done 且不写关闭标记）
+            return (t.error or "").startswith(MR_CLOSED_MARK) or t.status == "done"
+        # 还没进开发流程（pending/failed）或没有 MR 的终态（done no_change / cancelled）
+        return t.status in ("pending", "failed", "done", "cancelled")
+
+    if any(not _finished(t) for t in tasks):
         raise HTTPException(400, "需求下已有任务进入开发/评审流程，不能删除")
 
+    task_ids = [t.id for t in tasks]
+    active_cond = RunnerTask.requirement_id == req.id
+    if task_ids:
+        active_cond = or_(active_cond, RunnerTask.dev_task_id.in_(task_ids))
     running = await db.scalar(
         select(RunnerTask.id)
-        .where(
-            RunnerTask.requirement_id == req.id,
-            RunnerTask.status.in_(("queued", "claimed", "running")),
-        )
+        .where(active_cond, RunnerTask.status.in_(("queued", "claimed", "running")))
         .limit(1)
     )
     if running:
         raise HTTPException(400, "本轮还在生成，请先停止再删除")
 
     # 子表没有 ondelete cascade，且 dev_task.requirement_id 是 NOT NULL，逐个显式删更可控
-    task_ids = [t.id for t in tasks]
     msg_ids = list(await db.scalars(select(PlanMessage.id).where(PlanMessage.requirement_id == req.id)))
+    # plan_review 挂 requirement / plan_version / runner_task 三个外键，必须先删
+    await db.execute(delete(PlanReview).where(PlanReview.requirement_id == req.id))
     if task_ids:
         await db.execute(delete(DevTaskEvent).where(DevTaskEvent.dev_task_id.in_(task_ids)))
-        await db.execute(delete(DevTask).where(DevTask.id.in_(task_ids)))
     # plan_event 同时挂 requirement 和 runner_task：按任一维度删都会漏，先按需求删干净
     await db.execute(delete(PlanEvent).where(PlanEvent.requirement_id == req.id))
     await db.execute(delete(PlanAttachment).where(PlanAttachment.requirement_id == req.id))
@@ -563,7 +574,17 @@ async def delete_requirement(
     await db.execute(delete(PlanVersion).where(PlanVersion.requirement_id == req.id))
     await db.execute(delete(RequirementDoc).where(RequirementDoc.requirement_id == req.id))
     await db.execute(delete(RequirementSystem).where(RequirementSystem.requirement_id == req.id))
-    await db.execute(delete(RunnerTask).where(RunnerTask.requirement_id == req.id))
+    rt_cond = RunnerTask.requirement_id == req.id
+    if task_ids:
+        rt_cond = or_(rt_cond, RunnerTask.dev_task_id.in_(task_ids))
+    await db.execute(delete(RunnerTask).where(rt_cond))
+    if task_ids:
+        await db.execute(delete(DevTask).where(DevTask.id.in_(task_ids)))
+    # mr_review 无 requirement 外键，按任务关联的 (system, mr_iid) 清理，避免留孤儿
+    for system_id, mr_iid in {(t.system_id or req.system_id, t.mr_iid) for t in tasks if t.mr_iid}:
+        await db.execute(
+            delete(MrReview).where(MrReview.system_id == system_id, MrReview.mr_iid == mr_iid)
+        )
     await db.delete(req)
     await db.commit()
     return {"ok": True, "code": req.code}
