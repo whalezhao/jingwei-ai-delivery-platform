@@ -11,7 +11,9 @@ from vega.jobs import MR_CLOSED_MARK
 from vega.models import (
     DeployEvent,
     DevTask,
+    GitlabEvent,
     MrReview,
+    NotifyLog,
     PlanMessage,
     PlanReview,
     PlanVersion,
@@ -635,3 +637,295 @@ async def test_workbench_plan_reviews_all(client, db, seeded):
     assert blocker["created_at"]
     assert oldest["status"] == "done" and oldest["blockers"] == 1
     assert rows[other.id]["plan_reviews"] == []
+
+
+async def test_workbench_stage_card_fields(client, db, seeded):
+    """阶段卡专属字段：CI/合并/耗时/通知/Bug 来源/方案字数/QA 汇总，缺数据留空不编造。"""
+    from sqlalchemy import text
+
+    token, _ = await login_as(client, db, seeded["person"].gitlab_username)
+    client.headers["Authorization"] = f"Bearer {token}"
+    proj = seeded["project"]
+    proj.deploy_env_map = [{"gitlab": "test", "qa": "测试环境"}]
+    group = seeded["group"]
+    person_id = seeded["person"].id
+    uid = uuid.uuid4().hex[:6]
+    code = f"REQ-SC-{uid}"
+    task_merged_code = f"TASK-M-{uid}"
+    task_failed_code = f"TASK-C-{uid}"
+
+    req = Requirement(
+        system_id=proj.id,
+        code=code,
+        title="阶段卡字段",
+        status="claimed",
+        req_type="requirement",
+        claimant_id=person_id,
+    )
+    parent = Requirement(
+        system_id=proj.id,
+        code=f"REQ-P-{uid}",
+        title="父需求",
+        status="online",
+        req_type="requirement",
+        claimant_id=person_id,
+    )
+    bug = Requirement(
+        system_id=proj.id,
+        code=f"REQ-B-{uid}",
+        title="Bug 标题",
+        description="线上登录失败，点击无响应",
+        status="claimed",
+        req_type="bug",
+        bug_round=2,
+        claimant_id=person_id,
+    )
+    db.add_all([req, parent, bug])
+    await db.flush()
+    bug.parent_requirement_id = parent.id
+    for r in (req, parent, bug):
+        db.add(RequirementDoc(requirement_id=r.id, filename="需求.md", version=1, is_final=True, content=b"x"))
+    db.add(PlanVersion(requirement_id=req.id, version=2, content="一二三四五", is_final=True))
+    review = PlanReview(requirement_id=req.id, status="done", findings=[])
+    db.add(review)
+    base = utcnow()
+    merged_task = DevTask(
+        requirement_id=req.id,
+        code=task_merged_code,
+        title="已合并任务",
+        status="done",
+        creator_id=person_id,
+        branch="feat/merged",
+        mr_iid=41,
+        mr_url="http://gitlab.test/mr/41",
+        am_agent_id="agent-zhangsan",
+        merged_at=base,
+    )
+    failed_task = DevTask(
+        requirement_id=req.id,
+        code=task_failed_code,
+        title="CI 失败任务",
+        status="running",
+        creator_id=person_id,
+        branch="feat/ci",
+        mr_iid=42,
+        mr_url="http://gitlab.test/mr/42",
+    )
+    parent_task = DevTask(
+        requirement_id=parent.id,
+        code=f"TASK-P-{uid}",
+        status="done",
+        creator_id=person_id,
+        mr_iid=43,
+        merged_at=base - timedelta(hours=3),
+    )
+    db.add_all([merged_task, failed_task, parent_task])
+    await db.flush()
+    db.add_all(
+        [
+            MrReview(
+                system_id=proj.id,
+                group_id=proj.group_id,
+                mr_iid=41,
+                head_sha="a" * 40,
+                title="已合并 MR",
+                verdict="approve",
+                summary="没有阻塞问题",
+                issues=[{"severity": "high"}, {"severity": "low"}, {"severity": "critical"}],
+                pipeline_url="http://gitlab.test/p/41",
+                flow_state="merged",
+                target_branch="master",
+                gate="",
+            ),
+            MrReview(
+                system_id=proj.id,
+                group_id=proj.group_id,
+                mr_iid=42,
+                head_sha="b" * 40,
+                title="CI 失败 MR",
+                verdict="approve",
+                summary="需要修改",
+                issues=[{"severity": "high"}],
+                pipeline_url="http://gitlab.test/p/42",
+                gate="ci:failed",
+                target_branch="master",
+            ),
+            MrReview(
+                system_id=proj.id,
+                group_id=proj.group_id,
+                mr_iid=43,
+                head_sha="d" * 40,
+                verdict="approve",
+                flow_state="merged",
+                gate="",
+            ),
+            RunnerTask(
+                type="dev_task",
+                payload={},
+                dev_task_id=merged_task.id,
+                status="done",
+                claimed_at=base - timedelta(minutes=10),
+                finished_at=base,
+            ),
+            RunnerTask(
+                type="dev_task",
+                payload={},
+                dev_task_id=failed_task.id,
+                status="running",
+                claimed_at=base - timedelta(minutes=5),
+            ),
+            DeployEvent(
+                system_id=proj.id,
+                gitlab_project_id=proj.gitlab_project_id,
+                environment="test",
+                ref="master",
+                sha="e" * 40,
+                status="success",
+                deployed_at=base - timedelta(hours=1),
+            ),
+            NotifyLog(
+                group_id=group.id,
+                project_id=proj.id,
+                content=f"✅ 任务 {task_merged_code} 已上线：MR !41\n需求 {code}《阶段卡字段》",
+                reason="mr_merged",
+                ok=True,
+            ),
+            GitlabEvent(
+                group_id=group.id,
+                event_type="Merge Request Hook",
+                payload={
+                    "project": {"id": proj.gitlab_project_id},
+                    "object_attributes": {"iid": 41, "merge_commit_sha": "c" * 40},
+                },
+                handled_at=utcnow(),
+            ),
+            GitlabEvent(
+                group_id=group.id,
+                event_type="Pipeline Hook",
+                payload={
+                    "project": {"id": proj.gitlab_project_id},
+                    "object_attributes": {
+                        "id": 77,
+                        "sha": "a" * 40,
+                        "status": "success",
+                        "url": "http://gitlab.test/p/41",
+                        "duration": 12.5,
+                        "updated_at": "2026-12-23T01:02:03Z",
+                    },
+                    "builds": [],
+                },
+                handled_at=utcnow(),
+            ),
+            GitlabEvent(
+                group_id=group.id,
+                event_type="Pipeline Hook",
+                payload={
+                    "project": {"id": proj.gitlab_project_id},
+                    "object_attributes": {
+                        "id": 78,
+                        "sha": "b" * 40,
+                        "status": "failed",
+                        "name": "verify",
+                        "url": "http://gitlab.test/p/42",
+                        "duration": 300,
+                        "updated_at": 1797990000,
+                    },
+                    "builds": [
+                        {"name": "unit-test", "stage": "test", "status": "failed", "allow_failure": False},
+                        {"name": "lint-optional", "stage": "lint", "status": "failed", "allow_failure": True},
+                    ],
+                },
+                handled_at=utcnow(),
+            ),
+        ]
+    )
+    await db.commit()
+
+    # QA 表与 vega 同库；SQLite 测试库按需建最小列验证聚合口径
+    await db.execute(text("CREATE TABLE IF NOT EXISTS qa_test_tasks (id TEXT, requirement_id INTEGER)"))
+    await db.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS qa_run_batches "
+            "(id TEXT, task_id TEXT, environment_name TEXT, created_at TEXT)"
+        )
+    )
+    await db.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS qa_runs "
+            "(id TEXT, batch_id TEXT, status TEXT, total INTEGER, passed INTEGER, failed INTEGER, "
+            "failure_kind TEXT, started_at TEXT, ended_at TEXT)"
+        )
+    )
+    await db.execute(text("CREATE TABLE IF NOT EXISTS qa_task_cases (id TEXT, task_id TEXT)"))
+    await db.execute(
+        text("INSERT INTO qa_test_tasks (id, requirement_id) VALUES (:id, :rid)"),
+        {"id": f"tt-{uid}", "rid": req.id},
+    )
+    await db.execute(
+        text(
+            "INSERT INTO qa_run_batches (id, task_id, environment_name, created_at) "
+            "VALUES (:id, :tid, :env, :created)"
+        ),
+        {"id": f"b-{uid}", "tid": f"tt-{uid}", "env": "测试环境", "created": "2026-12-23 02:00:00"},
+    )
+    await db.execute(
+        text(
+            "INSERT INTO qa_runs (id, batch_id, status, total, passed, failed, failure_kind, "
+            "started_at, ended_at) VALUES (:id, :bid, 'succeeded', 5, 4, 1, NULL, "
+            "'2026-12-23 02:01:00', '2026-12-23 02:05:00')"
+        ),
+        {"id": f"r-{uid}", "bid": f"b-{uid}"},
+    )
+    await db.commit()
+
+    row = next(
+        r
+        for r in (await client.get("/api/workbench", params={"system_id": proj.id})).json()["requirements"]
+        if r["id"] == req.id
+    )
+    assert row["plan"]["chars"] == 5
+    assert row["notify"] == {
+        "at": row["notify"]["at"],
+        "ok": True,
+        "reason": "mr_merged",
+        "channel": "octo",
+    }
+    assert row["notify"]["at"]
+    assert row["created_at"]
+
+    # QA 汇总
+    assert row["test"]["status"] == "completed_with_failures"
+    assert row["test"]["total"] == 5 and row["test"]["passed"] == 4 and row["test"]["failed"] == 1
+    assert row["test"]["not_run"] == 0 and row["test"]["environment"] == "测试环境"
+    assert row["test"]["started_at"] and row["test"]["ended_at"]
+
+    tasks_by_code = {t["code"]: t for t in row["tasks"]}
+    merged = tasks_by_code[task_merged_code]
+    assert merged["outcome"] == "merged"
+    assert merged["expert_name"] == "张三"
+    assert merged["started_at"] and merged["finished_at"] and merged["merged_at"]
+    assert merged["notify"]["ok"] is True and merged["notify"]["channel"] == "octo"
+    assert merged["mr"]["title"] == "已合并 MR"
+    assert merged["mr"]["issues"] == 3 and merged["mr"]["blockers"] == 2 and merged["mr"]["suggestions"] == 1
+    assert merged["mr"]["merge_commit_sha"] == "c" * 40
+    assert merged["merge_blocker"] is None
+    assert merged["ci"]["status"] == "success" and merged["ci"]["duration"] == 12.5
+    assert merged["ci"]["updated_at"] == "2026-12-23T01:02:03+00:00"
+
+    failed = tasks_by_code[task_failed_code]
+    assert failed["merge_blocker"] == "ci:failed"
+    assert failed["ci"]["status"] == "failed" and failed["ci"]["pipeline_id"] == 78
+    assert failed["ci"]["failed_jobs"] == [{"name": "unit-test", "stage": "test"}]
+    assert failed["ci"]["duration"] == 300.0
+    assert failed["started_at"] and failed["finished_at"] is None
+
+    # Bug 反馈卡：父需求链接 + 来源部署环境/sha
+    bug_row = next(
+        r
+        for r in (await client.get("/api/workbench", params={"system_id": proj.id})).json()["requirements"]
+        if r["id"] == bug.id
+    )
+    assert bug_row["bug_summary"] == "线上登录失败，点击无响应"
+    assert bug_row["parent_code"] == parent.code and bug_row["parent_title"] == "父需求"
+    assert bug_row["source_deploy"]["environment"] == "test"
+    assert bug_row["source_deploy"]["sha"] == "e" * 40

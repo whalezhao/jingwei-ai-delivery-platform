@@ -86,7 +86,8 @@ export default function Workbench() {
                 },
               ]),
           );
-          setReqs(requirements.map((r) => ({ ...r, test: byId[r.id] ?? null })));
+          // 后端 workbench 已带完整 test 汇总；仅在后端缺省时用 QA 摘要兜底
+          setReqs(requirements.map((r) => ({ ...r, test: r.test ?? byId[r.id] ?? null })));
         } catch {
           setReqs(requirements);
         }
@@ -221,6 +222,15 @@ export default function Workbench() {
                   agentNames={agentNames}
                   onOpenReq={(r) => nav(`/reqs/${r.id}`)}
                   onOpenTask={(task) => nav(`/tasks/${task.id}`)}
+                  onOpenReqById={(id) => nav(`/reqs/${id}`)}
+                  onOpenQa={(r) =>
+                    nav(
+                      r.test?.batch_id
+                        ? `/qa/executions/${r.test.batch_id}`
+                        : `/qa/executions?requirement_id=${r.id}`,
+                    )
+                  }
+                  onOpenDeploy={(sys) => nav(`/systems/${sys.id}`)}
                 />
               </Suspense>
             )}

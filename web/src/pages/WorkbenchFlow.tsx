@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import type { Graph as G6Graph, GraphData } from "@antv/g6";
 import { useTranslation } from "react-i18next";
 import {
   Bell,
+  Bug,
   ClipboardCheck,
   Code2,
   FileCheck2,
@@ -13,6 +15,7 @@ import {
   Lightbulb,
   ListChecks,
   Rocket,
+  RotateCcw,
   type LucideIcon,
 } from "lucide-react";
 import dayjs from "dayjs";
@@ -28,6 +31,7 @@ import {
   multiStageCut,
   multiStages,
   reqStages,
+  reqSystems,
   reworkPhase,
   stageCards,
   stageCut,
@@ -97,25 +101,6 @@ function mergeChip(task: Task) {
   if (m.flow_state === "hold_not_mergeable") return { cls: "wait", text: i18n.t("workbench.holdMergeable") };
   return null;
 }
-/** 任务卡种类标签：流水线上走到哪一段（终态三分类 + 中间阶段） */
-function taskPhase(task: Task, r: Req, sys?: Sys): [BadgeTone, MsgKey] {
-  const reviewOn = sys ? sys.review_on : r.review_on;
-  const mergeOn = sys ? sys.merge_on : r.merge_on;
-  if (task.outcome === "merged") return ["success", "workbench.phase.merged"];
-  if (task.outcome === "closed") return ["warning", "workbench.phase.closed"];
-  if (task.outcome === "failed" || task.status === "failed") return ["danger", "workbench.phase.failed"];
-  if (task.mr_iid || task.status === "pushed") {
-    if (!reviewOn) return ["info", task.mr_iid ? "workbench.phase.pendingMerge" : "workbench.phase.submitting"];
-    const m = task.mr;
-    if (!m || m.verdict === "pending" || m.verdict === "modify") return ["info", "workbench.phase.review"];
-    if (m.verdict === "failed") return ["danger", "workbench.phase.reviewFailed"];
-    if (m.gate) return ["info", "workbench.phase.ci"];
-    return ["info", mergeOn ? "workbench.phase.autoMerging" : "workbench.phase.pendingMerge"];
-  }
-  if (task.status === "pending") return ["neutral", "workbench.phase.grabbing"];
-  return ["info", "workbench.phase.developing"];
-}
-
 const NODE_LABEL: Record<NodeKey, MsgKey> = {
   doc: "workbench.node.doc",
   plan: "workbench.node.plan",
@@ -167,6 +152,88 @@ function reviewModeText(review: PlanReviewSummary | null): string {
   return i18n.t(
     review?.mode === "egm" ? "workbench.planReview.modeEgm" : "workbench.planReview.modeLight",
   );
+}
+
+const stageTone = (state: St): BadgeTone =>
+  state === "ok" ? "success" : state === "live" ? "info" : state === "bad" ? "danger" : "neutral";
+const joinParts = (...parts: (string | null | undefined | false)[]): string | null => {
+  const list = parts.filter(Boolean) as string[];
+  return list.length ? list.join(" · ") : null;
+};
+const fmtDur = (sec?: number | null): string | null => {
+  if (sec == null || !Number.isFinite(sec) || sec < 0) return null;
+  const s = Math.round(sec);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${s % 60}s`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
+};
+const spanDur = (a?: string | null, b?: string | null): string | null => {
+  if (!a || !b) return null;
+  const ms = dayjs(b).valueOf() - dayjs(a).valueOf();
+  return Number.isFinite(ms) && ms >= 0 ? fmtDur(ms / 1000) : null;
+};
+const fmtPct = (rate?: number | null): string | null => {
+  if (rate == null || !Number.isFinite(rate)) return null;
+  return `${Math.round(rate * 100)}%`;
+};
+const shortSha = (sha?: string | null, n = 8): string | null => (sha ? sha.slice(0, n) : null);
+
+/** 每个错误只在所属阶段卡显示一次：CI 门禁失败→CI，评审未过→评审，关单→合并/通知，其余→开发 */
+function errorStage(task: Task, r: Req, sys?: Sys): NodeKey | null {
+  if (!task.error) return null;
+  const gate = typeof task.mr?.gate === "string" ? task.mr.gate : "";
+  if (gate === "ci:failed" || gate === "ci:canceled") return "ci";
+  if (task.mr?.verdict === "failed" || task.mr?.verdict === "modify") return "review";
+  if (task.mr?.flow_state === "conflict_notified") return "merge";
+  if (task.outcome === "closed") return taskStage(task, r, sys);
+  const reviewOn = sys ? sys.review_on : r.review_on;
+  if (task.mr_iid && reviewOn) return "review";
+  if (task.mr_iid) return taskStage(task, r, sys);
+  return "dev";
+}
+
+/** 自动合并卡点原因（后端已给 merge_blocker；旧接口缺省时按现有字段回退） */
+function mergeBlockerKey(task: Task): string | null {
+  if (task.merge_blocker) return task.merge_blocker;
+  const m = task.mr;
+  if (!m) return null;
+  if (m.flow_state === "conflict_notified") return "conflict";
+  if (m.flow_state === "hold_not_mergeable") return "hold";
+  if (m.flow_state === "empty_mr_skipped") return "empty_mr";
+  if (task.outcome === "closed") return "closed";
+  if (m.verdict === "failed") return "review_failed";
+  if (m.verdict === "modify") return "review_modify";
+  if (m.verdict === "pending" || !m.verdict) return "review_pending";
+  if (m.gate) return m.gate;
+  if (m.error) return "error";
+  return null;
+}
+function mergeBlockerLabel(blocker: string): string {
+  if (blocker.startsWith("ci:")) {
+    return i18n.t("workbench.stage.ciNotGreen", { status: blocker.slice(3) });
+  }
+  const map: Record<string, MsgKey> = {
+    closed: "workbench.stage.blockerClosed",
+    conflict: "workbench.stage.blockerConflict",
+    hold: "workbench.stage.blockerHold",
+    empty_mr: "workbench.stage.blockerEmptyMr",
+    review_failed: "workbench.stage.blockerReviewFailed",
+    review_modify: "workbench.stage.blockerReviewModify",
+    review_pending: "workbench.stage.blockerReviewPending",
+    error: "workbench.stage.blockerError",
+  };
+  return map[blocker] ? i18n.t(map[blocker]) : blocker;
+}
+function ciStatusOf(task: Task): string | null {
+  const ci = task.ci;
+  if (ci?.status) return ci.status;
+  const m = task.mr;
+  const gate = typeof m?.gate === "string" ? m.gate : "";
+  if (gate.startsWith("ci:")) return gate.slice(3);
+  // 初审 gate 为空且当时有流水线，说明已绿（与后端 ci 口径一致）
+  if (m && !gate && m.pipeline_url && ["approve", "modify"].includes(m.verdict)) return "success";
+  return null;
 }
 
 /** 阶段卡上的核心信息：没挂任务卡时，这一格也要看出「做了什么、什么时候」 */
@@ -292,6 +359,12 @@ function sysNodeInfo(
 type FlowCtx = {
   onOpenReq: (r: Req) => void;
   onOpenTask: (task: Task) => void;
+  /** Bug 反馈卡里的父需求链接 */
+  onOpenReqById?: (id: number) => void;
+  /** 测试用例阶段卡跳 QA 详情 */
+  onOpenQa?: (r: Req) => void;
+  /** 多仓部署阶段卡跳该系统部署页 */
+  onOpenDeploy?: (sys: Sys) => void;
 };
 type LaneModel = {
   system: Sys;
@@ -338,161 +411,1017 @@ type FlowDatum =
   | { kind: "rework"; req: Req; round: number }
   | FlowStage;
 
-/** 任务卡：并进流程里它当前所处的阶段节点，带该阶段的必要信息 */
-function TaskCard({
-  task,
-  r,
-  sys,
-  onOpen,
+/** 统一阶段卡骨架：阶段色左框 + 阶段图标 + 状态 badge + 右上本阶段时间 + 主行 + 专属行 + 底部主操作 */
+type CardStage = NodeKey | "req" | "rework" | "bug";
+type CardAction = {
+  label: string;
+  href?: string;
+  onClick?: () => void;
+  denied?: boolean;
+  title?: string;
+};
+function CardShell({
+  stage,
+  state,
+  badge,
+  time,
+  timeTitle,
+  main,
+  mainTitle,
+  rows,
+  error,
+  action,
+  onClick,
+  cardId,
   ghost,
+  className,
+  title,
 }: {
-  task: Task;
-  r: Req;
-  sys?: Sys;
-  onOpen: () => void;
+  stage: CardStage;
+  state: St;
+  badge: ReactNode;
+  time?: string | null;
+  timeTitle?: string;
+  main: ReactNode;
+  mainTitle?: string;
+  rows?: (ReactNode | null | undefined | false)[];
+  error?: string | null;
+  action?: CardAction | null;
+  onClick?: () => void;
+  cardId?: number;
   ghost?: boolean;
+  className?: string;
+  title?: string;
 }) {
-  const { t } = useTranslation();
-  const denied = t("errors.denied");
-  const cls = flowCls(task);
-  const ci = ciChip(task);
-  const mg = mergeChip(task);
-  const phase = taskPhase(task, r, sys);
-  const notified = taskStage(task, r, sys) === "notify";
-  const sysOwners = Array.isArray(sys?.owners) ? sys.owners : [];
-  const reqOwners = Array.isArray(r?.owners) ? r.owners : [];
-  const ownerList = sysOwners.length ? sysOwners : reqOwners;
-  const status = TASK_STATUS[task.status];
+  const Icon =
+    stage === "req" ? FileText : stage === "rework" ? RotateCcw : stage === "bug" ? Bug : LANE_ICON[stage];
+  const rowList = (rows || []).filter(
+    (row) => row !== null && row !== undefined && row !== false && row !== "",
+  );
+  const onKeyDown = onClick
+    ? (e: ReactKeyboardEvent<HTMLDivElement>) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClick();
+        }
+      }
+    : undefined;
+  const runAction = () => {
+    if (action?.denied) {
+      toast.info(i18n.t("errors.denied"));
+      return;
+    }
+    action?.onClick?.();
+  };
   return (
     <div
-      className={`wb-card wb-task ${cls}`}
-      data-card-id={ghost ? undefined : task.id}
+      className={`wb-card wb-stage st-${stage} s-${state}${className ? ` ${className}` : ""}`}
+      data-card-id={ghost ? undefined : cardId}
       aria-hidden={ghost || undefined}
       style={ghost ? { visibility: "hidden" } : undefined}
+      title={title}
+      role={onClick ? "button" : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onClick={onClick}
+      onKeyDown={onKeyDown}
     >
-      <div className="wb-task-head">
-        <i className={`wb-dot ${cls}`} />
-        <span
-          className={`wb-task-title${task.can_open ? "" : " muted"}`}
-          title={task.can_open ? task.scope || task.title || "" : t("workbench.scopeDenied")}
-          onClick={task.can_open ? undefined : () => toast.info(denied)}
-        >
-          {task.title || task.code}
+      <div className="wb-stage-head">
+        <span className="wb-stage-id">
+          <Icon className="wb-stage-icon" size={12} strokeWidth={1.9} aria-hidden />
+          <Badge tone={stageTone(state)} className="wb-stage-badge">
+            {badge}
+          </Badge>
         </span>
-        <span
-          className="wb-task-time"
-          title={t("workbench.createdUpdated", { created: fullT(task.created_at), updated: fullT(task.updated_at) })}
-        >
-          🕒 {fmtT(task.updated_at) || "—"}
-        </span>
-      </div>
-      <div className="wb-chips">
-        {/* 阶段标签放 chips 行：卡片只有 100 多像素宽，挤在标题行会被顶出卡片外 */}
-        <Badge tone={phase[0]} className="wb-phase">{t(phase[1])}</Badge>
-        <a
-          className={`wb-chip mono${task.can_open ? "" : " muted"}`}
-          title={task.can_open ? t("workbench.viewTask", { code: task.code }) : denied}
-          onClick={task.can_open ? onOpen : () => toast.info(denied)}
-        >
-          {task.code}
-        </a>
-        <span className="wb-chip">
-          {task.runner_name
-            ? `⚡ ${task.runner_name}`
-            : task.status === "queued"
-              ? t("workbench.queued")
-              : "·"}
-        </span>
-        {task.agents && task.agents.sub > 0 && (
-          <a
-            className={`wb-chip${cls === "live" ? " live" : ""}${task.can_open ? "" : " muted"}`}
-            onClick={task.can_open ? onOpen : () => toast.info(denied)}
-            title={t("workbench.eventsTip", { n: task.agents.events })}
-          >
-            {cls === "live"
-              ? t("workbench.mainSubLive", { n: task.agents.sub })
-              : t("workbench.mainSub", { n: task.agents.sub })}
-          </a>
-        )}
-        {task.mr_iid ? (
-          <span className="wb-chip">
-            MR{" "}
-            {task.mr_url ? (
-              <a href={task.mr_url} target="_blank" rel="noreferrer" className="mono">
-                !{task.mr_iid}
-              </a>
-            ) : (
-              <span className="mono">!{task.mr_iid}</span>
-            )}{" "}
-            {VERDICT[task.mr?.verdict || ""] ? t(VERDICT[task.mr?.verdict || ""]) : "⏳"}
+        {time && (
+          <span className="wb-stage-time" title={timeTitle ?? fullT(time)}>
+            {fmtT(time)}
           </span>
-        ) : (
-          <span className="wb-chip">{status ? t(status) : task.status}</span>
         )}
-        {task.mr && task.mr.issues > 0 && (
-          <span className="wb-chip wait">{t("workbench.issuesShort", { n: task.mr.issues })}</span>
-        )}
-        {ci && (task.mr?.pipeline_url && ci.cls !== "ok" ? (
-          <a className={`wb-chip ${ci.cls}`} href={task.mr.pipeline_url} target="_blank" rel="noreferrer">
-            {ci.text} ↗
-          </a>
-        ) : (
-          <span className={`wb-chip ${ci.cls}`}>{ci.text}</span>
-        ))}
-        {mg && <span className={`wb-chip ${mg.cls}`}>{mg.text}</span>}
       </div>
-      {task.mr?.summary && (
-        <div className="wb-note" title={task.mr.summary}>
-          {task.mr.summary}
+      <div
+        className="wb-stage-main"
+        title={mainTitle ?? (typeof main === "string" ? main : undefined)}
+      >
+        {main}
+      </div>
+      {rowList.map((row, i) => (
+        <div className="wb-stage-row" key={i} title={typeof row === "string" ? row : undefined}>
+          {row}
+        </div>
+      ))}
+      {error && (
+        <div className="wb-error" title={error}>
+          ⚠ {error}
         </div>
       )}
-      {notified && (
-        <div className="wb-note">
-          📣 {task.mr_iid ? t("workbench.notifiedOwners") : t("workbench.pendingNotifyOwners")}
-          {ownerList.length
-            ? t("workbench.ownersJoin", { owners: ownerList.join(t("projects.listSep")) })
-            : t("workbench.ownersUnset")}
-        </div>
-      )}
-      {task.error && (
-        <div className="wb-error" title={task.error}>
-          ⚠ {task.error}
+      {action && (
+        <div className="wb-stage-action">
+          {action.href ? (
+            <a
+              className="wb-stage-link"
+              href={action.href}
+              target="_blank"
+              rel="noreferrer"
+              title={action.title}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {action.label} ↗
+            </a>
+          ) : (
+            <button
+              type="button"
+              className="wb-stage-link"
+              title={action.title}
+              onClick={(e) => {
+                e.stopPropagation();
+                runAction();
+              }}
+            >
+              {action.label}
+            </button>
+          )}
         </div>
       )}
     </div>
   );
 }
 
+/** 任务卡：按所在列渲染本阶段专属字段；跨阶段信息不再重复贴 chip */
+function TaskStageCard({
+  task,
+  stage,
+  r,
+  sys,
+  ctx,
+  ghost,
+}: {
+  task: Task;
+  stage: NodeKey;
+  r: Req;
+  sys?: Sys;
+  ctx: FlowCtx;
+  ghost?: boolean;
+}) {
+  const { t } = useTranslation();
+  const openTask = () => (task.can_open ? ctx.onOpenTask(task) : toast.info(t("errors.denied")));
+  const openReq = () => (r.can_open ? ctx.onOpenReq(r) : toast.info(t("errors.denied")));
+  const err = errorStage(task, r, sys) === stage ? task.error : null;
+  const timeTitle = t("workbench.createdUpdated", {
+    created: fullT(task.created_at),
+    updated: fullT(task.updated_at),
+  });
+  const sysOwners = Array.isArray(sys?.owners) ? sys.owners : [];
+  const reqOwners = Array.isArray(r.owners) ? r.owners : [];
+  const owners = sysOwners.length ? sysOwners : reqOwners;
+
+  if (stage === "dev") {
+    const failed = task.status === "failed" || task.outcome === "failed";
+    const closed = task.outcome === "closed";
+    const done = task.outcome === "merged" || task.status === "done";
+    const st: St = failed
+      ? "bad"
+      : closed
+        ? "idle"
+        : done
+          ? "ok"
+          : ["queued", "running", "pushed", "reviewing", "cicd", "mr_created"].includes(task.status)
+            ? "live"
+            : "idle";
+    const badge = failed
+      ? t("workbench.stage.devFailed")
+      : closed
+        ? t("workbench.stage.devCancelled")
+        : done
+          ? t("workbench.stage.devDone")
+          : task.status === "pending"
+            ? t("workbench.stage.devPending")
+            : task.status === "queued"
+              ? t("workbench.stage.devQueued")
+              : t("workbench.stage.devRunning");
+    const startT = task.started_at || task.created_at;
+    const endT = task.finished_at || (done || failed || closed ? task.updated_at : null);
+    const dur = spanDur(startT, endT);
+    return (
+      <CardShell
+        stage="dev"
+        state={st}
+        badge={badge}
+        time={startT || task.updated_at}
+        timeTitle={timeTitle}
+        main={
+          <>
+            <span className="mono">{task.code}</span>
+            {task.title ? ` · ${task.title}` : ""}
+          </>
+        }
+        mainTitle={task.scope || task.title || task.code}
+        rows={[
+          joinParts(
+            task.branch ? `${t("workbench.stage.branch")} ${task.branch}` : null,
+            task.expert_name ? `${t("workbench.stage.expert")} ${task.expert_name}` : null,
+          ),
+          joinParts(
+            task.runner_name
+              ? `runner ${task.runner_name}`
+              : ["pending", "queued"].includes(task.status)
+                ? t("workbench.queued")
+                : null,
+            dur ? `${t("workbench.stage.duration")} ${dur}` : null,
+          ),
+          task.agents
+            ? `${t("workbench.stage.agents")} ${t("workbench.stage.events", {
+                sub: task.agents.sub,
+                events: task.agents.events,
+              })}`
+            : null,
+        ]}
+        error={err}
+        action={{ label: t("workbench.stage.openTask"), onClick: openTask, denied: !task.can_open }}
+        onClick={openTask}
+        cardId={task.id}
+        ghost={ghost}
+      />
+    );
+  }
+
+  if (stage === "review") {
+    const m = task.mr;
+    const hasMr = !!task.mr_iid || !!m;
+    const st: St = !hasMr
+      ? "idle"
+      : !m
+        ? "live"
+        : m.verdict === "approve"
+          ? "ok"
+          : ["modify", "failed"].includes(m.verdict)
+            ? "bad"
+            : "live";
+    const badge = !m
+      ? hasMr
+        ? t("workbench.stage.reviewPending")
+        : t("workbench.stage.reviewNone")
+      : m.verdict === "approve"
+        ? t("workbench.stage.reviewApprove")
+        : m.verdict === "modify"
+          ? t("workbench.stage.reviewModify")
+          : m.verdict === "failed"
+            ? t("workbench.stage.reviewFailed")
+            : t("workbench.stage.reviewPending");
+    const total = m?.issues ?? 0;
+    const blockers = m?.blockers ?? 0;
+    const suggestions = m?.suggestions ?? Math.max(0, total - blockers);
+    const openMr = () => {
+      if (task.mr_url) window.open(task.mr_url, "_blank", "noreferrer");
+      else openTask();
+    };
+    const action: CardAction | null = m
+      ? task.mr_url
+        ? { label: t("workbench.stage.openMr"), href: task.mr_url }
+        : { label: t("workbench.stage.reviewReport"), onClick: openTask, denied: !task.can_open }
+      : null;
+    return (
+      <CardShell
+        stage="review"
+        state={st}
+        badge={badge}
+        time={m?.updated_at || m?.created_at || task.updated_at}
+        timeTitle={timeTitle}
+        main={
+          hasMr ? (
+            <>
+              <span className="mono">MR !{task.mr_iid}</span>
+              {m?.title || task.title ? ` · ${m?.title || task.title}` : ""}
+            </>
+          ) : (
+            t("workbench.stage.mrNone")
+          )
+        }
+        rows={
+          m
+            ? [
+                t("workbench.stage.issueCounts", { total, blockers, suggestions }),
+                m.summary,
+                joinParts(
+                  m.created_at ? `${t("workbench.stage.submittedAt")} ${fmtT(m.created_at)}` : null,
+                  m.updated_at ? `${t("workbench.stage.doneAt")} ${fmtT(m.updated_at)}` : null,
+                ),
+              ]
+            : []
+        }
+        error={err}
+        action={action}
+        onClick={hasMr ? openMr : openTask}
+        cardId={task.id}
+        ghost={ghost}
+      />
+    );
+  }
+
+  if (stage === "ci") {
+    const ci = task.ci;
+    const m = task.mr;
+    const status = ciStatusOf(task);
+    const failed = ["failed", "canceled"].includes(status || "");
+    const liveStatus = [
+      "running",
+      "pending",
+      "created",
+      "preparing",
+      "waiting_for_resource",
+      "manual",
+      "scheduled",
+    ].includes(status || "");
+    const st: St = !status
+      ? "idle"
+      : status === "success"
+        ? "ok"
+        : failed
+          ? "bad"
+          : liveStatus
+            ? "live"
+            : "idle";
+    const badge = !status
+      ? t("workbench.stage.ciNone")
+      : status === "success"
+        ? t("workbench.stage.ciSuccess")
+        : failed
+          ? t("workbench.stage.ciFailed")
+          : liveStatus
+            ? t("workbench.stage.ciRunning")
+            : status;
+    const url = ci?.url || m?.pipeline_url || null;
+    const main = ci?.name
+      ? ci.name
+      : ci?.pipeline_id != null
+        ? t("workbench.stage.pipelineNo", { id: ci.pipeline_id })
+        : url
+          ? t("workbench.stage.pipeline")
+          : t("workbench.stage.noPipeline");
+    const failJobs = (ci?.failed_jobs || [])
+      .map((job) => [job.stage, job.name].filter(Boolean).join("/"))
+      .filter(Boolean);
+    return (
+      <CardShell
+        stage="ci"
+        state={st}
+        badge={badge}
+        time={ci?.updated_at || m?.updated_at}
+        timeTitle={timeTitle}
+        main={main}
+        rows={[
+          failJobs.length ? `${t("workbench.stage.failedJob")} ${failJobs.join("、")}` : null,
+          ci?.duration != null
+            ? `${t("workbench.stage.duration")} ${fmtDur(ci.duration) || `${ci.duration}s`}`
+            : null,
+          ci?.updated_at ? `${t("workbench.stage.updated")} ${fmtT(ci.updated_at)}` : null,
+        ]}
+        error={err}
+        action={url ? { label: t("workbench.stage.openPipeline"), href: url } : null}
+        onClick={url ? () => window.open(url, "_blank", "noreferrer") : undefined}
+        cardId={task.id}
+        ghost={ghost}
+      />
+    );
+  }
+
+  if (stage === "merge") {
+    const m = task.mr;
+    const hasMr = !!task.mr_iid;
+    const blocker = mergeBlockerKey(task);
+    const merged =
+      m?.flow_state === "merged" || task.outcome === "merged" || (!!task.merged_at && !blocker);
+    const liveBlocker =
+      blocker === "hold" ||
+      blocker === "review_pending" ||
+      (!!blocker &&
+        blocker.startsWith("ci:") &&
+        !["ci:failed", "ci:canceled"].includes(blocker));
+    const st: St = merged
+      ? "ok"
+      : !hasMr
+        ? "idle"
+        : !blocker && m
+          ? "live"
+          : liveBlocker
+            ? "live"
+            : "bad";
+    const badge = merged
+      ? t("workbench.stage.merged")
+      : !hasMr
+        ? t("workbench.stage.mergeOff")
+        : !m || blocker
+          ? t("workbench.stage.waitingMerge")
+          : t("workbench.stage.autoReleased");
+    const sha = m?.merge_commit_sha;
+    const openMr = () => {
+      if (task.mr_url) window.open(task.mr_url, "_blank", "noreferrer");
+      else openTask();
+    };
+    const action: CardAction | null = task.mr_url
+      ? { label: t("workbench.stage.openMr"), href: task.mr_url }
+      : hasMr
+        ? { label: t("workbench.stage.openTask"), onClick: openTask, denied: !task.can_open }
+        : null;
+    return (
+      <CardShell
+        stage="merge"
+        state={st}
+        badge={badge}
+        time={task.merged_at || m?.updated_at}
+        timeTitle={timeTitle}
+        main={
+          hasMr ? (
+            <>
+              <span className="mono">MR !{task.mr_iid}</span> → {m?.target_branch || "—"}
+            </>
+          ) : (
+            t("workbench.stage.mergeOffMain")
+          )
+        }
+        rows={[
+          sha ? (
+            <>
+              {t("workbench.stage.commit")}{" "}
+              <span className="mono" title={sha}>
+                {shortSha(sha)}
+              </span>
+            </>
+          ) : null,
+          task.merged_at ? `${t("workbench.stage.mergedAt")} ${fmtT(task.merged_at)}` : null,
+          blocker ? `${t("workbench.stage.blocker")} ${mergeBlockerLabel(blocker)}` : null,
+        ]}
+        error={err && blocker !== "closed" ? err : null}
+        action={action}
+        onClick={hasMr ? openMr : undefined}
+        cardId={task.id}
+        ghost={ghost}
+      />
+    );
+  }
+
+  if (stage === "notify") {
+    const n = task.notify || null;
+    const st: St = n?.ok ? "ok" : "idle";
+    const ownerText = owners.length
+      ? t("workbench.octoOwners", { owners: owners.join(t("projects.listSep")) })
+      : t("workbench.noOwners");
+    return (
+      <CardShell
+        stage="notify"
+        state={st}
+        badge={n?.ok ? t("workbench.stage.notified") : t("workbench.stage.pendingNotify")}
+        time={n?.at}
+        main={ownerText}
+        rows={[
+          joinParts(
+            `${t("workbench.stage.channel")} ${t("workbench.stage.channelOcto")}`,
+            `${t("workbench.stage.delivery")} ${
+              n
+                ? n.ok
+                  ? t("workbench.stage.delivered")
+                  : t("workbench.stage.undelivered")
+                : t("workbench.stage.notNotified")
+            }`,
+          ),
+          n?.at ? `${t("workbench.stage.triggerTime")} ${fmtT(n.at)}` : null,
+          owners.length ? null : t("workbench.stage.assignOwner"),
+        ]}
+        action={
+          owners.length
+            ? { label: t("workbench.stage.openReq"), onClick: openReq, denied: !r.can_open }
+            : null
+        }
+        onClick={openReq}
+        cardId={task.id}
+        ghost={ghost}
+      />
+    );
+  }
+  return null;
+}
+
+/** 需求级阶段卡（定稿/方案/方案评审/部署/测试/通知）与任务阶段空槽共用同一骨架 */
+function StageCard({
+  stage,
+  req,
+  sys,
+  state,
+  tasks = [],
+  ctx,
+}: {
+  stage: NodeKey;
+  req: Req;
+  sys?: Sys;
+  state: St;
+  tasks?: Task[];
+  ctx: FlowCtx;
+}) {
+  const { t } = useTranslation();
+  const openReq = () => (req.can_open ? ctx.onOpenReq(req) : toast.info(t("errors.denied")));
+  const reqAction = (label: string): CardAction => ({
+    label,
+    onClick: openReq,
+    denied: !req.can_open,
+  });
+  const sysOwners = Array.isArray(sys?.owners) ? sys.owners : [];
+  const reqOwners = Array.isArray(req.owners) ? req.owners : [];
+  const owners = sysOwners.length ? sysOwners : reqOwners;
+
+  if (stage === "doc") {
+    const doc = req.doc;
+    const st: St = doc ? "ok" : "idle";
+    return (
+      <CardShell
+        stage="doc"
+        state={st}
+        badge={doc ? t("workbench.finalized") : t("workbench.stage.pendingFinal")}
+        time={doc?.time}
+        main={doc?.filename || t("workbench.node.doc")}
+        rows={[
+          doc
+            ? joinParts(
+                doc.version ? `v${doc.version}` : null,
+                doc.time ? `${t("workbench.stage.finalizedAt")} ${fmtT(doc.time)}` : null,
+              )
+            : null,
+        ]}
+        action={reqAction(t("workbench.stage.viewDoc"))}
+        onClick={openReq}
+      />
+    );
+  }
+
+  if (stage === "plan") {
+    const plan = req.plan;
+    const finalized = req.plan_final || !!plan;
+    const st: St = state === "live" ? "live" : finalized ? "ok" : "idle";
+    const mode = req.plan_egm ? t("workbench.stage.planModeEgm") : t("workbench.stage.planModeLight");
+    const rounds = Array.isArray(req.plan_reviews) ? req.plan_reviews.length : 0;
+    return (
+      <CardShell
+        stage="plan"
+        state={st}
+        badge={finalized ? t("workbench.finalized") : t("workbench.discussing")}
+        time={plan?.time}
+        main={
+          plan ? (
+            <>
+              {t("workbench.stage.planV", { v: plan.version })} · {mode}
+              {req.plan_egm && (
+                <span className="wb-egm" title={t("workbench.egmPlan")}>
+                  <EgmMark size={11} />
+                </span>
+              )}
+            </>
+          ) : (
+            t("workbench.node.plan")
+          )
+        }
+        rows={[
+          joinParts(
+            plan?.time ? `${t("workbench.stage.finalizedAt")} ${fmtT(plan.time)}` : null,
+            rounds ? `${t("workbench.stage.reviewRounds", { n: rounds })}` : null,
+          ),
+          plan?.chars != null ? `${t("workbench.stage.planChars", { n: plan.chars })}` : null,
+        ]}
+        action={reqAction(t("workbench.stage.viewPlan"))}
+        onClick={openReq}
+      />
+    );
+  }
+
+  if (stage === "plan_review") {
+    const review = latestPlanReview(req);
+    const rounds = Array.isArray(req.plan_reviews) ? req.plan_reviews.length : 0;
+    const mode = reviewModeText(review);
+    return (
+      <CardShell
+        stage="plan_review"
+        state={state}
+        badge={reviewResultText(review)}
+        time={review?.updated_at || review?.created_at}
+        main={
+          review
+            ? `${mode}${review.version != null ? ` v${review.version}` : ""}`
+            : t("workbench.node.plan_review")
+        }
+        rows={
+          review
+            ? [
+                joinParts(
+                  review.created_at
+                    ? `${t("workbench.stage.submittedAt")} ${fmtT(review.created_at)}`
+                    : null,
+                  review.updated_at ? `${t("workbench.stage.doneAt")} ${fmtT(review.updated_at)}` : null,
+                ),
+                joinParts(
+                  `${t("workbench.stage.blockerCount", { n: review.blockers })}`,
+                  rounds ? `${t("workbench.stage.reviewRounds", { n: rounds })}` : null,
+                ),
+              ]
+            : []
+        }
+        action={reqAction(t("workbench.stage.viewReport"))}
+        onClick={openReq}
+      />
+    );
+  }
+
+  if (stage === "deploy") {
+    const dep = sys?.deploy ?? req.deploy;
+    const raw = (dep?.status || "").toLowerCase();
+    const failed = ["failed", "error", "canceled"].includes(raw);
+    const live = ["running", "pending", "created", "in_progress"].includes(raw);
+    const st: St = dep
+      ? failed
+        ? "bad"
+        : live
+          ? "live"
+          : "ok"
+      : state === "bad"
+        ? "bad"
+        : state === "live"
+          ? "live"
+          : "idle";
+    const badge = dep
+      ? failed
+        ? t("workbench.stage.deployFailed")
+        : live
+          ? t("workbench.stage.deploying")
+          : t("workbench.stage.deployed")
+      : state === "bad"
+        ? t("workbench.stage.deployFailed")
+        : state === "live"
+          ? t("workbench.stage.deploying")
+          : t("workbench.stage.notDeployed");
+    const sha = dep?.sha || null;
+    const result =
+      raw === "success"
+        ? t("workbench.stage.resultSuccess")
+        : failed
+          ? t("workbench.stage.resultFailed")
+          : raw || null;
+    const action: CardAction =
+      sys && ctx.onOpenDeploy
+        ? { label: t("workbench.stage.viewDeploy"), onClick: () => ctx.onOpenDeploy?.(sys) }
+        : reqAction(t("workbench.stage.viewDeploy"));
+    const deployRow =
+      dep && (dep.ref || sha) ? (
+        <>
+          {dep.ref ? `${t("workbench.stage.ref")} ${dep.ref}` : null}
+          {dep.ref && sha ? " · " : null}
+          {sha ? (
+            <>
+              {t("workbench.stage.commitShort")}{" "}
+              <span className="mono" title={sha}>
+                {shortSha(sha)}
+              </span>
+            </>
+          ) : null}
+        </>
+      ) : null;
+    return (
+      <CardShell
+        stage="deploy"
+        state={st}
+        badge={badge}
+        time={dep?.at}
+        main={dep?.environment || t("workbench.stage.notDeployed")}
+        rows={
+          dep
+            ? [
+                deployRow,
+                dep.at ? `${t("workbench.stage.deployAt")} ${fmtT(dep.at)}` : null,
+                result ? `${t("workbench.stage.result")} ${result}` : null,
+              ]
+            : []
+        }
+        action={action}
+        onClick={openReq}
+      />
+    );
+  }
+
+  if (stage === "test") {
+    const ts = req.test;
+    const passed = ts?.passed;
+    const total = ts?.total;
+    const st: St = ts
+      ? ts.status === "completed"
+        ? "ok"
+        : ["completed_with_failures", "failed", "cancelled"].includes(ts.status)
+          ? "bad"
+          : ["queued", "running"].includes(ts.status)
+            ? "live"
+            : "idle"
+      : "idle";
+    const badge = !ts
+      ? t("workbench.stage.testIdle")
+      : ts.status === "completed"
+        ? passed != null && total != null
+          ? t("workbench.stage.testPass", { passed, total })
+          : t("workbench.stage.ciSuccess")
+        : ["completed_with_failures", "failed", "cancelled"].includes(ts.status)
+          ? t("workbench.stage.testFail")
+          : ["queued", "running"].includes(ts.status)
+            ? t("workbench.stage.testRunning")
+            : t("workbench.stage.testIdle");
+    const range = joinParts(
+      ts?.started_at ? fmtT(ts.started_at) : null,
+      ts?.ended_at ? fmtT(ts.ended_at) : null,
+    );
+    const rate = fmtPct(ts?.pass_rate);
+    const action: CardAction = ctx.onOpenQa
+      ? { label: t("workbench.stage.viewQa"), onClick: () => ctx.onOpenQa?.(req) }
+      : reqAction(t("workbench.stage.viewQa"));
+    return (
+      <CardShell
+        stage="test"
+        state={st}
+        badge={badge}
+        time={ts?.ended_at || ts?.updated_at || ts?.started_at}
+        main={ts?.environment || t("workbench.stage.testNotRunMain")}
+        rows={
+          ts
+            ? [
+                joinParts(
+                  rate ? t("workbench.stage.testRate", { rate }) : null,
+                  ts.failed != null || ts.not_run != null
+                    ? t("workbench.stage.testCounts", {
+                        failed: ts.failed ?? 0,
+                        notRun: ts.not_run ?? 0,
+                      })
+                    : null,
+                ),
+                range ? t("workbench.stage.testTime", { range: range.replace(" · ", " - ") }) : null,
+              ]
+            : []
+        }
+        action={action}
+        onClick={openReq}
+      />
+    );
+  }
+
+  if (stage === "notify") {
+    const n = req.notify || null;
+    const st: St = n?.ok ? "ok" : "idle";
+    const ownerText = owners.length
+      ? t("workbench.octoOwners", { owners: owners.join(t("projects.listSep")) })
+      : t("workbench.noOwners");
+    return (
+      <CardShell
+        stage="notify"
+        state={st}
+        badge={n?.ok ? t("workbench.stage.notified") : t("workbench.stage.pendingNotify")}
+        time={n?.at}
+        main={ownerText}
+        rows={[
+          joinParts(
+            `${t("workbench.stage.channel")} ${t("workbench.stage.channelOcto")}`,
+            `${t("workbench.stage.delivery")} ${
+              n
+                ? n.ok
+                  ? t("workbench.stage.delivered")
+                  : t("workbench.stage.undelivered")
+                : t("workbench.stage.notNotified")
+            }`,
+          ),
+          n?.at ? `${t("workbench.stage.triggerTime")} ${fmtT(n.at)}` : null,
+          owners.length ? null : t("workbench.stage.assignOwner"),
+        ]}
+        action={
+          owners.length
+            ? { label: t("workbench.stage.openReq"), onClick: openReq, denied: !req.can_open }
+            : null
+        }
+        onClick={openReq}
+      />
+    );
+  }
+
+  // 任务阶段暂无卡片时的空槽：按阶段给出明确状态，而不是整列共用一段文案
+  if (stage === "dev") {
+    return (
+      <CardShell
+        stage="dev"
+        state={state}
+        badge={i18n.t(STEP_TEXT[state])}
+        main={tasks.length ? t("workbench.tasksN", { n: tasks.length }) : t("workbench.step.idle")}
+        rows={[
+          joinParts(
+            tasks[0]?.runner_name ? `runner ${tasks[0].runner_name}` : null,
+            tasks[0]?.expert_name ? `${t("workbench.stage.expert")} ${tasks[0].expert_name}` : null,
+          ),
+        ]}
+        onClick={openReq}
+      />
+    );
+  }
+  if (stage === "review") {
+    return (
+      <CardShell
+        stage="review"
+        state={state}
+        badge={t("workbench.stage.reviewNone")}
+        main={t("workbench.stage.mrNone")}
+        onClick={openReq}
+      />
+    );
+  }
+  if (stage === "ci") {
+    return (
+      <CardShell
+        stage="ci"
+        state="idle"
+        badge={t("workbench.stage.ciNone")}
+        main={t("workbench.stage.noPipeline")}
+      />
+    );
+  }
+  if (stage === "merge") {
+    return (
+      <CardShell
+        stage="merge"
+        state="idle"
+        badge={t("workbench.stage.mergeOff")}
+        main={t("workbench.stage.mergeOffMain")}
+      />
+    );
+  }
+  return null;
+}
+
+/** 需求状态 → 统一状态色（绿=完成，蓝=进行中，灰=未开始） */
+function reqState(status: string): St {
+  if (status === "confirmed" || status === "online") return "ok";
+  if (status === "claimed") return "live";
+  return "idle";
+}
+function reqStatusText(req: Req): string {
+  const entry = REQ_STATUS[req.status];
+  return entry ? i18n.t(entry[1]) : req.status;
+}
+
 function ReqCard({ req, ctx }: { req: Req; ctx: FlowCtx }) {
   const { t } = useTranslation();
-  const taskCount = Array.isArray(req.tasks) ? req.tasks.length : 0;
-  return (
-    <div
-      className={`wb-card wb-req-card s-${req.status}${req.can_open ? "" : " muted-card"}`}
-      title={req.can_open ? undefined : t("errors.denied")}
-      onClick={() => (req.can_open ? ctx.onOpenReq(req) : toast.info(t("errors.denied")))}
-    >
-      <div className="wb-req-top">
-        <Badge tone={REQ_STATUS[req.status]?.[0] ?? "neutral"}>
-          {REQ_STATUS[req.status] ? t(REQ_STATUS[req.status][1]) : req.status}
-        </Badge>
-        <span className={`wb-req-type${req.req_type === "bug" ? " bug" : ""}`}>
-          {t(req.req_type === "bug" ? "requirements.typeBug" : "requirements.typeRequirement")}
-        </span>
-        {(req.bug_round || 0) > 0 && (
-          <span className="wb-req-round">{t("workbench.bugRoundBadge", { n: req.bug_round ?? 0 })}</span>
+  const open = () => (req.can_open ? ctx.onOpenReq(req) : toast.info(t("errors.denied")));
+  const state = reqState(req.status);
+  if (req.req_type === "bug") {
+    const parentId = req.parent_requirement_id;
+    const parentLabel = req.parent_code || (parentId ? `#${parentId}` : null);
+    const dep = req.source_deploy;
+    const parentRow = parentLabel ? (
+      <>
+        {t("workbench.stage.parent")}{" "}
+        {parentId && ctx.onOpenReqById ? (
+          <button
+            type="button"
+            className="wb-inline-link"
+            onClick={(e) => {
+              e.stopPropagation();
+              ctx.onOpenReqById?.(parentId);
+            }}
+          >
+            {parentLabel}
+          </button>
+        ) : (
+          <span className="mono">{parentLabel}</span>
         )}
-        <span className="mono wb-req-code">{req.code}</span>
-      </div>
-      <div className="wb-req-title" title={req.title}>
-        {req.title}
-      </div>
-      <div className="wb-req-meta">
-        {req.system_name} · {req.claimant_name || t("workbench.unclaimed")} ·{" "}
-        {t("workbench.taskCount", { n: taskCount })}
-        {req.created_at ? ` · ${t("workbench.created", { time: fmtT(req.created_at) ?? "" })}` : ""}
-      </div>
-    </div>
+      </>
+    ) : null;
+    return (
+      <CardShell
+        stage="bug"
+        state={state}
+        badge={t("workbench.stage.bugRound", { n: req.bug_round || 1 })}
+        time={req.created_at}
+        main={req.bug_summary || req.title}
+        mainTitle={req.title}
+        rows={[
+          parentRow,
+          dep
+            ? joinParts(
+                `${t("workbench.stage.sourceDeploy")} ${dep.environment || "—"}`,
+                shortSha(dep.sha),
+              )
+            : null,
+          `${t("workbench.stage.childStatus")} ${reqStatusText(req)}`,
+        ]}
+        action={{ label: t("workbench.stage.openChild"), onClick: open, denied: !req.can_open }}
+        onClick={open}
+        className="wb-req-card wb-bug-card"
+      />
+    );
+  }
+  const tasks = Array.isArray(req.tasks) ? req.tasks : [];
+  return (
+    <CardShell
+      stage="req"
+      state={state}
+      badge={reqStatusText(req)}
+      time={req.created_at}
+      main={
+        <>
+          <span className="mono">{req.code}</span> · {req.title}
+        </>
+      }
+      mainTitle={req.title}
+      rows={[
+        `${t("workbench.stage.claimant")} ${req.claimant_name || t("workbench.unclaimed")}`,
+        joinParts(
+          `${t("workbench.stage.tasksLine", { n: tasks.length })}`,
+          req.created_at ? t("workbench.stage.createdAt", { time: fmtT(req.created_at) ?? "" }) : null,
+        ),
+      ]}
+      action={{ label: t("workbench.stage.enterReq"), onClick: open, denied: !req.can_open }}
+      onClick={open}
+      className="wb-req-card"
+    />
+  );
+}
+
+/** 返工轮卡：原因/来源评审/对应任务状态 */
+function ReworkCard({ req, round, ctx }: { req: Req; round: number; ctx: FlowCtx }) {
+  const { t } = useTranslation();
+  const phase = reworkPhase(req, round);
+  const review = latestPlanReview(req);
+  const roundTasks = (req.tasks || []).filter((task) => (task.rework_round ?? 0) === round);
+  const state: St =
+    phase === "done" ? "ok" : phase === "stopped" ? "bad" : "live";
+  const badge =
+    phase === "planning"
+      ? t("workbench.stage.reworkPlanning")
+      : phase === "reviewing"
+        ? t("workbench.stage.reworkReviewing")
+        : phase === "developing"
+          ? t("workbench.stage.reworkDeveloping")
+          : phase === "done"
+            ? t("workbench.stage.reworkDone")
+            : t("workbench.stage.reworkStopped");
+  const blockerCount = review?.blockers || 0;
+  const reasonText = blockerCount > 0
+    ? t("workbench.stage.reasonBlockers", { n: blockerCount })
+    : review
+      ? reviewResultText(review)
+      : t("workbench.rework");
+  const taskText = roundTasks.length
+    ? roundTasks
+        .map((task) => {
+          const key = TASK_STATUS[task.status];
+          return key ? t(key) : task.status;
+        })
+        .join("、")
+    : t("workbench.stage.noTasks");
+  const openReq = () => (req.can_open ? ctx.onOpenReq(req) : toast.info(t("errors.denied")));
+  const firstTask = roundTasks.find((task) => task.can_open) || roundTasks[0];
+  const openTask = firstTask
+    ? () => (firstTask.can_open ? ctx.onOpenTask(firstTask) : toast.info(t("errors.denied")))
+    : null;
+  const open = openTask || openReq;
+  const reviewLabel = review
+    ? `${reviewModeText(review)}${review.version != null ? ` v${review.version}` : ""}${
+        review.created_at ? ` · ${fmtT(review.created_at)}` : ""
+      }`
+    : null;
+  return (
+    <CardShell
+      stage="rework"
+      state={state}
+      badge={badge}
+      time={review?.updated_at || review?.created_at || firstTask?.updated_at}
+      main={t("workbench.stage.reworkRound", { n: round })}
+      rows={[
+        `${t("workbench.stage.reason")} ${reasonText}`,
+        reviewLabel ? (
+          <>
+            {t("workbench.stage.sourceReview")}{" "}
+            {req.can_open ? (
+              <button
+                type="button"
+                className="wb-inline-link"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  ctx.onOpenReq(req);
+                }}
+              >
+                {reviewLabel}
+              </button>
+            ) : (
+              reviewLabel
+            )}
+          </>
+        ) : null,
+        `${t("workbench.stage.taskState")} ${taskText}`,
+      ]}
+      action={
+        openTask
+          ? { label: t("workbench.stage.openTask"), onClick: openTask, denied: !firstTask?.can_open }
+          : { label: t("workbench.stage.openReq"), onClick: openReq, denied: !req.can_open }
+      }
+      onClick={open}
+      className="wb-rework-card"
+    />
   );
 }
 
@@ -501,41 +1430,21 @@ function NodeBody({ datum, ctx }: { datum: FlowDatum; ctx: FlowCtx }) {
   const { t } = useTranslation();
   if (datum.kind === "req") return <ReqCard req={datum.req} ctx={ctx} />;
   if (datum.kind === "rework") {
-    const round = datum.round;
-    const phase = reworkPhase(datum.req, round);
-    let text: string = t("workbench.reworkStopped", { n: round });
-    if (phase === "planning") text = t("workbench.reworkPlanning", { n: round });
-    else if (phase === "reviewing") text = t("workbench.reworkReviewing");
-    else if (phase === "developing") text = t("workbench.reworkDeveloping", { n: round });
-    else if (phase === "done") text = t("workbench.reworkDone", { n: round });
-    const review = latestPlanReview(datum.req);
-    const reviewNote = [
-      reviewResultText(review),
-      ...(review?.version != null ? [`v${review.version}`] : []),
-    ].join(" · ");
-    return (
-      <div className="wb-rework" title={t("workbench.rework")}>
-        <b>{t("workbench.reworkCard", { n: round })}</b>
-        <small>{text}</small>
-        <small className="wb-rework-review">
-          {t("workbench.reworkReviewLine", { result: reviewNote })}
-        </small>
-      </div>
-    );
+    return <ReworkCard req={datum.req} round={datum.round} ctx={ctx} />;
   }
-  const { req, state, cards, expert, info, label, lanes, laneSlots, taskSlots, expertPad } =
-    datum as FlowStage;
-  const cardSlots = (slots: Task[] | undefined, real: Task[], sys?: Sys) => {
+  const { req, state, cards, expert, lanes, laneSlots, taskSlots, expertPad } = datum as FlowStage;
+  const cardSlots = (slots: Task[] | undefined, real: Task[], stage: NodeKey, sys?: Sys) => {
     const realTasks = Array.isArray(real) ? real : [];
     const ids = new Set(realTasks.map((x) => x.id));
     return (Array.isArray(slots) ? slots : realTasks).map((task) => (
-      <TaskCard
+      <TaskStageCard
         key={task.id}
         task={task}
+        stage={stage}
         r={req}
         sys={sys}
+        ctx={ctx}
         ghost={!ids.has(task.id)}
-        onOpen={() => ctx.onOpenTask(task)}
       />
     ));
   };
@@ -585,14 +1494,18 @@ function NodeBody({ datum, ctx }: { datum: FlowDatum; ctx: FlowCtx }) {
                     </>
                   )}
                   {lane.cards.length ? (
-                    <div className="wb-cards">{cardSlots(lane.slots, lane.cards, lane.system)}</div>
-                  ) : (
-                    <div className={`wb-step ${lane.state}`}>
-                      <b>{t(label)}</b>
-                      <small title={lane.info.main}>{lane.info.main}</small>
-                      {lane.info.sub && <small title={lane.info.sub}>{lane.info.sub}</small>}
-                      {lane.info.at && <time>{lane.info.at}</time>}
+                    <div className="wb-cards">
+                      {cardSlots(lane.slots, lane.cards, datum.key, lane.system)}
                     </div>
+                  ) : (
+                    <StageCard
+                      stage={datum.key}
+                      req={req}
+                      sys={lane.system}
+                      state={lane.state}
+                      tasks={lane.slots || []}
+                      ctx={ctx}
+                    />
                   )}
                 </div>
               </div>
@@ -621,48 +1534,16 @@ function NodeBody({ datum, ctx }: { datum: FlowDatum; ctx: FlowCtx }) {
         </>
       ) : null}
       {cards.length ? (
-        <div className="wb-cards">{cardSlots(taskSlots, cards)}</div>
+        <div className="wb-cards">{cardSlots(taskSlots, cards, datum.key)}</div>
       ) : (
-        <div
-          className={`wb-step ${state}${datum.key === "plan_review" ? " clickable" : ""}`}
-          role={datum.key === "plan_review" ? "button" : undefined}
-          tabIndex={datum.key === "plan_review" ? 0 : undefined}
-          title={
-            datum.key === "plan_review"
-              ? req.can_open
-                ? t("workbench.planReview.openReq")
-                : t("errors.denied")
-              : undefined
-          }
-          onClick={
-            datum.key === "plan_review"
-              ? () => (req.can_open ? ctx.onOpenReq(req) : toast.info(t("errors.denied")))
-              : undefined
-          }
-          onKeyDown={
-            datum.key === "plan_review"
-              ? (e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    if (req.can_open) ctx.onOpenReq(req);
-                    else toast.info(t("errors.denied"));
-                  }
-                }
-              : undefined
-          }
-        >
-          <b>
-            {t(label)}
-            {datum.key === "plan" && req.plan_egm && (
-              <span className="wb-egm" title={t("workbench.egmPlan")}>
-                <EgmMark size={11} />
-              </span>
-            )}
-          </b>
-          <small title={info.main}>{info.main}</small>
-          {info.sub && <small title={info.sub}>{info.sub}</small>}
-          {info.at && <time>{info.at}</time>}
-        </div>
+        <StageCard
+          stage={datum.key}
+          req={req}
+          sys={reqSystems(req)[0]}
+          state={state}
+          tasks={taskSlots || cards}
+          ctx={ctx}
+        />
       )}
     </div>
   );
@@ -1363,12 +2244,18 @@ export default function WorkbenchFlow({
   agentNames,
   onOpenReq,
   onOpenTask,
+  onOpenReqById,
+  onOpenQa,
+  onOpenDeploy,
 }: {
   reqs: Req[];
   projects: any[];
   agentNames: Record<string, string>;
   onOpenReq: (r: Req) => void;
   onOpenTask: (task: Task) => void;
+  onOpenReqById?: (id: number) => void;
+  onOpenQa?: (r: Req) => void;
+  onOpenDeploy?: (sys: Sys) => void;
 }) {
   const { t } = useTranslation();
   const safeReqs = useMemo(
@@ -1386,8 +2273,14 @@ export default function WorkbenchFlow({
   const builtRef = useRef<ReturnType<typeof layout> | null>(null);
   /** 上次适配时的画布尺寸与内容宽度；一致就不动相机，保住用户的缩放/平移 */
   const viewRef = useRef({ w: 0, h: 0, cw: 0 });
-  const ctxRef = useRef<FlowCtx>({ onOpenReq, onOpenTask });
-  ctxRef.current = { onOpenReq, onOpenTask };
+  const ctxRef = useRef<FlowCtx>({
+    onOpenReq,
+    onOpenTask,
+    onOpenReqById,
+    onOpenQa,
+    onOpenDeploy,
+  });
+  ctxRef.current = { onOpenReq, onOpenTask, onOpenReqById, onOpenQa, onOpenDeploy };
   const [zoom, setZoom] = useState(1);
   const [hint, setHint] = useState(false);
   const zoomApi = useRef<{ by: (ratio: number) => void; reset: () => void }>({ by: () => {}, reset: () => {} });

@@ -6,11 +6,30 @@ export interface Mr {
   pipeline_url: string | null;
   flow_state: string;
   target_branch: string;
+  title?: string | null;
   summary: string | null;
   issues: number;
+  blockers?: number;
+  suggestions?: number;
+  merge_commit_sha?: string | null;
   error: string | null;
   created_at: string | null;
   updated_at: string | null;
+}
+export interface CiInfo {
+  status: string | null;
+  pipeline_id: number | null;
+  name: string | null;
+  url: string | null;
+  duration: number | null;
+  updated_at: string | null;
+  failed_jobs: { name: string | null; stage: string | null }[];
+}
+export interface NotifyInfo {
+  at: string | null;
+  ok: boolean;
+  reason: string | null;
+  channel: string;
 }
 export interface Task {
   id: number;
@@ -20,12 +39,19 @@ export interface Task {
   status: string;
   branch: string | null;
   runner_name: string | null;
+  expert_name?: string | null;
   mr_iid: number | null;
   mr_url: string | null;
   error: string | null;
   outcome: string | null;
   created_at: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
   updated_at: string | null;
+  merged_at?: string | null;
+  merge_blocker?: string | null;
+  notify?: NotifyInfo | null;
+  ci?: CiInfo | null;
   agents: { sub: number; events: number } | null;
   mr: Mr | null;
   can_open: boolean;
@@ -37,7 +63,9 @@ export interface Task {
 }
 export interface SysDeploy {
   environment: string;
+  ref?: string | null;
   sha: string;
+  status?: string | null;
   at: string | null;
 }
 export interface Sys {
@@ -61,6 +89,22 @@ export interface PlanReviewSummary {
   blockers: number;
   mode?: string | null; // light / egm（旧数据缺省 light）
   created_at: string | null;
+  updated_at?: string | null;
+}
+export interface TestSummary {
+  status: string;
+  pass_rate: number | null;
+  task_id?: string | null;
+  batch_id?: string | null;
+  total?: number;
+  passed?: number;
+  failed?: number;
+  not_run?: number;
+  running?: number;
+  started_at?: string | null;
+  ended_at?: string | null;
+  updated_at?: string | null;
+  environment?: string | null;
 }
 export interface Req {
   id: number;
@@ -79,7 +123,7 @@ export interface Req {
   doc_final: boolean;
   plan_final: boolean;
   doc: { version: number; filename: string; time: string | null } | null;
-  plan: { version: number; time: string | null } | null;
+  plan: { version: number; time: string | null; chars?: number | null } | null;
   plan_egm: boolean;
   // 全部方案评审（id desc）；旧接口缺省为空数组
   plan_reviews?: PlanReviewSummary[];
@@ -90,13 +134,19 @@ export interface Req {
   plan_agent: { id: string; name: string } | null;
   // 部署/测试泳道：系统配了环境映射才画 deploy
   deploy_on: boolean;
-  deploy: { environment: string; sha: string; at: string | null } | null;
-  test?: { status: string; pass_rate: number | null } | null;
+  deploy: { environment: string; ref?: string | null; sha: string; status?: string | null; at: string | null } | null;
+  test?: TestSummary | null;
+  notify?: NotifyInfo | null;
   // 方案返工回路：round>0 即有返工；state 为空表示修订/复审已结束（进入返工开发或中止）
   rework?: { round: number; state: string | null } | null;
   // Bug 反馈链：父需求（上一轮）与轮次（0=非反馈单）
   parent_requirement_id?: number | null;
   bug_round?: number;
+  // 反馈卡片字段：反馈摘要/父需求信息/父需求上线时的部署（缺就为 null，前端不显示）
+  bug_summary?: string | null;
+  parent_code?: string | null;
+  parent_title?: string | null;
+  source_deploy?: SysDeploy | null;
   iteration_branches?: Record<string, string>;
   tasks: Task[];
 }
@@ -159,8 +209,40 @@ function normalizeDeploy(value: unknown): SysDeploy | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return {
     environment: asString(raw.environment),
+    ref: asNullableString(raw.ref),
     sha: asString(raw.sha),
+    status: asNullableString(raw.status),
     at: asNullableString(raw.at),
+  };
+}
+
+function normalizeNotify(value: unknown): NotifyInfo | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = asRecord(value);
+  return {
+    at: asNullableString(raw.at),
+    ok: asBool(raw.ok),
+    reason: asNullableString(raw.reason),
+    channel: asString(raw.channel, "octo"),
+  };
+}
+
+function normalizeCi(value: unknown): CiInfo | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = asRecord(value);
+  return {
+    status: asNullableString(raw.status),
+    pipeline_id: asNullableNumber(raw.pipeline_id),
+    name: asNullableString(raw.name),
+    url: asNullableString(raw.url),
+    duration: asNullableNumber(raw.duration),
+    updated_at: asNullableString(raw.updated_at),
+    failed_jobs: asArray(raw.failed_jobs)
+      .filter((job) => job && typeof job === "object" && !Array.isArray(job))
+      .map((job) => {
+        const j = asRecord(job);
+        return { name: asNullableString(j.name), stage: asNullableString(j.stage) };
+      }),
   };
 }
 
@@ -195,6 +277,7 @@ function normalizePlanReview(raw: unknown): PlanReviewSummary | null {
     blockers: asNumber(value.blockers),
     mode: asNullableString(value.mode),
     created_at: asNullableString(value.created_at),
+    updated_at: asNullableString(value.updated_at),
   };
 }
 
@@ -207,8 +290,12 @@ function normalizeMr(raw: unknown): Mr | null {
     pipeline_url: asNullableString(value.pipeline_url),
     flow_state: asString(value.flow_state, "opened"),
     target_branch: asString(value.target_branch),
+    title: asNullableString(value.title),
     summary: asNullableString(value.summary),
     issues: asNumber(value.issues),
+    blockers: asNullableNumber(value.blockers) ?? undefined,
+    suggestions: asNullableNumber(value.suggestions) ?? undefined,
+    merge_commit_sha: asNullableString(value.merge_commit_sha),
     error: asNullableString(value.error),
     created_at: asNullableString(value.created_at),
     updated_at: asNullableString(value.updated_at),
@@ -233,12 +320,19 @@ export function normalizeTask(raw: unknown): Task {
     status: asString(value.status, "pending"),
     branch: asNullableString(value.branch),
     runner_name: asNullableString(value.runner_name),
+    expert_name: asNullableString(value.expert_name),
     mr_iid: asNullableNumber(value.mr_iid),
     mr_url: asNullableString(value.mr_url),
     error: asNullableString(value.error),
     outcome: asNullableString(value.outcome),
     created_at: asNullableString(value.created_at),
+    started_at: asNullableString(value.started_at),
+    finished_at: asNullableString(value.finished_at),
     updated_at: asNullableString(value.updated_at),
+    merged_at: asNullableString(value.merged_at),
+    merge_blocker: asNullableString(value.merge_blocker),
+    notify: normalizeNotify(value.notify),
+    ci: normalizeCi(value.ci),
     agents: normalizeAgents(value.agents),
     mr: normalizeMr(value.mr),
     can_open: asBool(value.can_open, true),
@@ -277,12 +371,30 @@ export function normalizeReq(raw: unknown): Req {
       : null;
   const plan =
     value.plan && typeof value.plan === "object" && !Array.isArray(value.plan)
-      ? { version: asNumber(rawPlan.version), time: asNullableString(rawPlan.time) }
+      ? {
+          version: asNumber(rawPlan.version),
+          time: asNullableString(rawPlan.time),
+          chars: asNullableNumber(rawPlan.chars),
+        }
       : null;
   const rawTest = asRecord(value.test);
   const test =
     value.test && typeof value.test === "object" && !Array.isArray(value.test)
-      ? { status: asString(rawTest.status), pass_rate: asNullableNumber(rawTest.pass_rate) }
+      ? {
+          status: asString(rawTest.status),
+          pass_rate: asNullableNumber(rawTest.pass_rate),
+          task_id: asNullableString(rawTest.task_id),
+          batch_id: asNullableString(rawTest.batch_id),
+          total: asNullableNumber(rawTest.total) ?? undefined,
+          passed: asNullableNumber(rawTest.passed) ?? undefined,
+          failed: asNullableNumber(rawTest.failed) ?? undefined,
+          not_run: asNullableNumber(rawTest.not_run) ?? undefined,
+          running: asNullableNumber(rawTest.running) ?? undefined,
+          started_at: asNullableString(rawTest.started_at),
+          ended_at: asNullableString(rawTest.ended_at),
+          updated_at: asNullableString(rawTest.updated_at),
+          environment: asNullableString(rawTest.environment),
+        }
       : null;
   const rawRework = asRecord(value.rework);
   const reworkRound = asNumber(rawRework.round);
@@ -322,9 +434,14 @@ export function normalizeReq(raw: unknown): Req {
     deploy_on: asBool(value.deploy_on),
     deploy: normalizeDeploy(value.deploy),
     test,
+    notify: normalizeNotify(value.notify),
     rework,
     parent_requirement_id: asNullableNumber(value.parent_requirement_id),
     bug_round: asNumber(value.bug_round),
+    bug_summary: asNullableString(value.bug_summary),
+    parent_code: asNullableString(value.parent_code),
+    parent_title: asNullableString(value.parent_title),
+    source_deploy: normalizeDeploy(value.source_deploy),
     iteration_branches: normalizeIterationBranches(value.iteration_branches),
     tasks: asArray(value.tasks)
       .filter((item) => item && typeof item === "object" && !Array.isArray(item))
@@ -524,6 +641,8 @@ export function reqStages(r: Req): { key: NodeKey; state: St }[] {
   }
   if (r?.deploy_on) state.deploy = r.deploy && r.status === "online" ? "ok" : "idle";
   if (keys.includes("test")) state.test = testState(r?.test?.status);
+  // 通知阶段以通知日志为准：已送达点亮 ok，未送达/待通知点亮 live，避免尾段被 stageCut 裁掉
+  if (r?.notify) state.notify = r.notify.ok ? "ok" : "live";
   return keys.map((k) => ({ key: k, state: state[k] || "idle" }));
 }
 
@@ -584,6 +703,7 @@ export function multiStages(r: Req, tasks: Task[]): { key: NodeKey; state: St }[
     if (atNotify.length) state.notify = atNotify.some(taskBad) ? "bad" : "live";
   }
   if (keys.includes("test")) state.test = testState(r?.test?.status);
+  if (r?.notify) state.notify = r.notify.ok ? "ok" : "live";
   return keys.map((k) => ({ key: k, state: state[k] || "idle" }));
 }
 

@@ -1273,6 +1273,129 @@ a.wb-chip:hover {
   100% { box-shadow: 0 0 0 0 rgba(43, 74, 203, 0); }
 }
 
+/* ---------- 阶段卡 CardShell ---------- */
+.wb-stage {
+  position: relative;
+  width: 100%;
+  padding: 9px 11px 9px 13px;
+  cursor: pointer;
+  --wb-stage: rgba(20, 23, 28, 0.32);
+}
+.wb-stage::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 7px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--wb-stage) 0%, var(--wb-stage) 62%, transparent 100%);
+}
+.wb-stage.st-req { --wb-stage: #5b6b8c; }
+.wb-stage.st-bug { --wb-stage: var(--warning); }
+.wb-stage.st-doc { --wb-stage: #3b7f6b; }
+.wb-stage.st-plan { --wb-stage: var(--warning); }
+.wb-stage.st-plan_review { --wb-stage: #7a5ea8; }
+.wb-stage.st-dev { --wb-stage: var(--accent); }
+.wb-stage.st-review { --wb-stage: #2f6f9f; }
+.wb-stage.st-ci { --wb-stage: #1e8a5b; }
+.wb-stage.st-merge { --wb-stage: #6b4bbd; }
+.wb-stage.st-deploy { --wb-stage: #c0562b; }
+.wb-stage.st-test { --wb-stage: #1b8a8a; }
+.wb-stage.st-notify { --wb-stage: #8a6d3b; }
+.wb-stage.st-rework { --wb-stage: #b26b12; }
+.wb-stage.s-bad {
+  border-color: rgba(194, 57, 52, 0.28);
+}
+.wb-stage:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--accent) 55%, transparent);
+  outline-offset: 1px;
+}
+.wb-stage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.wb-stage-id {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.wb-stage-icon {
+  flex: none;
+  color: var(--wb-stage);
+}
+.wb-stage-badge {
+  flex: none;
+  margin-inline-end: 0;
+  font-size: 10.5px;
+  line-height: 17px;
+}
+.wb-stage-time {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.wb-stage-main {
+  margin-top: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-stage-row {
+  margin-top: 4px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-stage-row .mono {
+  color: var(--ink-2);
+}
+.wb-stage-action {
+  margin-top: 7px;
+}
+.wb-stage-link,
+.wb-inline-link {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: none;
+}
+.wb-stage-link:hover,
+.wb-inline-link:hover {
+  text-decoration: underline;
+}
+.wb-inline-link {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.wb-lane .wb-stage {
+  padding: 8px 8px 8px 11px;
+}
+.wb-rework-card {
+  cursor: pointer;
+}
+
 /* ---------- Markdown / 文档预览 ---------- */
 .md-body {
   font-size: 13px;

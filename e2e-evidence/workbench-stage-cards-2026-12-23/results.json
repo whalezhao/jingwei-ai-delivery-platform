@@ -1,0 +1,177 @@
+{
+  "generatedAt": "2026-12-23T01:25:21.143Z",
+  "base": "http://127.0.0.1:5188",
+  "note": "本地 vite preview + Playwright 路由拦截 /api/**，响应形状与 api/vega/routers/workbench.py 一致；后端字段由 api/tests/test_workbench.py::test_workbench_stage_card_fields 覆盖",
+  "errors": [],
+  "texts": {
+    "review": "需修改 12-22 14:05 MR !41 · 阶段卡片：评审列展示 MR、结论与问题数 问题 4（阻塞 1 · 建议 3） 需要补充失败态样式与通知兜底的单元测试 送审 12-22 13:30 · 完成 12-22 14:05 打开 MR ↗",
+    "ci": "失败 12-22 15:12 verify 失败 job test/unit-test、checks/lint 耗时 5m 12s 更新 12-22 15:12 打开流水线 ↗",
+    "merge": "已合并 12-23 16:31 MR !43 → main 合并 commit cccccccc 合并时间 12-23 16:31 打开 MR ↗",
+    "mergeBlocked": "等待合并条件 12-22 18:10 MR !44 → main 卡点 合并冲突 打开 MR ↗",
+    "notify": "已通知 12-23 16:35 octo @ 王五、赵六 渠道 Octo · 送达状态 已送达 触发时间 12-23 16:35 打开需求",
+    "bug": "第 1 轮反馈 12-23 17:00 自动合并列未显示合并 commit 短 sha 父需求 REQ-261 来源部署 测试环境 · aaaaaaaa 子需求状态 方案讨论中 打开子需求"
+  },
+  "stageBoxes": [
+    {
+      "x": 301,
+      "y": 953.765625,
+      "w": 232,
+      "h": 137.46875,
+      "stage": "wb-card wb-stage st-req s-ok wb-req-card"
+    },
+    {
+      "x": 567.0062255859375,
+      "y": 974.265625,
+      "w": 266.1875,
+      "h": 116.796875,
+      "stage": "wb-card wb-stage st-doc s-ok"
+    },
+    {
+      "x": 867.2062377929688,
+      "y": 954.265625,
+      "w": 266.18756103515625,
+      "h": 137.46875,
+      "stage": "wb-card wb-stage st-plan s-ok"
+    },
+    {
+      "x": 1167.40625,
+      "y": 953.765625,
+      "w": 266.1875,
+      "h": 137.46875,
+      "stage": "wb-card wb-stage st-plan_review s-ok"
+    },
+    {
+      "x": 1467.606201171875,
+      "y": 434.765625,
+      "w": 266.1875,
+      "h": 158.140625,
+      "stage": "wb-card wb-stage st-dev s-live"
+    },
+    {
+      "x": 1467.606201171875,
+      "y": 600.90625,
+      "w": 266.1875,
+      "h": 158.140625,
+      "stage": "wb-card wb-stage st-dev s-live"
+    },
+    {
+      "x": 1467.606201171875,
+      "y": 767.046875,
+      "w": 266.1875,
+      "h": 158.140625,
+      "stage": "wb-card wb-stage st-dev s-ok"
+    },
+    {
+      "x": 1467.606201171875,
+      "y": 933.1875,
+      "w": 266.1875,
+      "h": 158.140625,
+      "stage": "wb-card wb-stage st-dev s-live"
+    },
+    {
+      "x": 1767.8062744140625,
+      "y": 434.765625,
+      "w": 266.1875,
+      "h": 158.140625,
+      "stage": "wb-card wb-stage st-review s-bad"
+    },
+    {
+      "x": 1767.8062744140625,
+      "y": 600.90625,
+      "w": 266.1875,
+      "h": 158.140625,
+      "stage": "wb-card wb-stage st-review s-ok"
+    },
+    {
+      "x": 1767.8062744140625,
+      "y": 767.046875,
+      "w": 266.1875,
+      "h": 158.140625,
+      "stage": "wb-card wb-stage st-review s-ok"
+    },
+    {
+      "x": 1767.8062744140625,
+      "y": 933.1875,
+      "w": 266.1875,
+      "h": 158.140625,
+      "stage": "wb-card wb-stage st-review s-ok"
+    },
+    {
+      "x": 2068.00634765625,
+      "y": 642.234375,
+      "w": 266.1875,
+      "h": 158.140625,
+      "stage": "wb-card wb-stage st-ci s-bad"
+    },
+    {
+      "x": 2068.00634765625,
+      "y": 808.375,
+      "w": 266.1875,
+      "h": 137.46875,
+      "stage": "wb-card wb-stage st-ci s-ok"
+    },
+    {
+      "x": 2068.00634765625,
+      "y": 953.84375,
+      "w": 266.1875,
+      "h": 137.46875,
+      "stage": "wb-card wb-stage st-ci s-ok"
+    },
+    {
+      "x": 2368.206298828125,
+      "y": 829.359375,
+      "w": 266.1875,
+      "h": 137.46875,
+      "stage": "wb-card wb-stage st-merge s-ok"
+    },
+    {
+      "x": 2368.206298828125,
+      "y": 974.828125,
+      "w": 266.1875,
+      "h": 116.796875,
+      "stage": "wb-card wb-stage st-merge s-bad"
+    },
+    {
+      "x": 2668.40625,
+      "y": 932.765625,
+      "w": 266.1875,
+      "h": 158.140625,
+      "stage": "wb-card wb-stage st-deploy s-ok"
+    },
+    {
+      "x": 2968.606201171875,
+      "y": 953.765625,
+      "w": 266.1875,
+      "h": 137.46875,
+      "stage": "wb-card wb-stage st-test s-bad"
+    },
+    {
+      "x": 3268.80615234375,
+      "y": 953.765625,
+      "w": 266.1875,
+      "h": 137.46875,
+      "stage": "wb-card wb-stage st-notify s-ok"
+    },
+    {
+      "x": 301,
+      "y": 1117.765625,
+      "w": 232,
+      "h": 158.140625,
+      "stage": "wb-card wb-stage st-bug s-live wb-req-card wb-bug-card"
+    },
+    {
+      "x": 867.2062377929688,
+      "y": 1159.765625,
+      "w": 266.18756103515625,
+      "h": 116.796875,
+      "stage": "wb-card wb-stage st-plan s-live"
+    },
+    {
+      "x": 1167.40625,
+      "y": 1179.765625,
+      "w": 266.1875,
+      "h": 96.125,
+      "stage": "wb-card wb-stage st-plan_review s-idle"
+    }
+  ]
+}
