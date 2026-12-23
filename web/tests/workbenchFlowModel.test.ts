@@ -11,6 +11,7 @@ import {
   lastLinkableTask,
   latestPlanReview,
   latestReworkRound,
+  laneCellReason,
   linkableTasks,
   multiStageCut,
   multiStages,
@@ -26,8 +27,8 @@ import {
   rowLinkableTasks,
   rowStageCards,
   rowSysStageCards,
-  showStageSlot,
   stageCards,
+  stageCellReason,
   stageCut,
   stageLinks,
   stageTransitionLinks,
@@ -38,6 +39,7 @@ import {
   tailStageLinks,
   taskBad,
   taskStage,
+  visibleLaneKeys,
   visibleSystems,
   type NodeKey,
   type Req,
@@ -234,7 +236,7 @@ test("双仓需求：任务按 system_id 分仓，评审/CI/合并子行互不�
   assert.equal(sysStages(r, s2, [t2]).find((s) => s.key === "review")?.state, "idle");
 });
 
-test("双仓需求一行在评审、一行已合并：评审行 CI/自动合并列只留空槽不渲染占位卡", () => {
+test("双仓需求一行在评审、一行已合并：评审行 CI/自动合并列显示未开始占位卡（不空白、不冒充运行态）", () => {
   const s1 = makeSys(1);
   const s2 = makeSys(2);
   const reviewTask = makeTask(1, {
@@ -261,15 +263,21 @@ test("双仓需求一行在评审、一行已合并：评审行 CI/自动合并�
   for (const key of ["ci", "merge"] as const) {
     const state = reviewStates.find((s) => s.key === key)?.state || "idle";
     assert.equal(state, "idle");
-    assert.equal(showStageSlot(key, state, reviewCards[key] || []), false);
+    assert.equal(laneCellReason(s1, key, state, reviewCards[key] || []), "unreached");
   }
-  assert.equal(showStageSlot("review", "live", reviewCards.review || []), true);
+  assert.equal(
+    laneCellReason(s1, "review", reviewStates.find((s) => s.key === "review")?.state || "live", reviewCards.review || []),
+    "reached",
+  );
 
   const mergedCards = sysStageCards([mergedTask], r, s2);
   const mergedStates = sysStages(r, s2, [mergedTask]);
   for (const key of ["ci", "merge"] as const) {
     assert.equal(mergedCards[key]?.length, 1);
-    assert.equal(showStageSlot(key, mergedStates.find((s) => s.key === key)?.state || "idle", mergedCards[key] || []), true);
+    assert.equal(
+      laneCellReason(s2, key, mergedStates.find((s) => s.key === key)?.state || "idle", mergedCards[key] || []),
+      "reached",
+    );
   }
 });
 
@@ -1125,3 +1133,186 @@ function tailLinkIds(cards: Task[]): number[] {
     .map((l) => l.taskId)
     .filter((id): id is number => id != null);
 }
+
+test("可见泳道列：整列所有可见需求都不需要时隐藏，任一需求需要才保留", () => {
+  const base = makeReq([makeTask(1)]);
+  const single = makeReq([makeTask(1)], { deploy_on: false });
+  assert.deepEqual(visibleLaneKeys([single]), [
+    "doc", "plan", "plan_review", "dev", "review", "ci", "merge", "notify",
+  ]);
+  // 上线后才出现测试列
+  assert.deepEqual(visibleLaneKeys([single]).includes("test"), false);
+  assert.deepEqual(visibleLaneKeys([{ ...single, status: "online" }]).includes("test"), true);
+  // deploy_on 的列即使未上线也保留
+  const deployable = makeReq([], { deploy_on: true, review_on: false, merge_on: false });
+  assert.deepEqual(visibleLaneKeys([deployable]), [
+    "doc", "plan", "plan_review", "dev", "deploy", "notify",
+  ]);
+  // 只有 Bug 时隐藏定稿列；有普通需求时保留
+  const bugOnly = makeReq([], { req_type: "bug", deploy_on: false });
+  assert.equal(visibleLaneKeys([bugOnly]).includes("doc"), false);
+  assert.equal(visibleLaneKeys([bugOnly, base]).includes("doc"), true);
+  // 多仓取可见仓的并集
+  const s1 = makeSys(1, { merge_on: false, deploy_on: false, scope: "change" });
+  const s2 = makeSys(2, { review_on: true, merge_on: true, deploy_on: false, scope: "change" });
+  const multi = makeReq([], { systems: [s1, s2], deploy_on: false });
+  const keys = visibleLaneKeys([multi]);
+  assert.ok(keys.includes("merge"));
+  assert.equal(keys.includes("deploy"), false);
+});
+
+test("单仓单元格分类：到达真实卡、未到达未开始、不可用明确占位，不留空白", () => {
+  // 方案讨论中的普通需求：定稿/方案/方案评审已到，后面都是未开始；部署未启用、测试未上线
+  const r = makeReq([], { plan_final: false, deploy_on: false, status: "claimed" });
+  const stages = reqStages(r);
+  const keys = stages.map((s) => s.key);
+  const cut = stageCut(r, r.tasks, stages);
+  const reason = (key: NodeKey) => stageCellReason(r, key, { keys, cut });
+  assert.equal(reason("doc"), "reached");
+  assert.equal(reason("plan"), "reached");
+  assert.equal(reason("plan_review"), "reached");
+  for (const key of ["dev", "review", "ci", "merge", "notify"] as NodeKey[]) {
+    assert.equal(reason(key), "unreached", key);
+  }
+  assert.equal(reason("deploy"), "disabled");
+  assert.equal(reason("test"), "not_online");
+  // 可见列每一个都有明确分类（不会落回空白）
+  for (const key of visibleLaneKeys([r])) {
+    assert.ok(
+      ["reached", "unreached", "not_applicable", "disabled", "not_online", "superseded", "rework"].includes(
+        reason(key),
+      ),
+      key,
+    );
+  }
+
+  // 已上线、部署+测试+通知都完成：所有可见列都是真实阶段卡
+  const done = makeReq([mergedTask(1)], {
+    status: "online",
+    deploy_on: true,
+    deploy: { environment: "test", sha: "abc12345", at: "2026-12-23T08:00:00Z" },
+    test: { status: "completed", pass_rate: 1 },
+    notify: { at: "2026-12-23T09:00:00Z", ok: true, reason: null, channel: "octo" },
+  });
+  const doneStages = reqStages(done);
+  const doneKeys = doneStages.map((s) => s.key);
+  const doneCut = stageCut(done, done.tasks, doneStages);
+  assert.ok(visibleLaneKeys([done]).includes("test"));
+  for (const key of visibleLaneKeys([done])) {
+    assert.equal(stageCellReason(done, key, { keys: doneKeys, cut: doneCut }), "reached", key);
+  }
+});
+
+test("未启用评审/合并/部署时给出明确未启用占位原因", () => {
+  const r = makeReq(
+    [makeTask(1, { status: "running", mr_iid: null, mr: null })],
+    { review_on: false, merge_on: false, deploy_on: false, plan_final: true },
+  );
+  const keys = nodeKeys(r);
+  const stages = reqStages(r);
+  const cut = stageCut(r, r.tasks, stages);
+  for (const key of ["review", "ci", "merge", "deploy"] as NodeKey[]) {
+    assert.equal(stageCellReason(r, key, { keys, cut }), "disabled", key);
+  }
+  assert.equal(stageCellReason(r, "dev", { keys, cut }), "reached");
+  assert.equal(stageCellReason(r, "notify", { keys, cut }), "unreached");
+
+  // 评审开启但自动合并关闭：评审/CI 可达，自动合并是未启用
+  const r2 = makeReq([makeTask(1, { mr: makeMr({ verdict: "approve" }) })], {
+    review_on: true,
+    merge_on: false,
+    deploy_on: false,
+  });
+  const keys2 = nodeKeys(r2);
+  const stages2 = reqStages(r2);
+  const cut2 = stageCut(r2, r2.tasks, stages2);
+  assert.equal(stageCellReason(r2, "review", { keys: keys2, cut: cut2 }), "reached");
+  assert.equal(stageCellReason(r2, "ci", { keys: keys2, cut: cut2 }), "reached");
+  assert.equal(stageCellReason(r2, "merge", { keys: keys2, cut: cut2 }), "disabled");
+});
+
+test("Bug 无定稿阶段给出不适用占位，多仓分叉列按仓区分未启用/未开始", () => {
+  const bug = makeReq([], { req_type: "bug", plan_final: false, deploy_on: false });
+  const bugStages = reqStages(bug);
+  const bugKeys = bugStages.map((s) => s.key);
+  const bugCut = stageCut(bug, bug.tasks, bugStages);
+  assert.equal(stageCellReason(bug, "doc", { keys: bugKeys, cut: bugCut }), "not_applicable");
+  assert.equal(stageCellReason(bug, "plan", { keys: bugKeys, cut: bugCut }), "reached");
+  assert.equal(stageCellReason(bug, "plan_review", { keys: bugKeys, cut: bugCut }), "reached");
+  assert.equal(stageCellReason(bug, "dev", { keys: bugKeys, cut: bugCut }), "unreached");
+  assert.equal(stageCellReason(bug, "deploy", { keys: bugKeys, cut: bugCut }), "disabled");
+  assert.equal(stageCellReason(bug, "test", { keys: bugKeys, cut: bugCut }), "not_online");
+
+  const s1 = makeSys(1, { deploy_on: false });
+  const s2 = makeSys(2, { review_on: false, merge_on: false, deploy_on: false, scope: "change" });
+  const t1 = makeTask(1, {
+    system_id: 1,
+    status: "mr_created",
+    mr: makeMr({ verdict: "approve", gate: "ci:failed" }),
+  });
+  const r = makeReq([t1], { systems: [s1, s2], plan_final: true, deploy_on: false });
+  const keys = nodeKeys(r);
+  const stages = multiStages(r, [t1]);
+  const cut = multiStageCut(r, [t1], stages);
+  assert.equal(stageCellReason(r, "doc", { keys, cut }), "reached");
+  assert.equal(stageCellReason(r, "deploy", { keys, cut }), "disabled");
+  assert.equal(stageCellReason(r, "test", { keys, cut }), "not_online");
+
+  const c1 = rowSysStageCards([t1], r, s1, 0, 0);
+  const st1 = sysStages(r, s1, [t1]);
+  const state1 = (key: NodeKey) => st1.find((s) => s.key === key)?.state || "idle";
+  assert.equal(laneCellReason(s1, "dev", state1("dev"), c1.dev || []), "reached");
+  assert.equal(laneCellReason(s1, "review", state1("review"), c1.review || []), "reached");
+  assert.equal(laneCellReason(s1, "ci", state1("ci"), c1.ci || []), "reached");
+  assert.equal(laneCellReason(s1, "merge", state1("merge"), c1.merge || []), "unreached");
+  assert.equal(laneCellReason(s2, "dev", "idle", []), "unreached");
+  for (const key of ["review", "ci", "merge", "deploy"] as NodeKey[]) {
+    assert.equal(laneCellReason(s2, key, "idle", []), "disabled", key);
+  }
+});
+
+test("旧轮次行后续阶段标为归最新轮次，返工行定稿/方案评审列有明确占位原因", () => {
+  const oldTask = mergedTask(1, { rework_round: 0 });
+  const newTask = mergedTask(2, { rework_round: 1 });
+  const r = makeReq([oldTask, newTask], {
+    rework: { round: 1, state: null },
+    status: "online",
+    deploy_on: true,
+    deploy: { environment: "test", sha: "abc12345", at: "2026-12-23T08:00:00Z" },
+    test: { status: "completed", pass_rate: 1 },
+    notify: { at: "2026-12-23T09:00:00Z", ok: true, reason: null, channel: "octo" },
+  });
+  const keys = nodeKeys(r);
+  const cut = keys.length - 1;
+  for (const key of ["ci", "merge", "deploy", "test", "notify"] as NodeKey[]) {
+    assert.equal(
+      stageCellReason(r, key, { keys, cut, rowRound: 0, latestRound: 1, reworkRound: null }),
+      "superseded",
+      key,
+    );
+  }
+  for (const key of ["doc", "plan", "plan_review", "dev", "review"] as NodeKey[]) {
+    assert.equal(
+      stageCellReason(r, key, { keys, cut, rowRound: 0, latestRound: 1, reworkRound: null }),
+      "reached",
+      key,
+    );
+  }
+  // 返工行：定稿不重做、方案评审由返工卡承载，其余阶段按最新轮次正常展示
+  assert.equal(
+    stageCellReason(r, "doc", { keys, cut, rowRound: 1, latestRound: 1, reworkRound: 1 }),
+    "rework",
+  );
+  assert.equal(
+    stageCellReason(r, "plan_review", { keys, cut, rowRound: 1, latestRound: 1, reworkRound: 1 }),
+    "rework",
+  );
+  for (const key of ["plan", "dev", "review", "ci", "merge", "deploy", "test", "notify"] as NodeKey[]) {
+    assert.equal(
+      stageCellReason(r, key, { keys, cut, rowRound: 1, latestRound: 1, reworkRound: 1 }),
+      "reached",
+      key,
+    );
+  }
+});
+

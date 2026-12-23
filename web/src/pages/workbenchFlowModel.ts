@@ -451,11 +451,87 @@ export function normalizeReq(raw: unknown): Req {
 
 /** 任务卡能停靠的阶段（部署/测试是需求级节点，不挂任务卡） */
 export const TASK_STAGE_KEYS: NodeKey[] = ["dev", "review", "ci", "merge", "notify"];
-/** 任务阶段列（开发/评审/CI/自动合并）未到达且无卡片时只留空槽，不画占位卡 */
-export const TASK_COLUMN_KEYS: NodeKey[] = ["dev", "review", "ci", "merge"];
-export function showStageSlot(stage: NodeKey, state: St, cards: Task[]): boolean {
-  if (asArray(cards).length > 0) return true;
-  return !(TASK_COLUMN_KEYS.includes(stage) && state === "idle");
+
+/** 泳道固定列顺序：单仓/多仓/返工行共享同一套列。 */
+export const LANE_ORDER: NodeKey[] = [
+  "doc",
+  "plan",
+  "plan_review",
+  "dev",
+  "review",
+  "ci",
+  "merge",
+  "deploy",
+  "test",
+  "notify",
+];
+
+/** 当前可见需求里至少有一个适用的阶段列才显示；整列都不适用时隐藏，避免整列空白。 */
+export function visibleLaneKeys(reqs: Req[]): NodeKey[] {
+  const needed = new Set<NodeKey>();
+  for (const r of asArray<Req>(reqs)) {
+    if (!r) continue;
+    for (const k of nodeKeys(r)) needed.add(k);
+  }
+  if (!needed.size) return [...LANE_ORDER];
+  return LANE_ORDER.filter((k) => needed.has(k));
+}
+
+/** 某行某列单元格应展示的类型：真实阶段卡 / 未开始 / 不适用 / 未启用 / 未上线 / 旧轮次 / 返工占位。 */
+export type StageCellReason =
+  | "reached"
+  | "unreached"
+  | "not_applicable"
+  | "disabled"
+  | "not_online"
+  | "superseded"
+  | "rework";
+
+export interface StageCellOpts {
+  /** 该行试用的阶段（默认 nodeKeys(r)）；多仓行传入该行视角的 nodeKeys(view)。 */
+  keys?: NodeKey[];
+  /** 该行可见阶段的最远下标（来自 stageCut / multiStageCut）；缺省表示不按截断判断。 */
+  cut?: number;
+  rowRound?: number;
+  latestRound?: number;
+  reworkRound?: number | null;
+}
+
+/**
+ * 行内单元格分类（纯函数）：
+ * - 不在适用阶段内 → 明确的不适用/未启用/未上线占位，不再留空白格；
+ * - 返工行的定稿/方案评审列 → 返工占位（定稿不重做、评审结论在返工卡上）；
+ * - 旧轮次行的后续阶段 → 归最新轮次占位；
+ * - 适用但尚未到达（cut 之后）→ 未开始占位（不显示进行中/待开始等假运行态）；
+ * - 其余 → 真实阶段卡。
+ */
+export function stageCellReason(r: Req, key: NodeKey, opts: StageCellOpts = {}): StageCellReason {
+  const keys = opts.keys ?? nodeKeys(r);
+  const idx = keys.indexOf(key);
+  if (idx < 0) {
+    if (key === "doc") return "not_applicable";
+    if (key === "test") return "not_online";
+    if (key === "review" || key === "ci" || key === "merge" || key === "deploy") return "disabled";
+    return "not_applicable";
+  }
+  if (opts.reworkRound != null && (key === "doc" || key === "plan_review")) return "rework";
+  const rowRound = opts.rowRound ?? 0;
+  const latestRound = opts.latestRound ?? latestReworkRound(r);
+  if (!rowHasStage(key, rowRound, latestRound)) return "superseded";
+  if (opts.cut != null && idx > opts.cut) return "unreached";
+  return "reached";
+}
+
+/** 多仓分叉列里单个仓子行的单元格分类：该仓未启用本阶段 → disabled；已到达 → reached；否则未开始。 */
+export function laneCellReason(
+  sys: Sys,
+  key: NodeKey,
+  state: St,
+  cards: Task[],
+): StageCellReason {
+  if (!sysForkKeys(sys).includes(key)) return "disabled";
+  if (asArray(cards).length > 0 || state !== "idle") return "reached";
+  return "unreached";
 }
 
 /** 连线与圆点的动效档位：bad 红闪 / ok 绿实线 / live 蓝虚线流动 / idle 灰静态 */

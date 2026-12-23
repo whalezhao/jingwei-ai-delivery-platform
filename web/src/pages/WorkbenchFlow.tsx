@@ -33,17 +33,17 @@ import {
   normalizeReq,
   latestPlanReview,
   latestReworkRound,
+  laneCellReason,
   multiStageCut,
   multiStages,
   reqStages,
   reqSystems,
   resolveLatestReqNode,
   reworkPhase,
-  rowHasStage,
   rowLinkableTasks,
   rowStageCards,
   rowSysStageCards,
-  showStageSlot,
+  stageCellReason,
   stageCut,
   stageLinks,
   stageTransitionLinks,
@@ -52,10 +52,12 @@ import {
   tailStageLinks,
   taskStage,
   taskSysId,
+  visibleLaneKeys,
   visibleSystems,
   type NodeKey,
   type PlanReviewSummary,
   type Req,
+  type StageCellReason,
   type StageFlowRef,
   type StageLink,
   type St,
@@ -244,6 +246,8 @@ type LaneModel = {
   expertPad?: string | null;
   /** 该仓不参与当前分叉阶段，只占一个同高槽位维持各列仓库子行对齐 */
   spacer?: boolean;
+  /** 占位单元格类型（未开始/未启用等）；有值时渲染弱化占位卡而不是真实阶段卡 */
+  placeholder?: StageCellReason;
 };
 type FlowStage = {
   kind: "stage";
@@ -272,6 +276,8 @@ type FlowStage = {
   lanePorts?: Record<number, number>;
   /** 历史/被取代轮次行：卡片仅作历史展示，不参与任何连线 */
   historical?: boolean;
+  /** 占位单元格类型：与真实阶段节点同列同高定位，但不参与连线与节点解析 */
+  placeholder?: StageCellReason;
 };
 type FlowDatum =
   | { kind: "req"; req: Req }
@@ -1119,6 +1125,50 @@ function StageCard({
   return null;
 }
 
+/** 弱化占位卡：未到达/不适用/未启用/未上线/旧轮次，说明该格为什么没有真实阶段卡。 */
+function PlaceholderCard({
+  stage,
+  reason,
+  lane,
+}: {
+  stage: NodeKey;
+  reason: StageCellReason;
+  lane?: boolean;
+}) {
+  const { t } = useTranslation();
+  let badge: string;
+  let main: string;
+  if (reason === "unreached") {
+    badge = t("workbench.placeholder.unreached");
+    main = t("workbench.placeholder.unreachedMain");
+  } else if (reason === "not_online") {
+    badge = t("workbench.placeholder.notOnline");
+    main = t("workbench.placeholder.notOnlineMain");
+  } else if (reason === "superseded") {
+    badge = t("workbench.placeholder.superseded");
+    main = t("workbench.placeholder.supersededMain");
+  } else if (reason === "rework") {
+    if (stage === "plan_review") {
+      badge = t("workbench.placeholder.reworkReview");
+      main = t("workbench.placeholder.reworkReviewMain");
+    } else {
+      badge = t("workbench.placeholder.notApplicable");
+      main = t("workbench.placeholder.reworkDocMain");
+    }
+  } else if (reason === "disabled") {
+    badge = t("workbench.placeholder.disabled");
+    if (lane) main = t("workbench.placeholder.laneDisabledMain");
+    else if (stage === "review" || stage === "ci") main = t("workbench.placeholder.reviewDisabledMain");
+    else if (stage === "merge") main = t("workbench.placeholder.mergeDisabledMain");
+    else if (stage === "deploy") main = t("workbench.placeholder.deployDisabledMain");
+    else main = t("workbench.placeholder.genericDisabledMain");
+  } else {
+    badge = t("workbench.placeholder.notApplicable");
+    main = stage === "doc" ? t("workbench.placeholder.bugDocMain") : t("workbench.placeholder.genericDisabledMain");
+  }
+  return <CardShell stage={stage} state="idle" badge={badge} main={main} className="wb-placeholder" />;
+}
+
 /** 需求状态 → 统一状态色（绿=完成，蓝=进行中，灰=未开始） */
 function reqState(status: string): St {
   if (status === "confirmed" || status === "online") return "ok";
@@ -1317,87 +1367,73 @@ function NodeBody({ datum, ctx }: { datum: FlowDatum; ctx: FlowCtx }) {
       />
     ));
   };
+  if (datum.placeholder) {
+    return (
+      <div className={`wb-node ${state}`}>
+        <PlaceholderCard stage={datum.key} reason={datum.placeholder} />
+      </div>
+    );
+  }
   if (Array.isArray(lanes)) {
-    const hiddenIdle = lanes.map((lane) => !lane.spacer && !showStageSlot(datum.key, lane.state, lane.cards));
-    const firstReal = lanes.findIndex((lane, li) => !lane.spacer && !hiddenIdle[li]);
+    const firstReal = lanes.findIndex((lane) => !lane.spacer);
     return (
       <div className={`wb-node multi ${state}`}>
         <div className="wb-lanes">
-          {lanes.map((lane, li) =>
-            lane.spacer || hiddenIdle[li] ? (
-              <div
-                key={lane.system.id}
-                className="wb-lane-spacer"
-                data-lane-id={hiddenIdle[li] ? lane.system.id : undefined}
-                data-row-key={hiddenIdle[li] ? datum.rowKey : undefined}
-                aria-hidden
-                style={{ height: laneSlots?.[lane.system.id] || 0 }}
-              >
-                {hiddenIdle[li] && (
-                  <div
-                    data-lane-anchor={lane.system.id}
-                    style={{
-                      height: `calc(100% - ${li === 0 ? 0 : 8}px)`,
-                      marginTop: li === 0 ? 0 : 8,
-                    }}
+          {lanes.map((lane, li) => (
+            <div
+              className={`wb-lane${lane.cards.length ? "" : " no-cards"}${li === firstReal ? " first" : ""}${lane.spacer ? " wb-lane-spacer" : ""}`}
+              data-lane-id={lane.system.id}
+              data-row-key={datum.rowKey}
+              key={lane.system.id}
+              style={
+                laneSlots?.[lane.system.id] ? { minHeight: laneSlots[lane.system.id] } : undefined
+              }
+            >
+              <div className="wb-lane-body" data-lane-anchor={lane.system.id}>
+                <div className="wb-repo-head">
+                  <span className="wb-repo-badge" title={lane.system.path || lane.system.name}>
+                    {lane.system.name}
+                  </span>
+                </div>
+                {!lane.placeholder && (lane.expert || (lane.expertPad && lane.cards.length > 0)) && (
+                  <>
+                    <div
+                      className="wb-expert"
+                      style={lane.expert ? undefined : { visibility: "hidden" }}
+                      aria-hidden={lane.expert ? undefined : true}
+                    >
+                      <span>{t(EXPERT_ROLE[lane.expert ? datum.key : "dev"])}</span>
+                      <b title={lane.expert || undefined}>{lane.expert || lane.expertPad}</b>
+                    </div>
+                    <i
+                      className={`wb-vlink ${lane.expert ? lane.state : "idle"}`}
+                      style={lane.expert ? undefined : { visibility: "hidden" }}
+                    />
+                  </>
+                )}
+                {lane.cards.length ? (
+                  <div className="wb-cards">
+                    {cardSlots(lane.slots, lane.cards, datum.key, lane.system)}
+                  </div>
+                ) : lane.placeholder ? (
+                  <PlaceholderCard stage={datum.key} reason={lane.placeholder} lane />
+                ) : (
+                  <StageCard
+                    stage={datum.key}
+                    req={req}
+                    sys={lane.system}
+                    state={lane.state}
+                    tasks={lane.slots || []}
+                    ctx={ctx}
                   />
                 )}
               </div>
-            ) : (
-              <div
-                className={`wb-lane${lane.cards.length ? "" : " no-cards"}${li === firstReal ? " first" : ""}`}
-                data-lane-id={lane.system.id}
-                data-row-key={datum.rowKey}
-                key={lane.system.id}
-                style={
-                  laneSlots?.[lane.system.id] ? { minHeight: laneSlots[lane.system.id] } : undefined
-                }
-              >
-                <div className="wb-lane-body" data-lane-anchor={lane.system.id}>
-                  <div className="wb-repo-head">
-                    <span className="wb-repo-badge" title={lane.system.path || lane.system.name}>
-                      {lane.system.name}
-                    </span>
-                  </div>
-                  {(lane.expert || (lane.expertPad && lane.cards.length > 0)) && (
-                    <>
-                      <div
-                        className="wb-expert"
-                        style={lane.expert ? undefined : { visibility: "hidden" }}
-                        aria-hidden={lane.expert ? undefined : true}
-                      >
-                        <span>{t(EXPERT_ROLE[lane.expert ? datum.key : "dev"])}</span>
-                        <b title={lane.expert || undefined}>{lane.expert || lane.expertPad}</b>
-                      </div>
-                      <i
-                        className={`wb-vlink ${lane.expert ? lane.state : "idle"}`}
-                        style={lane.expert ? undefined : { visibility: "hidden" }}
-                      />
-                    </>
-                  )}
-                  {lane.cards.length ? (
-                    <div className="wb-cards">
-                      {cardSlots(lane.slots, lane.cards, datum.key, lane.system)}
-                    </div>
-                  ) : (
-                    <StageCard
-                      stage={datum.key}
-                      req={req}
-                      sys={lane.system}
-                      state={lane.state}
-                      tasks={lane.slots || []}
-                      ctx={ctx}
-                    />
-                  )}
-                </div>
-              </div>
-            ),
-          )}
+            </div>
+          ))}
         </div>
       </div>
     );
   }
-  if (!showStageSlot(datum.key, state, cards)) return <div className="wb-node" aria-hidden />;
   return (
     <div className={`wb-node ${state}`}>
       {expert || (expertPad && cards.length > 0) ? (
@@ -1479,12 +1515,16 @@ function orderReqs(reqs: Req[]): Req[] {
   return out;
 }
 
-/** 每行 = 需求卡 + 已到达的阶段；未开始的尾段不画，中间空节点保留保证轨道不断 */
+/**
+ * 每行 = 需求卡 + 全部可见阶段列：到达的阶段渲染真实阶段卡/任务卡，
+ * 未到达/不适用/未启用/未上线/旧轮次格渲染弱化占位卡，保证可见列不再出现空白格。
+ */
 function buildRows(
   reqs: Req[],
   projects: any[],
   agentNames: Record<string, string>,
   stageW: number,
+  laneKeys: NodeKey[],
 ): Draft[][] {
   return orderReqs(reqs).flatMap((r) => {
     const round = latestReworkRound(r);
@@ -1498,6 +1538,26 @@ function buildRows(
       if (key === "dev") return agentLabel(agentNames, project?.am_agent_id, null);
       return null;
     };
+    const placeholderDraft = (
+      key: NodeKey,
+      tag: string,
+      reason: StageCellReason,
+      historical: boolean,
+    ): Draft => ({
+      id: `req-${r.id}-${tag}ph-${key}`,
+      w: stageW,
+      datum: {
+        kind: "stage",
+        req: r,
+        key,
+        label: NODE_LABEL[key],
+        state: "idle",
+        cards: [],
+        expert: null,
+        historical,
+        placeholder: reason,
+      },
+    });
 
     if (isMultiRepo(r)) {
       const multiStageRow = (
@@ -1516,16 +1576,13 @@ function buildRows(
           return proj?.am_agent_id ? agentLabel(agentNames, proj.am_agent_id, null) : null;
         };
         const nodes = multiStages(view, tasks).map((n) => ({ ...n, label: NODE_LABEL[n.key] }));
+        const stateByKey = new Map(nodes.map((n) => [n.key, n.state]));
+        const applicableKeys = nodes.map((n) => n.key);
         const cut = multiStageCut(view, tasks, nodes);
         const out: Draft[] = [];
-        nodes.forEach((n, i) => {
-          // 返工行不画文档节点，方案列由返工卡代替（评审结论标在返工卡上）
-          if (reworkRound !== null && (n.key === "doc" || n.key === "plan_review")) return;
-          // 旧轮次行只保留历史开发/评审；CI/合入与后续阶段归最新返工轮行
-          if (!rowHasStage(n.key, rowRound, round)) return;
-          const keepReworkPlan = reworkRound !== null && n.key === "plan";
-          if (i > cut && !keepReworkPlan) return;
-          if (n.key === "plan" && reworkRound !== null) {
+        laneKeys.forEach((key) => {
+          // 返工行的方案列由返工卡代替（评审结论标在返工卡上）
+          if (key === "plan" && reworkRound !== null) {
             out.push({
               id: `req-${r.id}-${tag}rework`,
               w: stageW,
@@ -1533,41 +1590,57 @@ function buildRows(
             });
             return;
           }
-          if (FORK_STAGE_KEYS.includes(n.key)) {
-            // 所有分叉列都按 activeSystems 顺序渲染：不参与该阶段的仓用占位槽，各列子行才对得齐
+          const reason = stageCellReason(view, key, {
+            keys: applicableKeys,
+            cut,
+            rowRound,
+            latestRound: round,
+            reworkRound,
+          });
+          if (reason !== "reached") {
+            out.push(placeholderDraft(key, tag, reason, historical));
+            return;
+          }
+          const state = stateByKey.get(key) || "idle";
+          const label = NODE_LABEL[key];
+          if (FORK_STAGE_KEYS.includes(key)) {
+            // 所有分叉列都按 activeSystems 顺序渲染：不参与该阶段的仓显示未启用占位，各列子行才对得齐
             const lanes: LaneModel[] = activeSystems.map((sys) => {
-              if (!sysForkKeys(sys).includes(n.key)) {
+              if (!sysForkKeys(sys).includes(key)) {
                 return {
                   system: sys,
                   cards: [],
                   state: "idle",
                   expert: null,
                   spacer: true,
+                  placeholder: laneCellReason(sys, key, "idle", []),
                 };
               }
               const sysTasks = tasks.filter((t) => taskSysId(t, r) === sys.id);
-              const cards = rowSysStageCards(sysTasks, r, sys, rowRound, round)[n.key] || [];
+              const cards = rowSysStageCards(sysTasks, r, sys, rowRound, round)[key] || [];
               const laneState =
-                sysStages(view, sys, sysTasks).find((s) => s.key === n.key)?.state || "idle";
+                sysStages(view, sys, sysTasks).find((s) => s.key === key)?.state || "idle";
               const sysExpert = devExpert(sys);
+              const laneReason = laneCellReason(sys, key, laneState, cards);
               return {
                 system: sys,
                 cards,
                 state: laneState,
-                expert: n.key === "dev" ? sysExpert : null,
-                expertPad: n.key === "dev" ? null : sysExpert,
+                expert: key === "dev" ? sysExpert : null,
+                expertPad: key === "dev" ? null : sysExpert,
                 slots: sysTasks,
+                placeholder: laneReason === "reached" ? undefined : laneReason,
               };
             });
             out.push({
-              id: `req-${r.id}-${tag}${n.key}`,
+              id: `req-${r.id}-${tag}${key}`,
               w: stageW,
               datum: {
                 kind: "stage",
                 req: r,
-                key: n.key,
-                label: n.label,
-                state: n.state,
+                key,
+                label,
+                state,
                 cards: [],
                 expert: null,
                 multi: true,
@@ -1579,16 +1652,16 @@ function buildRows(
             return;
           }
           out.push({
-            id: `req-${r.id}-${tag}${n.key}`,
+            id: `req-${r.id}-${tag}${key}`,
             w: stageW,
             datum: {
               kind: "stage",
               req: r,
-              key: n.key,
-              label: n.label,
-              state: n.state,
+              key,
+              label,
+              state,
               cards: [],
-              expert: expertFor(n.key),
+              expert: expertFor(key),
               historical,
             },
           });
@@ -1629,17 +1702,13 @@ function buildRows(
       const view = tasks === r.tasks ? r : { ...r, tasks };
       const cardsByNode = rowStageCards(r, tasks, rowRound, round);
       const nodes = reqNodes(view);
+      const stateByKey = new Map(nodes.map((n) => [n.key, n.state]));
+      const applicableKeys = nodes.map((n) => n.key);
       const cut = stageCut(view, tasks, nodes);
       const out: Draft[] = [];
-      nodes.forEach((n, i) => {
-        // 返工行不画文档节点，方案列由返工卡代替（评审结论标在返工卡上）
-        if (reworkRound !== null && (n.key === "doc" || n.key === "plan_review")) return;
-        // 旧轮次行只保留历史开发/评审；CI/合入与后续阶段归最新返工轮行
-        if (!rowHasStage(n.key, rowRound, round)) return;
-        // 返工件本身可能在还没派发新任务时就该显示，不跟随后面的空阶段一起裁掉
-        const keepReworkPlan = reworkRound !== null && n.key === "plan";
-        if (i > cut && !keepReworkPlan) return;
-        if (n.key === "plan" && reworkRound !== null) {
+      laneKeys.forEach((key) => {
+        // 返工行方案列由返工卡代替（评审结论标在返工卡上）
+        if (key === "plan" && reworkRound !== null) {
           out.push({
             id: `req-${r.id}-${tag}rework`,
             w: stageW,
@@ -1647,19 +1716,30 @@ function buildRows(
           });
           return;
         }
+        const reason = stageCellReason(view, key, {
+          keys: applicableKeys,
+          cut,
+          rowRound,
+          latestRound: round,
+          reworkRound,
+        });
+        if (reason !== "reached") {
+          out.push(placeholderDraft(key, tag, reason, historical));
+          return;
+        }
         out.push({
-          id: `req-${r.id}-${tag}${n.key}`,
+          id: `req-${r.id}-${tag}${key}`,
           w: stageW,
           datum: {
             kind: "stage",
             req: r,
-            key: n.key,
-            label: n.label,
-            state: n.state,
-            cards: cardsByNode[n.key] || [],
-            expert: expertFor(n.key),
+            key,
+            label: NODE_LABEL[key],
+            state: stateByKey.get(key) || "idle",
+            cards: cardsByNode[key] || [],
+            expert: expertFor(key),
             taskSlots: tasks,
-            expertPad: n.key === "dev" ? null : devExpert,
+            expertPad: key === "dev" ? null : devExpert,
             historical,
           },
         });
@@ -1689,19 +1769,7 @@ function buildRows(
   });
 }
 
-/** 阶段泳道按固定顺序排列，全部始终显示；列宽等分容器宽度 */
-const LANE_ORDER: NodeKey[] = [
-  "doc",
-  "plan",
-  "plan_review",
-  "dev",
-  "review",
-  "ci",
-  "merge",
-  "deploy",
-  "test",
-  "notify",
-];
+/** 阶段泳道顺序由模型统一提供；当前所有可见需求都不需要的列由 visibleLaneKeys 隐藏 */
 const LANE_HEAD_H = 30;
 /** 阶段图标：与侧栏菜单同一套 lucide 线性图标 */
 const LANE_ICON: Record<NodeKey, LucideIcon> = {
@@ -1720,16 +1788,18 @@ const LANE_ICON: Record<NodeKey, LucideIcon> = {
 const MIN_STAGE_W = 104;
 
 /** 阶段列等分容器宽度（留出需求列、列间距与两侧留白） */
-function stageWidth(availW: number): number {
+function stageWidth(availW: number, laneCount: number): number {
   if (!availW) return CARD_W;
-  const n = LANE_ORDER.length;
+  const n = Math.max(1, laneCount);
   return Math.max(MIN_STAGE_W, (availW - PAD * 2 - REQ_W - GAP * n) / n);
 }
 
 /** 多仓行连线：共享方案扇出到各仓开发子行，各仓阶段独立串联，最后每仓各一条汇入共享测试/通知。 */
 function multiRowEdges(row: Draft[]): any[] {
   const edges: any[] = [];
-  const drafts = row.filter((d) => d.datum.kind === "stage") as (Draft & { datum: FlowStage })[];
+  const drafts = row.filter(
+    (d) => d.datum.kind === "stage" && !d.datum.placeholder,
+  ) as (Draft & { datum: FlowStage })[];
   if (!drafts.length) return edges;
   const historical = drafts.some((d) => !!d.datum.historical);
   const byKey = new Map<NodeKey, Draft & { datum: FlowStage }>();
@@ -1832,7 +1902,12 @@ function multiRowEdges(row: Draft[]): any[] {
     const lastIdx = row.indexOf(lastDraft);
     const nextShared = row
       .slice(lastIdx + 1)
-      .find((d) => d.datum.kind === "stage" && ["test", "notify"].includes((d.datum as FlowStage).key));
+      .find(
+        (d) =>
+          d.datum.kind === "stage" &&
+          !d.datum.placeholder &&
+          ["test", "notify"].includes((d.datum as FlowStage).key),
+      );
     if (!nextShared) continue;
     if (lastKey !== "deploy") {
       const lastTask = lastLinkableTask(lastLane.cards);
@@ -1867,11 +1942,11 @@ function layout(
   stageW: number,
   cardYs: Record<string, Record<number, { y: number; bottom: number }>>,
   laneYs: Record<string, Record<string, number>>,
+  keys: NodeKey[],
 ): { data: GraphData; width: number; height: number } {
   const nodes: any[] = [];
   const edges: any[] = [];
 
-  const keys = LANE_ORDER;
   const rowBands: { top: number; bottom: number; req: Req | null }[] = [];
   const nodePos = new Map<string, { x: number; y: number; w: number; h: number; row: number }>();
   const nodeMeta = new Map<string, { reqId?: number; key: string; row: number }>();
@@ -1891,13 +1966,16 @@ function layout(
     const reworkH = rework ? heights[rework.id] || 60 : 0;
     const rowH = Math.max(...hs);
     const multiRow = row.some((d) => d.datum.kind === "stage" && (d.datum as FlowStage).multi);
+    // 占位格只参与定位与高度测量，不参与任何连线/节点解析，保持既有链路锚点与顺序不变
+    const realRow = row.filter((d) => !(d.datum.kind === "stage" && d.datum.placeholder));
 
     row.forEach((d, i) => {
       if ((d.datum as any).kind === "rework") return; // 单独定位，不按泳道排
       const h = hs[i];
-      const w = i === 0 ? REQ_W : stageW;
+      const isReq = d.datum.kind === "req";
+      const w = isReq ? REQ_W : stageW;
       const datum = d.datum as FlowDatum;
-      const nx = i === 0 ? PAD : colX[(datum as FlowStage).key];
+      const nx = isReq ? PAD : colX[(datum as FlowStage).key];
       let nodeData: FlowDatum = datum;
       const forkStage = datum.kind === "stage" && datum.multi && !!datum.lanes;
       if (forkStage) {
@@ -1951,31 +2029,37 @@ function layout(
         style: { x: nx + w / 2, y, size: [w, h] },
       });
       nodePos.set(d.id, { x: nx + w / 2, y, w, h, row: ri });
+      const isPlaceholder = d.datum.kind === "stage" && !!d.datum.placeholder;
       const reqId =
         (nodeData as any)?.req?.id ??
         ((d.datum as any)?.req?.id as number | undefined);
       const metaKey =
         d.datum.kind === "stage" ? d.datum.key : d.datum.kind === "req" ? "req" : "rework";
-      if (reqId != null) nodeMeta.set(d.id, { reqId, key: metaKey, row: ri });
-      if (i > 0 && !multiRow) {
-        const prev = row[i - 1];
+      if (reqId != null && !isPlaceholder) nodeMeta.set(d.id, { reqId, key: metaKey, row: ri });
+    });
+
+    if (!multiRow) {
+      for (let k = 1; k < realRow.length; k++) {
+        const prev = realRow[k - 1];
+        const d = realRow[k];
         const prevDatum = prev.datum as FlowDatum;
-        const toRef = (d: FlowDatum): StageFlowRef =>
-          d.kind === "stage"
+        const datum = d.datum as FlowDatum;
+        const toRef = (ref: FlowDatum): StageFlowRef =>
+          ref.kind === "stage"
             ? {
                 kind: "stage",
-                key: d.key,
-                state: d.state,
-                cards: d.cards,
-                historical: !!d.historical,
+                key: ref.key,
+                state: ref.state,
+                cards: ref.cards,
+                historical: !!ref.historical,
               }
-            : d.kind === "rework"
+            : ref.kind === "rework"
               ? {
                   kind: "rework",
                   state: "idle",
                   cards: [],
-                  historical: !!d.historical,
-                  round: d.round,
+                  historical: !!ref.historical,
+                  round: ref.round,
                 }
               : { kind: "req", state: "idle", cards: [] };
         const links = stageTransitionLinks(toRef(prevDatum), toRef(datum));
@@ -1993,15 +2077,18 @@ function layout(
           });
         });
       }
-    });
-
-    if (multiRow) edges.push(...multiRowEdges(row));
+    } else {
+      edges.push(...multiRowEdges(realRow));
+    }
 
     if (rework) {
       const reworkX = colX.plan + stageW / 2;
       // 返工卡与开发列首个任务卡同行，返工→开发/评审的连线才能水平落在卡片边缘
       const devDraft = row.find(
-        (d) => d.datum.kind === "stage" && (d.datum as FlowStage).key === "dev",
+        (d) =>
+          d.datum.kind === "stage" &&
+          !d.datum.placeholder &&
+          (d.datum as FlowStage).key === "dev",
       ) as (Draft & { datum: FlowStage }) | undefined;
       let refCardCenterY: number | undefined;
       if (devDraft) {
@@ -2031,9 +2118,12 @@ function layout(
       // 上一行（首轮是主链路行，后续是上一轮返工行）的评审列 → 本轮返工卡（打回）。
       // 从评审列底边挂线，不锚到被取代的旧 MR 卡，避免旧卡片产生出边。
       const prevRow = rows[ri - 1] || [];
+      const realPrevRow = prevRow.filter(
+        (d) => !(d.datum.kind === "stage" && d.datum.placeholder),
+      );
       const prevReview =
-        prevRow.find((d) => d.datum.kind === "stage" && (d.datum as FlowStage).key === "review") ||
-        [...prevRow].reverse().find((d) => d.datum.kind === "stage");
+        realPrevRow.find((d) => d.datum.kind === "stage" && (d.datum as FlowStage).key === "review") ||
+        [...realPrevRow].reverse().find((d) => d.datum.kind === "stage");
       const reviewId = prevReview?.id;
       const from = reviewId ? nodes.find((n) => n.id === reviewId) : undefined;
       if (from && reviewId && prevReview) {
@@ -2215,10 +2305,11 @@ export default function WorkbenchFlow({
   /** 容器宽度：泳道按它铺满，跟着浏览器宽度重排 */
   const [availW, setAvailW] = useState(0);
 
-  const stageW = stageWidth(availW);
+  const laneKeys = useMemo(() => visibleLaneKeys(safeReqs), [safeReqs]);
+  const stageW = stageWidth(availW, laneKeys.length);
   const rows = useMemo(
-    () => buildRows(safeReqs, safeProjects, safeAgentNames, stageW),
-    [safeReqs, safeProjects, safeAgentNames, stageW, i18n.language],
+    () => buildRows(safeReqs, safeProjects, safeAgentNames, stageW, laneKeys),
+    [safeReqs, safeProjects, safeAgentNames, stageW, laneKeys, i18n.language],
   );
   const [heights, setHeights] = useState<Record<string, number>>({});
   const [cardYs, setCardYs] = useState<
@@ -2288,8 +2379,8 @@ export default function WorkbenchFlow({
   }, [sizedRows]);
 
   const built = useMemo(
-    () => layout(sizedRows, heights, stageW, cardYs, laneYs),
-    [sizedRows, heights, stageW, cardYs, laneYs],
+    () => layout(sizedRows, heights, stageW, cardYs, laneYs, laneKeys),
+    [sizedRows, heights, stageW, cardYs, laneYs, laneKeys],
   );
   builtRef.current = built;
 
