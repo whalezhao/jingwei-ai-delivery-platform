@@ -28,17 +28,19 @@ import {
   isMultiRepo,
   normalizeReq,
   latestPlanReview,
+  latestReworkRound,
   multiStageCut,
   multiStages,
   reqStages,
   reqSystems,
   reworkPhase,
+  rowHasStage,
+  rowStageCards,
+  rowSysStageCards,
   showStageSlot,
-  stageCards,
   stageCut,
   stageLinks,
   sysForkKeys,
-  sysStageCards,
   sysStages,
   taskStage,
   taskSysId,
@@ -1472,7 +1474,7 @@ function buildRows(
   stageW: number,
 ): Draft[][] {
   return orderReqs(reqs).flatMap((r) => {
-    const round = Math.max(r.rework?.round ?? 0, ...r.tasks.map((t) => t.rework_round ?? 0));
+    const round = latestReworkRound(r);
     // 返工是一次新的执行：上一轮的卡片不复用，每轮各画一行
     const pass0 = round ? r.tasks.filter((t) => (t.rework_round ?? 0) === 0) : r.tasks;
     const passTasks = (n: number) => r.tasks.filter((t) => (t.rework_round ?? 0) === n);
@@ -1486,6 +1488,7 @@ function buildRows(
 
     if (isMultiRepo(r)) {
       const multiStageRow = (tasks: Task[], tag: string, reworkRound: number | null): Draft[] => {
+        const rowRound = reworkRound ?? 0;
         const view = tasks === r.tasks ? r : { ...r, tasks };
         // 返工轮只画本轮有任务的仓，不留待开发空子行；其余行隐藏定稿后的无改动仓
         const activeSystems = visibleSystems(view, tasks, reworkRound !== null);
@@ -1500,6 +1503,8 @@ function buildRows(
         nodes.forEach((n, i) => {
           // 返工行不画文档节点，方案列由返工卡代替（评审结论标在返工卡上）
           if (reworkRound !== null && (n.key === "doc" || n.key === "plan_review")) return;
+          // 旧轮次行只保留历史开发/评审；CI/合入与后续阶段归最新返工轮行
+          if (!rowHasStage(n.key, rowRound, round)) return;
           const keepReworkPlan = reworkRound !== null && n.key === "plan";
           if (i > cut && !keepReworkPlan) return;
           if (n.key === "plan" && reworkRound !== null) {
@@ -1523,7 +1528,7 @@ function buildRows(
                 };
               }
               const sysTasks = tasks.filter((t) => taskSysId(t, r) === sys.id);
-              const cards = sysStageCards(sysTasks, view, sys)[n.key] || [];
+              const cards = rowSysStageCards(sysTasks, r, sys, rowRound, round)[n.key] || [];
               const laneState =
                 sysStages(view, sys, sysTasks).find((s) => s.key === n.key)?.state || "idle";
               const sysExpert = devExpert(sys);
@@ -1582,16 +1587,19 @@ function buildRows(
     }
 
     const stageRow = (tasks: Task[], tag: string, reworkRound: number | null): Draft[] => {
+      const rowRound = reworkRound ?? 0;
       const devExpert = expertFor("dev");
       // 每轮只看本轮的任务：卡片数、阶段状态都按这一行自己的任务算
       const view = tasks === r.tasks ? r : { ...r, tasks };
-      const cardsByNode = stageCards(tasks, view);
+      const cardsByNode = rowStageCards(r, tasks, rowRound, round);
       const nodes = reqNodes(view);
       const cut = stageCut(view, tasks, nodes);
       const out: Draft[] = [];
       nodes.forEach((n, i) => {
         // 返工行不画文档节点，方案列由返工卡代替（评审结论标在返工卡上）
         if (reworkRound !== null && (n.key === "doc" || n.key === "plan_review")) return;
+        // 旧轮次行只保留历史开发/评审；CI/合入与后续阶段归最新返工轮行
+        if (!rowHasStage(n.key, rowRound, round)) return;
         // 返工件本身可能在还没派发新任务时就该显示，不跟随后面的空阶段一起裁掉
         const keepReworkPlan = reworkRound !== null && n.key === "plan";
         if (i > cut && !keepReworkPlan) return;

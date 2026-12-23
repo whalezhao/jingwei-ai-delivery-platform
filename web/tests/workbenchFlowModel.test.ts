@@ -2,7 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   flowCls,
+  filterRowStageCards,
+  isOldRoundRow,
   latestPlanReview,
+  latestReworkRound,
   multiStageCut,
   multiStages,
   nodeKeys,
@@ -12,6 +15,9 @@ import {
   reqStages,
   reqSystems,
   reworkPhase,
+  rowHasStage,
+  rowStageCards,
+  rowSysStageCards,
   showStageSlot,
   stageCards,
   stageCut,
@@ -22,6 +28,7 @@ import {
   taskBad,
   taskStage,
   visibleSystems,
+  type NodeKey,
   type Req,
   type Sys,
   type Task,
@@ -654,4 +661,161 @@ test("阶段卡字段归一化：CI/合并/通知/测试/Bug 来源字段兜底"
   assert.equal(bad.plan?.chars, null);
   assert.equal(bad.source_deploy?.environment, "test");
   assert.equal(bad.source_deploy?.sha, "");
+});
+
+test("有返工轮时旧轮次行隐藏 CI/合入与后续阶段卡片，返工行保留本轮 CI/合入卡", () => {
+  const oldTask = makeTask(1, {
+    status: "done",
+    outcome: "merged",
+    mr: { ...makeMr(), verdict: "approve", flow_state: "merged" },
+  });
+  const newTask = makeTask(2, {
+    rework_round: 1,
+    status: "done",
+    outcome: "merged",
+    mr: { ...makeMr(), verdict: "approve", flow_state: "merged" },
+  });
+  const r = makeReq([oldTask, newTask], {
+    rework: { round: 1, state: null },
+    status: "online",
+    deploy: { environment: "test", sha: "abc12345", at: "2026-12-23T08:00:00Z" },
+    test: { status: "completed", pass_rate: 1 },
+    notify: { at: "2026-12-23T09:00:00Z", ok: true, reason: null, channel: "octo" },
+  });
+
+  assert.equal(latestReworkRound(r), 1);
+  assert.equal(isOldRoundRow(0, 1), true);
+  assert.equal(isOldRoundRow(1, 1), false);
+
+  const oldCards = rowStageCards(r, [oldTask], 0, 1);
+  assert.deepEqual(oldCards.dev?.map((t) => t.id), [1]);
+  assert.deepEqual(oldCards.review?.map((t) => t.id), [1]);
+  assert.equal(oldCards.ci, undefined);
+  assert.equal(oldCards.merge, undefined);
+  assert.equal(filterRowStageCards({ dev: [oldTask], ci: [oldTask], merge: [oldTask] }, 0, 1).merge, undefined);
+
+  const hidden: NodeKey[] = ["ci", "merge", "deploy", "test", "notify"];
+  for (const key of hidden) assert.equal(rowHasStage(key, 0, 1), false);
+  for (const key of ["dev", "review"] as NodeKey[]) assert.equal(rowHasStage(key, 0, 1), true);
+
+  // 最新返工行正常显示本轮 CI/自动合并及后续阶段
+  const newCards = rowStageCards(r, [newTask], 1, 1);
+  assert.deepEqual(newCards.ci?.map((t) => t.id), [2]);
+  assert.deepEqual(newCards.merge?.map((t) => t.id), [2]);
+  for (const key of hidden) assert.equal(rowHasStage(key, 1, 1), true);
+});
+
+test("返工后后续阶段连线从最新返工轮末卡出发，不再从旧轮次行出发", () => {
+  const oldTask = makeTask(1, {
+    status: "done",
+    outcome: "merged",
+    mr: { ...makeMr(), verdict: "approve", flow_state: "merged" },
+  });
+  const newTask = makeTask(2, {
+    rework_round: 1,
+    status: "done",
+    outcome: "merged",
+    mr: { ...makeMr(), verdict: "approve", flow_state: "merged" },
+  });
+  const r = makeReq([oldTask, newTask], {
+    rework: { round: 1, state: null },
+    status: "online",
+    deploy: { environment: "test", sha: "abc12345", at: "2026-12-23T08:00:00Z" },
+    test: { status: "completed", pass_rate: 1 },
+    notify: { at: "2026-12-23T09:00:00Z", ok: true, reason: null, channel: "octo" },
+  });
+
+  // 旧行已没有合入卡，无法作为后续阶段的连线起点
+  const oldCards = rowStageCards(r, [oldTask], 0, 1);
+  assert.equal(oldCards.merge, undefined);
+
+  const newCards = rowStageCards(r, [newTask], 1, 1);
+  const links = stageLinks(
+    { cards: newCards.merge!, state: "ok" },
+    { cards: [], state: "ok" },
+  );
+  assert.deepEqual(links.map((l) => l.taskId), [2]);
+  assert.ok(links.every((l) => l.fromCard && !l.toCard));
+});
+
+test("无返工需求保持现有阶段卡片与裁剪行为不变", () => {
+  const task = makeTask(1, {
+    status: "done",
+    outcome: "merged",
+    mr: { ...makeMr(), verdict: "approve", flow_state: "merged" },
+  });
+  const r = makeReq([task], {
+    status: "online",
+    deploy: { environment: "test", sha: "abc12345", at: "2026-12-23T08:00:00Z" },
+    test: { status: "completed", pass_rate: 1 },
+    notify: { at: "2026-12-23T09:00:00Z", ok: true, reason: null, channel: "octo" },
+  });
+
+  assert.equal(latestReworkRound(r), 0);
+  assert.equal(isOldRoundRow(0, 0), false);
+  const cards = rowStageCards(r, [task], 0, 0);
+  assert.deepEqual(cards, stageCards([task], r));
+  for (const key of nodeKeys(r)) assert.equal(rowHasStage(key, 0, 0), true);
+
+  // 旧接口仅任务带 rework_round 时也能识别最新轮次
+  const taskRound = makeReq([makeTask(2, { rework_round: 2 })]);
+  assert.equal(latestReworkRound(taskRound), 2);
+  assert.equal(isOldRoundRow(1, 2), true);
+  assert.equal(isOldRoundRow(2, 2), false);
+});
+
+test("多仓返工：旧轮次各仓行隐藏 CI/合入与后续阶段，最新轮次仓行保留并连向后续阶段", () => {
+  const s1 = makeSys(1);
+  const s2 = makeSys(2);
+  const old1 = makeTask(1, {
+    system_id: 1,
+    status: "done",
+    outcome: "merged",
+    mr: { ...makeMr(), verdict: "approve", flow_state: "merged" },
+  });
+  const old2 = makeTask(2, {
+    system_id: 2,
+    status: "done",
+    outcome: "merged",
+    mr: { ...makeMr(), verdict: "approve", flow_state: "merged" },
+  });
+  const new1 = makeTask(3, {
+    system_id: 1,
+    rework_round: 1,
+    status: "done",
+    outcome: "merged",
+    mr: { ...makeMr(), verdict: "approve", flow_state: "merged" },
+  });
+  const r = makeReq([old1, old2, new1], {
+    systems: [s1, s2],
+    rework: { round: 1, state: null },
+    status: "online",
+    deploy: { environment: "test", sha: "abc12345", at: "2026-12-23T08:00:00Z" },
+    test: { status: "completed", pass_rate: 1 },
+    notify: { at: "2026-12-23T09:00:00Z", ok: true, reason: null, channel: "octo" },
+  });
+
+  const oldCards1 = rowSysStageCards([old1], r, s1, 0, 1);
+  const oldCards2 = rowSysStageCards([old2], r, s2, 0, 1);
+  assert.deepEqual(oldCards1.dev?.map((t) => t.id), [1]);
+  assert.deepEqual(oldCards1.review?.map((t) => t.id), [1]);
+  assert.equal(oldCards1.ci, undefined);
+  assert.equal(oldCards1.merge, undefined);
+  assert.deepEqual(oldCards2.dev?.map((t) => t.id), [2]);
+  assert.deepEqual(oldCards2.review?.map((t) => t.id), [2]);
+  assert.equal(oldCards2.ci, undefined);
+  assert.equal(oldCards2.merge, undefined);
+  assert.equal(rowHasStage("deploy", 0, 1), false);
+  assert.equal(rowHasStage("test", 0, 1), false);
+  assert.equal(rowHasStage("notify", 0, 1), false);
+
+  const newCards1 = rowSysStageCards([new1], r, s1, 1, 1);
+  assert.deepEqual(newCards1.merge?.map((t) => t.id), [3]);
+  assert.equal(rowHasStage("deploy", 1, 1), true);
+  const links = stageLinks(
+    { cards: newCards1.merge!, state: "ok" },
+    { cards: [], state: "ok" },
+  );
+  assert.deepEqual(links.map((l) => l.taskId), [3]);
+  assert.ok(links.every((l) => l.fromCard && !l.toCard));
 });

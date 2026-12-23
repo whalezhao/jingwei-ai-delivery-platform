@@ -781,6 +781,62 @@ export function stageCards(tasks: Task[], r: Req): Partial<Record<NodeKey, Task[
   return out;
 }
 
+/** 旧轮次行（有返工且本行轮次早于最新轮次）隐藏的阶段：
+ *  CI/自动合并已被新轮次 MR 取代，部署/测试/通知等后续阶段归最新轮次行。 */
+export const OLD_ROUND_HIDDEN_STAGES: NodeKey[] = ["ci", "merge", "deploy", "test", "notify"];
+
+/** 需求最新执行轮次：方案返工轮次与任务 rework_round 取最大（0=未返工）。 */
+export function latestReworkRound(r: Req): number {
+  const taskRounds = asArray<Task>(r?.tasks).map((t) => (t?.rework_round ?? 0) || 0);
+  return Math.max(asNumber(r?.rework?.round), ...taskRounds);
+}
+
+/** 该轮次行是否已被后续轮次取代（仅存在返工时成立）。 */
+export function isOldRoundRow(rowRound: number, latestRound: number): boolean {
+  return latestRound > 0 && rowRound < latestRound;
+}
+
+/** 该阶段在指定轮次行是否应渲染：旧轮次行只保留历史开发/评审，后续阶段归最新轮次行。 */
+export function rowHasStage(key: NodeKey, rowRound: number, latestRound: number): boolean {
+  return !(isOldRoundRow(rowRound, latestRound) && OLD_ROUND_HIDDEN_STAGES.includes(key));
+}
+
+/** 按轮次裁掉旧轮次行的阶段卡片（单仓/多仓共用）。 */
+export function filterRowStageCards<T>(
+  cards: Partial<Record<NodeKey, T>>,
+  rowRound: number,
+  latestRound: number,
+): Partial<Record<NodeKey, T>> {
+  if (!isOldRoundRow(rowRound, latestRound)) return cards;
+  const out: Partial<Record<NodeKey, T>> = {};
+  for (const [key, value] of Object.entries(cards)) {
+    if (rowHasStage(key as NodeKey, rowRound, latestRound)) out[key as NodeKey] = value;
+  }
+  return out;
+}
+
+/** 单仓行按轮次过滤后的任务卡分列。 */
+export function rowStageCards(
+  r: Req,
+  tasks: Task[],
+  rowRound: number,
+  latestRound: number = latestReworkRound(r),
+): Partial<Record<NodeKey, Task[]>> {
+  const view = tasks === r?.tasks ? r : { ...r, tasks };
+  return filterRowStageCards(stageCards(tasks, view), rowRound, latestRound);
+}
+
+/** 多仓某仓行按轮次过滤后的任务卡分列。 */
+export function rowSysStageCards(
+  tasks: Task[],
+  r: Req,
+  sys: Sys,
+  rowRound: number,
+  latestRound: number = latestReworkRound(r),
+): Partial<Record<NodeKey, Task[]>> {
+  return filterRowStageCards(sysStageCards(tasks, r, sys), rowRound, latestRound);
+}
+
 /**
  * 当前行可见阶段的最远下标：到最远任务阶段或最远非 idle 节点为止的连续前缀。
  * 只裁掉尾段；中间空阶段保留，避免连线跨过空阶段。
