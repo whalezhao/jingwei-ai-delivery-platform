@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from vega.plan_scope import CHANGE, NO_CHANGE, UNKNOWN, parse_plan_scope
+from vega.plan_scope import CHANGE, NO_CHANGE, UNKNOWN, parse_plan_scope, parse_rework_scope
 
 
 def _systems() -> list:
@@ -150,3 +150,100 @@ def test_plan_prompt_requires_per_repo_change_marker():
     assert "## 3. 改动点（按仓库）" in _PLAN_MODE_PROMPT
     assert "**是否有改动**：是" in _PLAN_MODE_PROMPT
     assert "**是否有改动**：否" in _PLAN_MODE_PROMPT
+
+
+def test_rework_marker_overrides_whole_plan_marker():
+    """返工方案是完整修订版：整份方案「是」但本轮标「否」的仓不派发。"""
+    plan = """## 6. 改动点（按仓库）
+
+### team/repo（主仓，后端）
+**是否有改动**：是
+**本轮返工是否有改动**：是
+- 修三处后端问题
+
+### team/svc2（关联仓，前端）
+**是否有改动**：是（R2 未变更前端方案）
+**本轮返工是否有改动**：否（本轮评审问题不涉及前端，上轮 MR 已合并）
+- 保留上一轮前端改动
+
+### team/svc3（关联仓）
+**是否有改动**：否
+**本轮返工是否有改动**：否（无改动）
+"""
+    systems = _systems()
+    # 初始口径不识别返工标记，仍按整份方案判定
+    initial = parse_plan_scope(plan, systems)
+    assert initial.statuses == {1: CHANGE, 2: CHANGE, 3: NO_CHANGE}
+    assert initial.rework_marked is False
+
+    scope = parse_plan_scope(plan, systems, rework=True)
+    assert scope.rework_marked is True
+    assert scope.statuses == {1: CHANGE, 2: NO_CHANGE, 3: NO_CHANGE}
+    assert parse_rework_scope(plan, systems).statuses == scope.statuses
+
+
+def test_rework_marker_yes_overrides_whole_plan_no():
+    plan = """## 改动点（按仓库）
+
+### team/repo
+**是否有改动**：否
+**本轮返工是否有改动**：是
+- 本轮评审问题涉及本仓，需补改
+"""
+    scope = parse_rework_scope(plan, _systems())
+    assert scope.statuses[1] == CHANGE
+    assert scope.rework_marked is True
+
+
+def test_rework_marker_variants_and_position():
+    plan = """## 改动点（按仓库）
+
+### team/repo
+**是否有改动**：是
+- 修接口
+- **本轮返工是否有改动**：否（仅文档同步）
+- 其他说明
+
+### team/svc2
+- 本轮返工有无改动：是
+- 改一个文件
+
+### team/svc3
+本轮返工是否有改动: **否**
+"""
+    scope = parse_rework_scope(plan, _systems())
+    assert scope.statuses == {1: NO_CHANGE, 2: CHANGE, 3: NO_CHANGE}
+
+
+def test_rework_scope_without_rework_markers_falls_back_to_whole_plan():
+    """旧返工方案没有本轮标记：回退整份方案改动点口径，不误判为无改动。"""
+    plan = """## 改动点（按仓库）
+
+### team/repo
+- 是否有改动：是
+- 改 api/a.py
+
+### team/svc2
+- 是否有改动：否（无改动）
+"""
+    legacy = parse_plan_scope(plan, _systems())
+    rework_scope = parse_rework_scope(plan, _systems())
+    assert rework_scope.statuses == legacy.statuses == {1: CHANGE, 2: NO_CHANGE, 3: UNKNOWN}
+    assert rework_scope.covered == legacy.covered == {1, 2}
+    assert rework_scope.rework_marked is False
+
+
+def test_rework_scope_partial_markers_fallback_per_repo():
+    """只有部分仓写了本轮标记：写了按本轮标记，没写的仓仍回退整份方案判定。"""
+    plan = """## 改动点（按仓库）
+
+### team/repo
+**是否有改动**：是
+**本轮返工是否有改动**：否
+
+### team/svc2
+**是否有改动**：否（无改动）
+"""
+    scope = parse_rework_scope(plan, _systems())
+    assert scope.statuses == {1: NO_CHANGE, 2: NO_CHANGE, 3: UNKNOWN}
+    assert scope.rework_marked is True

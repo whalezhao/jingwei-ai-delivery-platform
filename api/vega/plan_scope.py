@@ -5,6 +5,10 @@
 - change：明确有改动（显式标记「是」，或旧方案里列出了改动内容）
 - no_change：明确无改动（显式标记「否」，或旧方案只有无改动说明）
 - unknown：没写该仓小节或无法判定 → 调用方沿用旧行为（给全部关联系统建任务）
+
+返工轮的方案是完整方案修订版，「整份方案是否有改动」不等于「本轮返工是否要改该仓」：
+返工方案在每个仓小节额外写一行「**本轮返工是否有改动**：是/否」，parse_plan_scope(rework=True)
+优先按该标记判定；旧返工方案没有这行标记时回退到整份方案的改动点口径。
 """
 
 from __future__ import annotations
@@ -29,6 +33,13 @@ _MARKER_RE = re.compile(
     r"(?:是否有改动|有无改动)(?:\*\*)?\s*[:：]\s*(?:\*\*)?\s*([是否有无])"
 )
 
+# 返工轮标记：本轮返工是否有改动：是 / 否（原因）。必须带「本轮返工」，不与上面的普通标记混淆。
+_REWORK_MARKER_RE = re.compile(
+    r"^\s*(?:\*\*)?(?:[-*+]\s*)?(?:\*\*)?本轮返工\s*"
+    r"(?:是否有改动|有无改动|是否改动|改动)(?:\*\*)?\s*[:：]\s*(?:\*\*)?\s*([是否有无])",
+    re.M,
+)
+
 _NO_CHANGE_PREFIX_RE = re.compile(
     r"^(?:[-*+]\s*)?(?:\*\*)?"
     r"(?:(?:本仓|该仓|该仓库|此仓|此仓库|本仓库)?\s*"
@@ -49,6 +60,8 @@ class PlanScope:
     statuses: dict[int, ScopeStatus] = field(default_factory=dict)
     covered: set[int] = field(default_factory=set)
     has_section: bool = False
+    # 返工解析时是否命中过「本轮返工是否有改动」标记（用于日志判断是否走了旧方案回退）
+    rework_marked: bool = False
 
 
 def _extract_change_section(plan: str) -> str | None:
@@ -117,6 +130,14 @@ def _only_no_change(body: str) -> bool:
     return all(_NO_CHANGE_ANY_RE.search(ln) for ln in lines)
 
 
+def _rework_marker_status(body: str) -> ScopeStatus | None:
+    """取小节里「本轮返工是否有改动」标记的判定；没有该标记返回 None。"""
+    m = _REWORK_MARKER_RE.search(body)
+    if not m:
+        return None
+    return CHANGE if m.group(1) in ("是", "有") else NO_CHANGE
+
+
 def _section_status(heading: str, body: str) -> ScopeStatus:
     first = _first_non_empty_line(body)
     m = _MARKER_RE.match(first)
@@ -124,6 +145,10 @@ def _section_status(heading: str, body: str) -> ScopeStatus:
         return CHANGE if m.group(1) in ("是", "有") else NO_CHANGE
     if not first:
         return NO_CHANGE if _HEADING_NO_CHANGE_RE.search(heading) else UNKNOWN
+    # 返工方案若只写了本轮标记（没写普通标记），用它兜底判定，避免把「否」误判成有改动
+    rw = _rework_marker_status(body)
+    if rw is not None:
+        return rw
     if _NO_CHANGE_PREFIX_RE.match(first):
         return NO_CHANGE
     if _only_no_change(body):
@@ -133,8 +158,14 @@ def _section_status(heading: str, body: str) -> ScopeStatus:
     return CHANGE
 
 
-def parse_plan_scope(plan: str | None, systems: list[System]) -> PlanScope:
-    """解析方案对各关联系统的改动判定；没有「改动点」节时全部 unknown。"""
+def parse_plan_scope(
+    plan: str | None, systems: list[System], *, rework: bool = False
+) -> PlanScope:
+    """解析方案对各关联系统的改动判定；没有「改动点」节时全部 unknown。
+
+    rework=True 用于返工轮定稿：每个仓优先看「本轮返工是否有改动」标记；某个仓没写该标记
+    （旧返工方案）时回退到整份方案的改动点判定，保守沿用旧行为而不是误判无改动。
+    """
     statuses: dict[int, ScopeStatus] = {s.id: UNKNOWN for s in systems}
     scope = PlanScope(statuses=statuses)
     if not plan or not systems:
@@ -144,12 +175,18 @@ def parse_plan_scope(plan: str | None, systems: list[System]) -> PlanScope:
         return scope
     buckets: dict[int, list[ScopeStatus]] = {}
     covered: set[int] = set()
+    rework_marked = False
     for heading, body in _split_subsections(section):
         s = _match_system(heading, systems)
         if s is None:
             continue
         covered.add(s.id)
-        buckets.setdefault(s.id, []).append(_section_status(heading, body))
+        status = _rework_marker_status(body) if rework else None
+        if status is not None:
+            rework_marked = True
+        else:
+            status = _section_status(heading, body)
+        buckets.setdefault(s.id, []).append(status)
     for sid, states in buckets.items():
         if CHANGE in states:
             statuses[sid] = CHANGE
@@ -157,7 +194,14 @@ def parse_plan_scope(plan: str | None, systems: list[System]) -> PlanScope:
             statuses[sid] = NO_CHANGE
         else:
             statuses[sid] = UNKNOWN
-    return PlanScope(statuses=statuses, covered=covered, has_section=True)
+    return PlanScope(
+        statuses=statuses, covered=covered, has_section=True, rework_marked=rework_marked
+    )
+
+
+def parse_rework_scope(plan: str | None, systems: list[System]) -> PlanScope:
+    """返工轮派发口径：优先「本轮返工是否有改动」，缺标记时回退整份方案改动点。"""
+    return parse_plan_scope(plan, systems, rework=True)
 
 
 def needs_iteration(status: ScopeStatus | None) -> bool:

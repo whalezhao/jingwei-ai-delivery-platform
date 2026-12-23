@@ -30,7 +30,7 @@ from ..models import (
 from ..numbering import gen_session_id
 from ..queue import enqueue
 from ..bug_feedback import mr_target_branch, previous_mr_baseline, task_base_branch
-from ..plan_scope import NO_CHANGE, UNKNOWN, parse_plan_scope
+from ..plan_scope import NO_CHANGE, UNKNOWN, parse_plan_scope, parse_rework_scope
 from ..schemas import DevTaskOut
 from .requirements import _can_open, _linked_systems  # 需求详情可见性与多仓关联共用同一口径
 
@@ -446,7 +446,12 @@ async def enqueue_dev_task(
 
     systems = await _linked_systems(db, req)
     # 方案明确标注本仓无改动 → 允许 runner 不产生文件改动直接收尾；未知/有改动沿用旧行为
-    scope = parse_plan_scope(req.plan_md, systems)
+    # 返工任务按「本轮返工是否有改动」标记判定（缺标记回退整份方案口径）
+    scope = (
+        parse_rework_scope(req.plan_md, systems)
+        if task.rework_round
+        else parse_plan_scope(req.plan_md, systems)
+    )
     expect_change = scope.statuses.get(project.id, UNKNOWN) != NO_CHANGE
     siblings = (
         await db.scalars(

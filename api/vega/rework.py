@@ -128,7 +128,11 @@ def _prompt(req: Requirement, findings: str, *, source: str = "mr") -> str:
 3. 每条阻塞项必须逐条回应怎么改+涉及文件+验证方式。
 4. 修订后的完整方案必须放在 `<!-- vega:plan:begin -->` 与 `<!-- vega:plan:end -->` 之间，
    平台会用它自动成版并直接派发开发任务。
-5. 涉及契约/迁移的结论必须依据代码库现网实现核对，不得假设。"""
+5. 涉及契约/迁移的结论必须依据代码库现网实现核对，不得假设。
+6. 「## 改动点（按仓库）」每个仓 ### 小节必须显式新增一行
+   「**本轮返工是否有改动**：是」或「**本轮返工是否有改动**：否（原因）」；
+   本轮评审问题不涉及的仓必须标「否」，即使整份方案里该仓仍有改动。
+   平台只给本轮标「是」的仓派发开发任务。"""
     else:
         opening = (
             "你是这个需求的技术方案负责人。上一版方案已经实现并提交，但 MR 评审\n"
@@ -139,7 +143,11 @@ def _prompt(req: Requirement, findings: str, *, source: str = "mr") -> str:
 3. 每条阻塞项必须逐条回应怎么改+涉及文件+验证方式。
 4. 修订后的完整方案必须放在 `<!-- vega:plan:begin -->` 与 `<!-- vega:plan:end -->` 之间，
    平台会用它自动成版并直接派发开发任务。
-5. 声称已落地/保留的改动必须指出所在分支/commit 或文件证据；不得假设。"""
+5. 声称已落地/保留的改动必须指出所在分支/commit 或文件证据；不得假设。
+6. 「## 改动点（按仓库）」每个仓 ### 小节必须显式新增一行
+   「**本轮返工是否有改动**：是」或「**本轮返工是否有改动**：否（原因）」；
+   本轮评审问题不涉及的仓必须标「否」，即使整份方案里该仓仍有改动。
+   平台只给本轮标「是」的仓派发开发任务。"""
     return f"""{opening}
 
 ## 需求
@@ -224,16 +232,20 @@ async def on_plan_turn_done(
 async def _finalize_and_dispatch(
     db: AsyncSession, req: Requirement, version: PlanVersion
 ) -> list[DevTask]:
-    """定稿派发：复用 requirements.dispatch_plan_version 统一派发入口（按改动点跳过 no-change 仓）。
+    """定稿派发：复用 requirements.dispatch_plan_version 统一派发入口。
 
-    未关联系统 / 所有系统无改动时 dispatch 会抛 HTTPException(400)：返工链路来自 runner
+    返工轮按各仓「本轮返工是否有改动」标记派发（rework=True）：标「否」的仓即使整份方案
+    里仍有改动也不建任务；旧方案缺该标记时回退按整份方案改动点判定。
+    未关联系统 / 所有系统本轮无改动时 dispatch 会抛 HTTPException(400)：返工链路来自 runner
     结果回调，这里必须收口并通知人工，不能让异常冒泡成 500 且把 rework_state 卡在 reviewing。
     """
     # 延迟导入：requirements 依赖本模块调用的同一批服务，模块级导入会成环
     from .routers.requirements import dispatch_plan_version
 
     try:
-        return await dispatch_plan_version(db, req, version, actor_id=req.claimant_id)
+        return await dispatch_plan_version(
+            db, req, version, actor_id=req.claimant_id, rework=True
+        )
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
         req.rework_state = None

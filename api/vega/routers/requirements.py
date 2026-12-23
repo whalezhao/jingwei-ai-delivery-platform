@@ -49,7 +49,7 @@ from ..bug_feedback import (
     snapshot_iteration_branches,
     task_base_branch,
 )
-from ..plan_scope import NO_CHANGE, UNKNOWN, parse_plan_scope
+from ..plan_scope import NO_CHANGE, UNKNOWN, parse_plan_scope, parse_rework_scope
 from ..schemas import (
     BugFeedbackIn,
     DevTaskOut,
@@ -2147,14 +2147,32 @@ async def assert_version_review_passed(
 
 
 async def dispatch_plan_version(
-    db: AsyncSession, req: Requirement, version: PlanVersion, *, actor_id: int | None = None
+    db: AsyncSession,
+    req: Requirement,
+    version: PlanVersion,
+    *,
+    actor_id: int | None = None,
+    rework: bool = False,
 ) -> list[DevTask]:
-    """唯一「定稿 + 按改动点建任务 + 入队」入口（人工定稿与返工定稿共用）。"""
+    """唯一「定稿 + 按改动点建任务 + 入队」入口（人工定稿与返工定稿共用）。
+
+    rework=True 用于返工定稿：按各仓「本轮返工是否有改动」标记选仓（返工方案是完整修订版，
+    整份方案的改动点不代表本轮要改）；旧方案缺该标记时回退整份方案改动点口径。
+    """
     systems = await _linked_systems(db, req)
     if not systems:
         raise HTTPException(400, "需求未关联系统")
     # 方案明确标注无改动的仓不建任务；没写/判不出的仓沿用旧行为（建任务）
-    scope = parse_plan_scope(version.content, systems)
+    scope = (
+        parse_rework_scope(version.content, systems)
+        if rework
+        else parse_plan_scope(version.content, systems)
+    )
+    if rework and not scope.rework_marked:
+        log.info(
+            "rework dispatch req=%s 方案无本轮返工改动标记，回退按整份方案改动点判定",
+            req.id,
+        )
     active = [s for s in systems if scope.statuses.get(s.id, UNKNOWN) != NO_CHANGE]
     skipped = [s for s in systems if scope.statuses.get(s.id, UNKNOWN) == NO_CHANGE]
     if not active:
