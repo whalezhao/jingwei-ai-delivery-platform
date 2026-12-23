@@ -979,6 +979,8 @@ body {
   margin: 3px 0;
   align-self: center;
   color: rgba(20, 23, 28, 0.2);
+  background-image: repeating-linear-gradient(180deg, currentColor 0 3px, transparent 3px 6px);
+  background-size: 1px 6px;
 }
 /* 虚线走独立裁剪层：只动 transform，避免每帧重绘 background-position */
 .wb-vlink-dash {
@@ -995,8 +997,6 @@ body {
   top: -6px;
   bottom: -6px;
   width: 1px;
-  background-image: repeating-linear-gradient(180deg, currentColor 0 3px, transparent 3px 6px);
-  background-size: 1px 6px;
 }
 .wb-vlink::after {
   content: "";
@@ -1015,12 +1015,17 @@ body {
 }
 .wb-vlink.live {
   color: rgba(43, 74, 203, 0.5);
+  background-image: none;
 }
 .wb-vlink.bad {
   color: rgba(194, 57, 52, 0.5);
+  background-image: none;
 }
+/* 仅 live/bad 在独立裁剪层里画流动虚线，避免与父级静态虚线叠加 */
 .wb-vlink.live .wb-vlink-dash::before,
 .wb-vlink.bad .wb-vlink-dash::before {
+  background-image: repeating-linear-gradient(180deg, currentColor 0 3px, transparent 3px 6px);
+  background-size: 1px 6px;
   animation: wb-flow-v 0.7s linear infinite;
 }
 @keyframes wb-flow-v {
