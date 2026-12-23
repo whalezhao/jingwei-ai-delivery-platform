@@ -1,0 +1,70 @@
+{
+  "base": "http://127.0.0.1:8380",
+  "startedAt": "2026-12-23T06:23:45.886Z",
+  "api": {
+    "setup": {
+      "runner_node_id": 1,
+      "system_id": 1
+    },
+    "pass": {
+      "req_id": 1,
+      "title": "[E2E] 轻量评审报告无阻塞项（摘要不应报红）",
+      "expectation": "pass",
+      "api_blockers": 0,
+      "api_findings": [],
+      "api_report_md": "# 轻量评审报告\n\n## 阻塞项\n无\n\n## 建议\n- 接口字段命名建议统一为 snake_case\n- 建议补充边界条件测试",
+      "card_text": "方案评审结论\n已完成\n轻量评审\n12/23 14:24\n查看完整报告\n评审通过，可定稿并进入任务池",
+      "drawer_text": "轻量评审\n已完成\n2026-12-23 06:24:04.365297+00:00\n按此评审修订\n轻量评审报告\n阻塞项\n\n无\n\n建议\n接口字段命名建议统一为 snake_case\n建议补充边界条件测试",
+      "report_body_text": "轻量评审报告\n阻塞项\n\n无\n\n建议\n接口字段命名建议统一为 snake_case\n建议补充边界条件测试",
+      "blocker_title_count": 0,
+      "passed_hint_count": 1,
+      "report_hint_count": 0,
+      "console_errors": [],
+      "summary_screenshot": "pass-summary.png",
+      "report_screenshot": "pass-report.png",
+      "runnerDone": {
+        "task_id": 1,
+        "payload_review_mode": "light",
+        "result": {
+          "ok": true
+        }
+      }
+    },
+    "blockers": {
+      "req_id": 2,
+      "title": "[E2E] 轻量评审报告有阻塞项（摘要与报告一致）",
+      "expectation": "blockers",
+      "api_blockers": 1,
+      "api_findings": [
+        {
+          "title": "缺少历史数据回填方案",
+          "severity": "Blocker",
+          "scope": "方案 3.2 数据迁移",
+          "description": "缺少历史数据回填方案\n原因：老数据缺字段会导致查询报错",
+          "recommendation": "补充一次性回填脚本与幂等校验"
+        }
+      ],
+      "api_report_md": "# 轻量评审报告\n\n## 阻塞项\n- **位置**：方案 3.2 数据迁移\n  - **问题**：缺少历史数据回填方案\n  - **为什么**：老数据缺字段会导致查询报错\n  - **怎么改**：补充一次性回填脚本与幂等校验\n\n## 建议\n- 接口字段命名建议统一为 snake_case\n- 建议补充边界条件测试",
+      "card_text": "方案评审结论\n已完成\n阻塞 1\n轻量评审\n12/23 14:24\n查看完整报告\n阻塞项\n缺少历史数据回填方案\n方案评审有 1 个阻塞项，请先修订方案",
+      "drawer_text": "轻量评审\n已完成\n阻塞 1\n2026-12-23 06:24:38.617144+00:00\n按此评审修订\n轻量评审报告\n阻塞项\n位置：方案 3.2 数据迁移\n问题：缺少历史数据回填方案\n为什么：老数据缺字段会导致查询报错\n怎么改：补充一次性回填脚本与幂等校验\n建议\n接口字段命名建议统一为 snake_case\n建议补充边界条件测试",
+      "report_body_text": "轻量评审报告\n阻塞项\n位置：方案 3.2 数据迁移\n问题：缺少历史数据回填方案\n为什么：老数据缺字段会导致查询报错\n怎么改：补充一次性回填脚本与幂等校验\n建议\n接口字段命名建议统一为 snake_case\n建议补充边界条件测试",
+      "blocker_title_count": 1,
+      "passed_hint_count": 0,
+      "report_hint_count": 0,
+      "console_errors": [],
+      "summary_screenshot": "blockers-summary.png",
+      "report_screenshot": "blockers-report.png",
+      "runnerDone": {
+        "task_id": 2,
+        "payload_review_mode": "light",
+        "result": {
+          "ok": true
+        }
+      }
+    }
+  },
+  "ui": {},
+  "checks": [],
+  "ok": true,
+  "finishedAt": "2026-12-23T06:24:58.745Z"
+}

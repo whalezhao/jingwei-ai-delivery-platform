@@ -55,6 +55,7 @@ import { ballForAgentEvent, flashBall, setBallBase } from "../ball";
 import i18n, { type MsgKey } from "../i18n";
 import { qa, type QaEnv, type QaTestRun } from "../qa";
 import { TriggerBadge } from "./qa/kit";
+import { reviewHasBlockers } from "./planReviewModel";
 import { Button } from "../components/motion/button/index";
 import ErrorState from "../ui/ErrorState";
 import { usePolling } from "../hooks/usePolling";
@@ -209,15 +210,14 @@ function latestReviewFor(list: any[], versionId?: number | null): any | null {
   return latest;
 }
 
-/** 从 findings 抽全部阻塞项标题；report_md 是否含阻塞项章节用于兜底提示。 */
+/** 从 findings 抽全部阻塞项标题（与 reviewHasBlockers 同口径，只认 Blocker）。 */
 function reviewBlockerTitles(review: any): string[] {
   const findings = Array.isArray(review?.findings) ? review.findings : [];
   return findings
-    .filter((f: any) => (f?.severity || "") === "Blocker")
+    .filter((f: any) => String(f?.severity || "").toLowerCase() === "blocker")
     .map((f: any) => String(f?.title || f?.description || "").trim())
     .filter(Boolean);
 }
-const hasBlockerSection = (md?: string | null) => !!md && /^##\s*阻塞项/m.test(md);
 
 /** 评审批注：把 finding 的 Affected Scope 对到方案章节上。 */
 interface Finding {
@@ -3775,43 +3775,38 @@ export default function RequirementChat() {
                     {previewReview?.status === "running" && (
                       <div className="rc-plan-review-body muted">{t("reqChat.planReviewRunningHint")}</div>
                     )}
-                    {previewReview?.status === "done" &&
-                      ((previewReview.blockers || 0) > 0 ||
-                        previewBlockerTitles.length > 0 ||
-                        hasBlockerSection(previewReview.report_md)) && (
-                        <div className="rc-plan-review-body">
-                          <span className="rc-plan-review-blockers-title">
-                            {t("reqChat.planReviewBlockerTitles")}
-                          </span>
-                          {previewBlockerTitles.length > 0 ? (
-                            <>
-                              <ul>
-                                {previewBlockerTitles.map((title, i) => (
-                                  <li key={i}>{title}</li>
-                                ))}
-                              </ul>
-                              {(previewReview.blockers || 0) > previewBlockerTitles.length && (
-                                <span className="muted">
-                                  {t("reqChat.planReviewMore", {
-                                    n:
-                                      (previewReview.blockers || 0) -
-                                      previewBlockerTitles.length,
-                                  })}
-                                </span>
-                              )}
-                            </>
-                          ) : (
-                            <span className="muted">{t("reqChat.planReviewReportHint")}</span>
-                          )}
-                        </div>
-                      )}
-                    {previewReview?.status === "done" &&
-                      (previewReview.blockers || 0) === 0 &&
-                      !hasBlockerSection(previewReview.report_md) && (
-                        <div className="rc-plan-review-body muted">
-                          {t("reqChat.planReviewPassedHint")}
-                        </div>
-                      )}
+                    {previewReview?.status === "done" && reviewHasBlockers(previewReview) && (
+                      <div className="rc-plan-review-body">
+                        <span className="rc-plan-review-blockers-title">
+                          {t("reqChat.planReviewBlockerTitles")}
+                        </span>
+                        {previewBlockerTitles.length > 0 ? (
+                          <>
+                            <ul>
+                              {previewBlockerTitles.map((title, i) => (
+                                <li key={i}>{title}</li>
+                              ))}
+                            </ul>
+                            {(previewReview.blockers || 0) > previewBlockerTitles.length && (
+                              <span className="muted">
+                                {t("reqChat.planReviewMore", {
+                                  n:
+                                    (previewReview.blockers || 0) -
+                                    previewBlockerTitles.length,
+                                })}
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <span className="muted">{t("reqChat.planReviewReportHint")}</span>
+                        )}
+                      </div>
+                    )}
+                    {previewReview?.status === "done" && !reviewHasBlockers(previewReview) && (
+                      <div className="rc-plan-review-body muted">
+                        {t("reqChat.planReviewPassedHint")}
+                      </div>
+                    )}
                     {previewReview &&
                       !["done", "running"].includes(previewReview.status) && (
                         <div className="rc-plan-review-body muted">
