@@ -510,7 +510,12 @@ async def _finish_plan_turn(db: AsyncSession, task: RunnerTask, body: TaskResult
         )
 
 
-def _review_payload(review: PlanReview) -> dict:
+def _review_payload(review: PlanReview, task: RunnerTask | None = None) -> dict:
+    mode = "light"
+    runner_task_id = review.runner_task_id
+    if task is not None:
+        mode = (getattr(task, "payload", None) or {}).get("review_mode") or "light"
+        runner_task_id = getattr(task, "id", None) or runner_task_id
     return {
         "id": review.id,
         "requirement_id": review.requirement_id,
@@ -519,6 +524,8 @@ def _review_payload(review: PlanReview) -> dict:
         "report_md": review.report_md,
         "blockers": review.blocker_count,
         "findings": review.findings or [],
+        "mode": mode,
+        "runner_task_id": runner_task_id,
         "created_at": str(review.created_at) if review.created_at else None,
     }
 
@@ -1011,7 +1018,7 @@ async def _finish_egm_review(db: AsyncSession, task: RunnerTask, body: TaskResul
     if task.requirement_id:
         _pub(
             task.requirement_id,
-            {"type": "plan_review_done", "mode": "plan", "review": _review_payload(review)},
+            {"type": "plan_review_done", "mode": "plan", "review": _review_payload(review, task)},
         )
 
 

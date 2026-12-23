@@ -355,7 +355,7 @@ class PlanReview(Base):
     requirement_id: Mapped[int] = mapped_column(ForeignKey("requirement.id"), index=True)
     plan_version_id: Mapped[int | None] = mapped_column(ForeignKey("plan_version.id"))
     runner_task_id: Mapped[int | None] = mapped_column(ForeignKey("runner_task.id"), index=True)
-    status: Mapped[str] = mapped_column(String(16), default="running")  # running/done/incomplete/failed
+    status: Mapped[str] = mapped_column(String(16), default="running")  # running/done/incomplete/failed/cancelled
     report_md: Mapped[str | None] = mapped_column(Text)
     findings: Mapped[list | None] = mapped_column(JSON)  # 报告里能解析出 JSON 条目时填，否则空
     created_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)

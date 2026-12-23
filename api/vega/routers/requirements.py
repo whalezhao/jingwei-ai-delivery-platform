@@ -6,7 +6,7 @@ import json
 import logging
 import re
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, UploadFile
@@ -55,6 +55,7 @@ from ..schemas import (
     DevTaskOut,
     PlanClearIn,
     PlanMessageIn,
+    PlanReviewEventsOut,
     PlanReviewIn,
     PlanReviewOut,
     PlanVersionIn,
@@ -1664,22 +1665,81 @@ async def post_plan_message(
     return {"task_id": task.id, "session_id": session_id, "mode": mode}
 
 
-async def _review_out(db: AsyncSession, r: PlanReview) -> dict:
-    mode = "light"
-    if r.runner_task_id:
-        task = await db.get(RunnerTask, r.runner_task_id)
-        if task and (task.payload or {}).get("review_mode"):
-            mode = (task.payload or {})["review_mode"]
+# 评审运行中超过这个秒数没有任何新事件就视为「长时间无响应」，前端配合停止/重试提示
+REVIEW_STALL_SECONDS = 300
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    """SQLite 读回 naive、PG 读回 aware，统一补成 UTC 再比较/相减。"""
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def _iso(dt: datetime | None) -> str | None:
+    d = _as_utc(dt)
+    return d.isoformat() if d else None
+
+
+def _clip(text: object, limit: int = 400) -> str:
+    s = str(text or "").strip()
+    return s if len(s) <= limit else s[: limit - 1] + "…"
+
+
+def _event_summary(ev: PlanEvent) -> dict:
+    """把 plan_event 压成前端可直接展示的一行摘要，避免把大 payload 全量下发。"""
+    p = ev.payload or {}
+    kind = ev.kind
+    tool = None
+    subtype = None
+    text = ""
+    is_error = False
+    if kind == "tool_use":
+        tool = str(p.get("name") or "")
+        raw_input = p.get("input")
+        if isinstance(raw_input, str):
+            text = raw_input
+        else:
+            try:
+                text = json.dumps(raw_input, ensure_ascii=False)
+            except (TypeError, ValueError):
+                text = str(raw_input)
+    elif kind == "tool_result":
+        content = p.get("content")
+        if isinstance(content, list):
+            parts = []
+            for item in content:
+                if isinstance(item, dict) and item.get("text") is not None:
+                    parts.append(str(item.get("text")))
+                else:
+                    parts.append(str(item))
+            text = "\n".join(parts)
+        else:
+            text = str(content or "")
+        is_error = bool(p.get("is_error"))
+    elif kind == "thinking":
+        text = str(p.get("text") or "")
+    elif kind == "raw":
+        subtype = str(p.get("subtype") or "")
+        text = str(
+            p.get("description")
+            or p.get("summary")
+            or p.get("message")
+            or p.get("error")
+            or p.get("tool_name")
+            or subtype
+        )
+    elif kind == "usage":
+        usage = p.get("usage") or {}
+        text = f"in {usage.get('input_tokens', 0)} / out {usage.get('output_tokens', 0)}"
     return {
-        "id": r.id,
-        "requirement_id": r.requirement_id,
-        "plan_version_id": r.plan_version_id,
-        "status": r.status,
-        "report_md": r.report_md,
-        "blockers": r.blocker_count,
-        "findings": r.findings or [],
-        "mode": mode,
-        "created_at": str(r.created_at) if r.created_at else None,
+        "seq": ev.seq,
+        "kind": kind,
+        "subtype": subtype,
+        "tool": tool,
+        "text": _clip(text),
+        "is_error": is_error,
+        "at": _iso(ev.created_at),
     }
 
 
@@ -1724,6 +1784,153 @@ async def _active_plan_review(
     return None
 
 
+def _build_progress(
+    r: PlanReview,
+    task: RunnerTask | None,
+    node: RunnerNode | None,
+    *,
+    events_count: int,
+    tool_calls: int,
+    last_event: PlanEvent | None,
+    now: datetime,
+) -> dict:
+    started = _as_utc(task.claimed_at or task.enqueued_at) if task else None
+    started = started or _as_utc(r.created_at)
+    last_activity = (_as_utc(last_event.created_at) if last_event else None) or started
+    heartbeat = _as_utc(node.last_heartbeat) if node else None
+    task_status = task.status if task else None
+    runner_online = None
+    if task and task.runner_id:
+        runner_online = bool(
+            heartbeat and (now - heartbeat).total_seconds() <= HEARTBEAT_OFFLINE_S
+        )
+    idle = max(0.0, (now - last_activity).total_seconds()) if last_activity else 0.0
+    stalled = False
+    if r.status == "running":
+        if task is None or task_status == "queued":
+            stalled = idle > REVIEW_STALL_SECONDS
+        elif task_status in ("failed", "cancelled"):
+            # 任务已结束但评审行没收尾（异常遗留）：按无响应处理，让用户能停止/重试
+            stalled = True
+        else:
+            stalled = runner_online is False or idle > REVIEW_STALL_SECONDS
+    finished = _as_utc(task.finished_at) if task else None
+    end = now if r.status == "running" else (finished or _as_utc(r.updated_at) or now)
+    elapsed = int(max(0.0, (end - started).total_seconds())) if started else 0
+    if r.status != "running":
+        phase = r.status
+    elif task is None or task_status == "queued":
+        phase = "queued"
+    elif task_status in ("failed", "cancelled") or stalled:
+        phase = "stalled"
+    elif events_count == 0:
+        phase = "preparing"
+    else:
+        phase = "running"
+    return {
+        "phase": phase,
+        "task_status": task_status,
+        "elapsed_seconds": elapsed,
+        "started_at": _iso(started),
+        "last_activity_at": _iso(last_activity),
+        "events_count": events_count,
+        "tool_calls": tool_calls,
+        "last_event": _event_summary(last_event) if last_event else None,
+        "stalled": stalled,
+        "stalled_for_seconds": int(idle) if stalled else None,
+        "runner_online": runner_online,
+        "heartbeat_at": _iso(heartbeat),
+    }
+
+
+async def _review_outs(db: AsyncSession, reviews: list[PlanReview]) -> list[dict]:
+    """批量组装评审输出（含实时进度）：任务/节点/事件统计各一次查询，避免列表 N+1。"""
+    task_ids = [r.runner_task_id for r in reviews if r.runner_task_id]
+    tasks: dict[int, RunnerTask] = {}
+    nodes: dict[int, RunnerNode] = {}
+    counts: dict[int, int] = {}
+    tools: dict[int, int] = {}
+    last_evs: dict[int, PlanEvent] = {}
+    if task_ids:
+        for t in (
+            await db.scalars(select(RunnerTask).where(RunnerTask.id.in_(task_ids)))
+        ).all():
+            tasks[t.id] = t
+        node_ids = {t.runner_id for t in tasks.values() if t.runner_id}
+        if node_ids:
+            for n in (
+                await db.scalars(select(RunnerNode).where(RunnerNode.id.in_(node_ids)))
+            ).all():
+                nodes[n.id] = n
+        agg = (
+            await db.execute(
+                select(
+                    PlanEvent.runner_task_id,
+                    func.count(PlanEvent.id),
+                    func.sum(case((PlanEvent.kind == "tool_use", 1), else_=0)),
+                )
+                .where(PlanEvent.runner_task_id.in_(task_ids))
+                .group_by(PlanEvent.runner_task_id)
+            )
+        ).all()
+        for tid, cnt, tool_cnt in agg:
+            counts[tid] = int(cnt or 0)
+            tools[tid] = int(tool_cnt or 0)
+        sub = (
+            select(
+                PlanEvent.runner_task_id.label("tid"),
+                func.max(PlanEvent.seq).label("mseq"),
+            )
+            .where(PlanEvent.runner_task_id.in_(task_ids))
+            .group_by(PlanEvent.runner_task_id)
+            .subquery()
+        )
+        for ev in (
+            await db.scalars(
+                select(PlanEvent).join(
+                    sub,
+                    (PlanEvent.runner_task_id == sub.c.tid) & (PlanEvent.seq == sub.c.mseq),
+                )
+            )
+        ).all():
+            last_evs[ev.runner_task_id] = ev
+    now = utcnow()
+    out: list[dict] = []
+    for r in reviews:
+        tid = r.runner_task_id
+        task = tasks.get(tid) if tid else None
+        node = nodes.get(task.runner_id) if task and task.runner_id else None
+        progress = _build_progress(
+            r,
+            task,
+            node,
+            events_count=counts.get(tid, 0) if tid else 0,
+            tool_calls=tools.get(tid, 0) if tid else 0,
+            last_event=last_evs.get(tid) if tid else None,
+            now=now,
+        )
+        mode = (task.payload or {}).get("review_mode") if task else None
+        out.append(
+            {
+                "id": r.id,
+                "requirement_id": r.requirement_id,
+                "plan_version_id": r.plan_version_id,
+                "status": r.status,
+                "report_md": r.report_md,
+                "blockers": r.blocker_count,
+                "findings": r.findings or [],
+                "mode": mode or "light",
+                "runner_task_id": r.runner_task_id,
+                "created_at": str(r.created_at) if r.created_at else None,
+                "updated_at": _iso(r.updated_at),
+                "progress": progress,
+            }
+        )
+    return out
+
+
+async def _review_out(db: AsyncSession, r: PlanReview) -> dict:
+    return (await _review_outs(db, [r]))[0]
 async def _enqueue_plan_review(
     db: AsyncSession, req: Requirement, version: PlanVersion, *, trigger: str, mode: str = "light"
 ) -> tuple[PlanReview, bool]:
@@ -1861,7 +2068,34 @@ async def list_plan_reviews(
             .order_by(PlanReview.id.desc())
         )
     ).all()
-    return [await _review_out(db, r) for r in rows]
+    return await _review_outs(db, list(rows))
+
+
+@router.get("/{req_id}/plan/reviews/{review_id}/events", response_model=PlanReviewEventsOut)
+async def list_plan_review_events(
+    req_id: int,
+    review_id: int,
+    limit: int = Query(50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+    me: Person = Depends(current_person),
+) -> dict:
+    """评审最近的过程事件（思考/工具调用/子代理进度），供抽屉在无完整报告时展示进展。"""
+    req = await _get_req_open(db, req_id, me)
+    review = await db.get(PlanReview, review_id)
+    if not review or review.requirement_id != req.id:
+        raise HTTPException(404, "评审不存在")
+    events: list[dict] = []
+    if review.runner_task_id:
+        rows = (
+            await db.scalars(
+                select(PlanEvent)
+                .where(PlanEvent.runner_task_id == review.runner_task_id)
+                .order_by(PlanEvent.seq.desc())
+                .limit(limit)
+            )
+        ).all()
+        events = [_event_summary(e) for e in reversed(rows)]
+    return {"review_id": review.id, "status": review.status, "events": events}
 
 
 @router.post("/{req_id}/plan/reviews/{review_id}/cancel", response_model=PlanReviewOut)

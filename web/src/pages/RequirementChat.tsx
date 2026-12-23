@@ -8,6 +8,8 @@ import {
   ClipboardCheck,
   Building2,
   Check,
+  ChevronDown,
+  ChevronRight,
   CircleCheck,
   CircleHelp,
   CircleStop,
@@ -31,6 +33,7 @@ import {
   Paperclip,
   Pencil,
   PenLine,
+  RotateCcw,
   Search,
   ShieldCheck,
   Sparkles,
@@ -194,6 +197,43 @@ const REVIEW_ST: Record<string, { tone: BadgeTone; text: MsgKey }> = {
   incomplete: { tone: "warning", text: "reqChat.reviewIncomplete" },
   failed: { tone: "danger", text: "reqChat.reviewFailed" },
   cancelled: { tone: "neutral", text: "reqChat.reviewCancelled" },
+};
+
+/** 失败 / 取消 / 未完成的评审可重试（同方案版本 + 同 mode 重新发起）。 */
+const REVIEW_RETRYABLE = new Set(["failed", "cancelled", "incomplete"]);
+
+const fmtDuration = (sec?: number | null): string => {
+  const s = Math.max(0, Math.floor(sec ?? 0));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+};
+
+/** 后端 progress.phase → 展示文案；终态直接复用评审状态文案。 */
+const reviewPhaseKey = (r: any): MsgKey => {
+  if (r?.status !== "running") return REVIEW_ST[r?.status]?.text ?? "reqChat.reviewRunning";
+  switch (r?.progress?.phase) {
+    case "queued":
+      return "reqChat.reviewPhaseQueued";
+    case "preparing":
+      return "reqChat.reviewPhasePreparing";
+    case "stalled":
+      return "reqChat.reviewPhaseStalled";
+    default:
+      return "reqChat.reviewPhaseRunning";
+  }
+};
+
+const reviewEventLabel = (e: any): string =>
+  e?.tool || e?.subtype || (e?.kind === "thinking" ? "thinking" : e?.kind || "event");
+
+const reviewElapsedSec = (r: any): number | null => {
+  if (typeof r?.progress?.elapsed_seconds === "number") return r.progress.elapsed_seconds;
+  if (r?.status === "running" && r?.created_at) {
+    const t = new Date(r.created_at).getTime();
+    if (!Number.isNaN(t)) return Math.max(0, (Date.now() - t) / 1000);
+  }
+  return null;
 };
 
 /** 评审模式：旧数据缺省 light（单评委轻量评审），避免误显示为完整 EGM 评审。 */
@@ -1540,7 +1580,12 @@ export default function RequirementChat() {
   // 当前展开的批注角标 key（章节规范化标题或 "doc"）；方案一滚动就收起
   const [annoOpen, setAnnoOpen] = useState<string | null>(null);
   const [reviewBusy, setReviewBusy] = useState(false);
-  const [reviewCancelBusy, setReviewCancelBusy] = useState<number | null>(null);
+  const [reviewStopping, setReviewStopping] = useState<number | null>(null);
+  const [reviewCollapsed, setReviewCollapsed] = useState<Record<number, boolean>>({});
+  const [reviewReportOpen, setReviewReportOpen] = useState<Record<number, boolean>>({});
+  const [reviewFindingsOpen, setReviewFindingsOpen] = useState<Record<number, boolean>>({});
+  const [reviewEventsOpen, setReviewEventsOpen] = useState<Record<number, boolean>>({});
+  const [reviewEvents, setReviewEvents] = useState<Record<number, any[]>>({});
   // 测试域：需求关联的最新几条执行记录（QA 后台不可达时保持空，不阻塞页面）
   const [qaRuns, setQaRuns] = useState<QaTestRun[]>([]);
   const [bugRounds, setBugRounds] = useState<BugRound[]>([]);
@@ -1708,6 +1753,32 @@ export default function RequirementChat() {
   // 单独作为依赖：方案定稿时 chatMode 仍是 plan，但必须断开旧流。
   const streamMode = writable ? chatMode : null;
 
+  const refreshReviews = useCallback(async () => {
+    try {
+      const list = await api<any[]>(`/api/requirements/${reqId}/plan/reviews`);
+      setReviews(list);
+      return list;
+    } catch {
+      return null;
+    }
+  }, [reqId]);
+
+  const fetchReviewEvents = useCallback(
+    async (reviewId: number) => {
+      try {
+        const res = await api<any>(
+          `/api/requirements/${reqId}/plan/reviews/${reviewId}/events?limit=50`,
+        );
+        setReviewEvents((m) => ({ ...m, [reviewId]: res?.events ?? [] }));
+      } catch {
+        // 单次拉取失败忽略，轮询/下次打开抽屉会重试
+      }
+    },
+    [reqId],
+  );
+
+  const anyReviewRunning = reviews.some((r) => r.status === "running");
+
   const reload = async () => {
     try {
       // 一起取完再落状态：req 先到、docs 后到会让「当前模式」闪一下需求讨论
@@ -1723,7 +1794,9 @@ export default function RequirementChat() {
       return;
     }
     api<any[]>(`/api/requirements/${reqId}/plan-versions`).then(setPlanVers).catch(() => setPlanVers([]));
-    api<any[]>(`/api/requirements/${reqId}/plan/reviews`).then(setReviews).catch(() => setReviews([]));
+    refreshReviews().then((list) => {
+      if (list === null) setReviews([]);
+    });
     api<BugRound[]>(`/api/requirements/${reqId}/bug-rounds`)
       .then(setBugRounds)
       .catch(() => setBugRounds([]));
@@ -1735,8 +1808,36 @@ export default function RequirementChat() {
     setInfoEdit(false);
     setViewMode(null);
     setAsk(null);
+    setReviewStopping(null);
+    setReviewCollapsed({});
+    setReviewReportOpen({});
+    setReviewFindingsOpen({});
+    setReviewEventsOpen({});
+    setReviewEvents({});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reqId]);
+
+  // 运行中的评审每 5s 刷新进度；抽屉打开时同步刷新最近事件摘要（含无 SSE 的只读用户）
+  usePolling(
+    async () => {
+      const list = await refreshReviews();
+      if (!reviewOpen || !list) return;
+      await Promise.all(
+        list
+          .filter((r) => r.status === "running" && r.runner_task_id)
+          .map((r) => fetchReviewEvents(r.id)),
+      );
+    },
+    5000,
+    { enabled: anyReviewRunning },
+  );
+
+  useEffect(() => {
+    if (!reviewOpen) return;
+    for (const r of reviews) {
+      if (r.runner_task_id && reviewEvents[r.id] === undefined) void fetchReviewEvents(r.id);
+    }
+  }, [reviewOpen, reviews, reviewEvents, fetchReviewEvents]);
 
   useEffect(() => {
     if (!previewFull) return;
@@ -2035,7 +2136,14 @@ export default function RequirementChat() {
               } else if (evt.type === "plan_review_done") {
                 // 评审是独立任务，不影响主对话的等待态；报告直接进抽屉列表
                 const r = evt.review;
-                setReviews((list) => [r, ...list.filter((x) => x.id !== r.id)]);
+                setReviews((list) => {
+                  const prev = list.find((x) => x.id === r.id);
+                  // SSE 载荷不带 progress：保留上一次轮询的进度，等 refreshReviews 覆盖终态值
+                  const merged = prev?.progress && !r.progress ? { ...r, progress: prev.progress } : r;
+                  return [merged, ...list.filter((x) => x.id !== r.id)];
+                });
+                // 立刻拉一次列表，拿终态耗时/模式等权威进度
+                void refreshReviews();
                 // 评审是独立任务：完成时给一次性反馈，主状态仍等用户 / 主对话
                 if (r.status === "done") {
                   flashBall(r.blockers ? "34" : "33", 2600);
@@ -2046,7 +2154,10 @@ export default function RequirementChat() {
                   toast.info(i18n.t("reqChat.reviewCancelledToast"));
                 } else if (r.status !== "running") {
                   flashBall("34", 2600);
-                  toast.warning(i18n.t("reqChat.reviewUnfinished", { status: r.status }));
+                  const stText = REVIEW_ST[r.status]
+                    ? i18n.t(REVIEW_ST[r.status].text)
+                    : r.status;
+                  toast.warning(i18n.t("reqChat.reviewUnfinished", { status: stText }));
                 }
               }
             },
@@ -2317,24 +2428,43 @@ export default function RequirementChat() {
     }
   };
 
-  /** 停止评审：评审与 runner_task 都置 cancelled，runner 轮询到后杀掉 claude。 */
-  const cancelReview = async (reviewId: number) => {
-    setReviewCancelBusy(reviewId);
+  const stopReview = async (r: any) => {
+    if (reviewStopping !== null) return;
+    setReviewStopping(r.id);
     try {
-      const r = await api<any>(
-        `/api/requirements/${reqId}/plan/reviews/${reviewId}/cancel`,
+      const updated = await api<any>(
+        `/api/requirements/${reqId}/plan/reviews/${r.id}/cancel`,
         { method: "POST" },
       );
       setReviews((list) =>
-        list.map((x) => (x.id === reviewId ? { ...x, ...r, mode: r?.mode ?? x.mode } : x)),
+        list.map((x) =>
+          x.id === updated.id
+            ? {
+                ...x,
+                ...updated,
+                mode: updated?.mode ?? x.mode,
+                progress: updated.progress ?? x.progress,
+              }
+            : x,
+        ),
       );
+      void refreshReviews();
+      if (r.runner_task_id) void fetchReviewEvents(r.id);
     } catch (e: any) {
       toast.error(e.message);
     } finally {
-      setReviewCancelBusy(null);
+      setReviewStopping(null);
     }
   };
 
+  const retryReview = async (r: any) => {
+    if (reviewBusy || reviewStopping !== null) return;
+    if (reviews.some((x) => x.status === "running" && x.plan_version_id === r.plan_version_id)) {
+      toast.info(t("reqChat.reviewRetryRunningHint"));
+      return;
+    }
+    await runReview(reviewModeOf(r), r.plan_version_id ?? undefined);
+  };
   const finalizeDoc = async (doc: any) => {
     try {
       await api(`/api/requirements/${reqId}/docs/${doc.id}/finalize`, { method: "POST" });
@@ -3782,16 +3912,19 @@ export default function RequirementChat() {
                               {fmtQaTime(previewReview.created_at)}
                             </span>
                           )}
-                          {previewReview.status === "running" && previewReview.created_at && (
+                          {previewReview.status === "running" && (
                             <span className="rc-plan-review-meta">
-                              {t("reqChat.reviewElapsed", {
-                                n: Math.max(
-                                  0,
-                                  Math.round(
-                                    (Date.now() - new Date(previewReview.created_at).getTime()) / 60000,
-                                  ),
-                                ),
-                              })}
+                              {t(reviewPhaseKey(previewReview))}
+                              {reviewElapsedSec(previewReview) != null
+                                ? ` · ${t("reqChat.reviewElapsedDur", {
+                                    dur: fmtDuration(reviewElapsedSec(previewReview)),
+                                  })}`
+                                : ""}
+                              {previewReview.progress?.last_activity_at
+                                ? ` · ${t("reqChat.reviewLastActivity", {
+                                    time: fmtQaTime(previewReview.progress.last_activity_at),
+                                  })}`
+                                : ""}
                             </span>
                           )}
                         </>
@@ -3807,7 +3940,23 @@ export default function RequirementChat() {
                       </button>
                     </div>
                     {previewReview?.status === "running" && (
-                      <div className="rc-plan-review-body muted">{t("reqChat.planReviewRunningHint")}</div>
+                      <div className="rc-plan-review-body muted">
+                        {previewReview.progress?.stalled
+                          ? `${t("reqChat.reviewStalledHint", {
+                              dur: fmtDuration(previewReview.progress.stalled_for_seconds),
+                            })} · ${t("reqChat.reviewStalledActions")}`
+                          : t("reqChat.planReviewRunningHint")}
+                        {previewReview.progress?.last_event && (
+                          <span className="rc-plan-review-last-event">
+                            {" "}
+                            · {t("reqChat.reviewLastEvent")}：
+                            {reviewEventLabel(previewReview.progress.last_event)}
+                            {previewReview.progress.last_event.text
+                              ? ` ${String(previewReview.progress.last_event.text).slice(0, 80)}`
+                              : ""}
+                          </span>
+                        )}
+                      </div>
                     )}
                     {previewReview?.status === "done" && reviewHasBlockers(previewReview) && (
                       <div className="rc-plan-review-body">
@@ -4229,9 +4378,35 @@ export default function RequirementChat() {
             ) : (
               reviews.map((r) => {
                 const rst = REVIEW_ST[r.status];
+                const p = r.progress || {};
+                const running = r.status === "running";
+                const collapsed = !!reviewCollapsed[r.id];
+                const elapsed = reviewElapsedSec(r);
+                const events = reviewEvents[r.id] ?? [];
+                const eventsOpen = reviewEventsOpen[r.id] ?? running;
+                const findingsOpen = !!reviewFindingsOpen[r.id];
+                const reportOpen = reviewReportOpen[r.id] ?? true;
+                const hasFindings = Array.isArray(r.findings) && r.findings.length > 0;
+                const versionRunning = reviews.some(
+                  (x) => x.status === "running" && x.plan_version_id === r.plan_version_id,
+                );
+                const toggle = (
+                  setter: React.Dispatch<React.SetStateAction<Record<number, boolean>>>,
+                  current: boolean,
+                ) => setter((m) => ({ ...m, [r.id]: !current }));
                 return (
-                  <div key={r.id} className="rc-review">
+                  <div key={r.id} className="rc-review" data-review-id={r.id}>
                     <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        className="rc-review-toggle"
+                        aria-expanded={!collapsed}
+                        aria-label={t(collapsed ? "reqChat.reviewExpand" : "reqChat.reviewCollapse")}
+                        title={t(collapsed ? "reqChat.reviewExpand" : "reqChat.reviewCollapse")}
+                        onClick={() => toggle(setReviewCollapsed, collapsed)}
+                      >
+                        {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                      </button>
                       <Badge tone={reviewModeOf(r) === "egm" ? "violet" : "neutral"}>
                         {t(reviewModeKey(r))}
                       </Badge>
@@ -4240,27 +4415,34 @@ export default function RequirementChat() {
                         <Badge tone="danger">{t("reqChat.blockersTag", { n: r.blockers })}</Badge>
                       )}
                       <span style={{ fontSize: 12, opacity: 0.6 }}>{r.created_at}</span>
-                      {r.status === "running" && r.created_at ? (
+                      {running && elapsed != null ? (
                         <span style={{ fontSize: 12, opacity: 0.6 }}>
-                          {t("reqChat.reviewElapsed", {
-                            n: Math.max(
-                              0,
-                              Math.round((Date.now() - new Date(r.created_at).getTime()) / 60000),
-                            ),
-                          })}
+                          {t("reqChat.reviewElapsedDur", { dur: fmtDuration(elapsed) })}
                         </span>
                       ) : null}
-                      {r.status === "running" && (
+                      {running && canChat && (
                         <Button
                           size="sm"
                           variant="outline"
                           className="rounded-lg"
-                          disabled={reviewCancelBusy === r.id}
-                          onClick={() => cancelReview(r.id)}
-                          title={t("reqChat.stopReview")}
+                          disabled={reviewStopping !== null}
+                          onClick={() => stopReview(r)}
                         >
                           <CircleStop size={14} />
-                          {t("reqChat.stopReview")}
+                          {reviewStopping === r.id ? t("reqChat.reviewStopping") : t("reqChat.reviewStop")}
+                        </Button>
+                      )}
+                      {REVIEW_RETRYABLE.has(r.status) && canChat && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="rounded-lg"
+                          disabled={reviewBusy || reviewStopping !== null || versionRunning}
+                          title={versionRunning ? t("reqChat.reviewRetryRunningHint") : undefined}
+                          onClick={() => retryReview(r)}
+                        >
+                          <RotateCcw size={13} />
+                          {t("reqChat.reviewRetry")}
                         </Button>
                       )}
                       <Button
@@ -4276,18 +4458,142 @@ export default function RequirementChat() {
                         {t("reqChat.reviseByThis")}
                       </Button>
                     </div>
-                    {r.report_md ? (
-                      <div className="md-body" style={{ marginTop: 8 }}>
-                        <Markdown remarkPlugins={[remarkGfm]}>{r.report_md}</Markdown>
-                      </div>
-                    ) : (
-                      <span className="muted text-xs">
-                        {r.status === "running"
-                          ? t("reqChat.reviewInProgress")
-                          : r.status === "cancelled"
-                            ? t("reqChat.reviewCancelled")
-                            : t("reqChat.noReport")}
-                      </span>
+                    {!collapsed && (
+                      <>
+                        {running && (
+                          <div className="rc-review-progress">
+                            <div className="rc-review-progress-row">
+                              <span className="rc-review-phase">{t(reviewPhaseKey(r))}</span>
+                              {elapsed != null && (
+                                <span>
+                                  {t("reqChat.reviewElapsedDur", { dur: fmtDuration(elapsed) })}
+                                </span>
+                              )}
+                              {p.last_activity_at && (
+                                <span>
+                                  {t("reqChat.reviewLastActivity", {
+                                    time: fmtQaTime(p.last_activity_at),
+                                  })}
+                                </span>
+                              )}
+                              <span>
+                                {t("reqChat.reviewEventsCount", {
+                                  n: p.events_count ?? 0,
+                                  tools: p.tool_calls ?? 0,
+                                })}
+                              </span>
+                            </div>
+                            {p.stalled && (
+                              <div className="rc-review-stalled">
+                                {t("reqChat.reviewStalledHint", {
+                                  dur: fmtDuration(p.stalled_for_seconds),
+                                })}
+                                {p.runner_online === false
+                                  ? ` · ${t("reqChat.reviewRunnerOffline")}`
+                                  : ""}
+                                {` · ${t("reqChat.reviewStalledActions")}`}
+                              </div>
+                            )}
+                            {p.last_event && (
+                              <div className="rc-review-last-event">
+                                {t("reqChat.reviewLastEvent")}：
+                                {reviewEventLabel(p.last_event)}
+                                {p.last_event.text
+                                  ? ` ${String(p.last_event.text).slice(0, 160)}`
+                                  : ""}
+                              </div>
+                            )}
+                            <button
+                              type="button"
+                              className="rc-review-section-toggle"
+                              aria-expanded={eventsOpen}
+                              onClick={() => toggle(setReviewEventsOpen, eventsOpen)}
+                            >
+                              {eventsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                              {t("reqChat.reviewEvents")} ({events.length})
+                            </button>
+                            {eventsOpen &&
+                              (events.length === 0 ? (
+                                <span className="muted text-xs">{t("reqChat.reviewEventsEmpty")}</span>
+                              ) : (
+                                <ul className="rc-review-events">
+                                  {events.map((e: any) => (
+                                    <li
+                                      key={e.seq}
+                                      className={e.is_error ? "is-error" : undefined}
+                                    >
+                                      <span className="rc-review-event-time">
+                                        {fmtQaTime(e.at)}
+                                      </span>
+                                      <span className="rc-review-event-kind">
+                                        {reviewEventLabel(e)}
+                                      </span>
+                                      {e.text && (
+                                        <span className="rc-review-event-text">
+                                          {String(e.text).slice(0, 300)}
+                                        </span>
+                                      )}
+                                    </li>
+                                  ))}
+                                </ul>
+                              ))}
+                          </div>
+                        )}
+                        {hasFindings && (
+                          <div className="rc-review-section">
+                            <button
+                              type="button"
+                              className="rc-review-section-toggle"
+                              aria-expanded={findingsOpen}
+                              onClick={() => toggle(setReviewFindingsOpen, findingsOpen)}
+                            >
+                              {findingsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                              {t("reqChat.reviewFindings")} ({r.findings.length})
+                            </button>
+                            {findingsOpen && (
+                              <ul className="rc-review-findings">
+                                {r.findings.map((f: Finding, i: number) => (
+                                  <li key={i}>
+                                    <span>{sevOf(f).icon}</span>
+                                    <b>
+                                      {f.title || f.description || f.severity}
+                                    </b>
+                                    {f.description && f.title && (
+                                      <span className="muted"> {f.description}</span>
+                                    )}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        )}
+                        {r.report_md ? (
+                          <div className="rc-review-section">
+                            <button
+                              type="button"
+                              className="rc-review-section-toggle"
+                              aria-expanded={reportOpen}
+                              onClick={() => toggle(setReviewReportOpen, reportOpen)}
+                            >
+                              {reportOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                              {t("reqChat.reviewReport")}
+                            </button>
+                            {reportOpen && (
+                              <div className="md-body" style={{ marginTop: 8 }}>
+                                <Markdown remarkPlugins={[remarkGfm]}>{r.report_md}</Markdown>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="muted text-xs">
+                            {running
+                              ? t("reqChat.reviewInProgress")
+                              : r.status === "cancelled"
+                                ? t("reqChat.reviewCancelled")
+                                : t("reqChat.noReport")}
+                          </span>
+                        )}
+                      </>
                     )}
                   </div>
                 );

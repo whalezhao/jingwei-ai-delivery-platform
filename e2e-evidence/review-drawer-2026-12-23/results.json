@@ -1,0 +1,641 @@
+{
+  "base": "http://127.0.0.1:8290",
+  "startedAt": "2026-12-23T06:36:50.858Z",
+  "api": {
+    "setup": {
+      "req_id": 9,
+      "version_id": 9,
+      "system_id": 1,
+      "runner_node_id": 9
+    },
+    "review1Created": {
+      "id": 17,
+      "status": "running",
+      "progress": {
+        "phase": "queued",
+        "task_status": "queued",
+        "elapsed_seconds": 1,
+        "started_at": "2026-12-23T06:36:54.964693+00:00",
+        "last_activity_at": "2026-12-23T06:36:54.964693+00:00",
+        "events_count": 0,
+        "tool_calls": 0,
+        "last_event": null,
+        "stalled": false,
+        "stalled_for_seconds": null,
+        "runner_online": null,
+        "heartbeat_at": null
+      }
+    },
+    "review1Live": {
+      "status": "running",
+      "progress": {
+        "phase": "running",
+        "task_status": "claimed",
+        "elapsed_seconds": 4,
+        "started_at": "2026-12-23T06:36:56.275490+00:00",
+        "last_activity_at": "2026-12-23T06:36:56.315030+00:00",
+        "events_count": 4,
+        "tool_calls": 1,
+        "last_event": {
+          "seq": 4,
+          "kind": "thinking",
+          "subtype": null,
+          "tool": null,
+          "text": "对照后端 stop 接口检查幂等性与取消后的终态处理。",
+          "is_error": false,
+          "at": "2026-12-23T06:36:56.315030+00:00"
+        },
+        "stalled": false,
+        "stalled_for_seconds": null,
+        "runner_online": true,
+        "heartbeat_at": "2026-12-23T06:36:56.271238+00:00"
+      }
+    },
+    "review1Events": {
+      "review_id": 17,
+      "status": "running",
+      "events": [
+        {
+          "seq": 1,
+          "kind": "thinking",
+          "subtype": null,
+          "tool": null,
+          "text": "先读取方案快照，确认改动范围与验收点。",
+          "is_error": false,
+          "at": "2026-12-23T06:36:56.315022+00:00"
+        },
+        {
+          "seq": 2,
+          "kind": "tool_use",
+          "subtype": null,
+          "tool": "Read",
+          "text": "{\"file_path\":\"e2e/demo/web/RequirementChat.tsx\"}",
+          "is_error": false,
+          "at": "2026-12-23T06:36:56.315028+00:00"
+        },
+        {
+          "seq": 3,
+          "kind": "tool_result",
+          "subtype": null,
+          "tool": null,
+          "text": "读取完成，发现评审抽屉缺少停止与重试入口。",
+          "is_error": false,
+          "at": "2026-12-23T06:36:56.315029+00:00"
+        },
+        {
+          "seq": 4,
+          "kind": "thinking",
+          "subtype": null,
+          "tool": null,
+          "text": "对照后端 stop 接口检查幂等性与取消后的终态处理。",
+          "is_error": false,
+          "at": "2026-12-23T06:36:56.315030+00:00"
+        }
+      ]
+    },
+    "review1Stalled": {
+      "phase": "stalled",
+      "task_status": "claimed",
+      "elapsed_seconds": 9,
+      "started_at": "2026-12-23T06:36:56.275490+00:00",
+      "last_activity_at": "2026-12-23T06:27:02.211692+00:00",
+      "events_count": 4,
+      "tool_calls": 1,
+      "last_event": {
+        "seq": 4,
+        "kind": "thinking",
+        "subtype": null,
+        "tool": null,
+        "text": "对照后端 stop 接口检查幂等性与取消后的终态处理。",
+        "is_error": false,
+        "at": "2026-12-23T06:27:02.211692+00:00"
+      },
+      "stalled": true,
+      "stalled_for_seconds": 603,
+      "runner_online": true,
+      "heartbeat_at": "2026-12-23T06:37:02.222228+00:00"
+    },
+    "review1Stopped": {
+      "review": {
+        "id": 17,
+        "requirement_id": 9,
+        "plan_version_id": 9,
+        "status": "cancelled",
+        "report_md": null,
+        "blockers": 0,
+        "findings": [],
+        "mode": "light",
+        "runner_task_id": 17,
+        "created_at": "2026-12-23 06:36:54.945123+00:00",
+        "updated_at": "2026-12-23T06:37:05.881988+00:00",
+        "progress": {
+          "phase": "cancelled",
+          "task_status": "cancelled",
+          "elapsed_seconds": 9,
+          "started_at": "2026-12-23T06:36:56.275490+00:00",
+          "last_activity_at": "2026-12-23T06:27:02.211692+00:00",
+          "events_count": 4,
+          "tool_calls": 1,
+          "last_event": {
+            "seq": 4,
+            "kind": "thinking",
+            "subtype": null,
+            "tool": null,
+            "text": "对照后端 stop 接口检查幂等性与取消后的终态处理。",
+            "is_error": false,
+            "at": "2026-12-23T06:27:02.211692+00:00"
+          },
+          "stalled": false,
+          "stalled_for_seconds": null,
+          "runner_online": true,
+          "heartbeat_at": "2026-12-23T06:37:02.222228+00:00"
+        }
+      },
+      "task_state": {
+        "status": "cancelled"
+      },
+      "stop_again": {
+        "id": 17,
+        "requirement_id": 9,
+        "plan_version_id": 9,
+        "status": "cancelled",
+        "report_md": null,
+        "blockers": 0,
+        "findings": [],
+        "mode": "light",
+        "runner_task_id": 17,
+        "created_at": "2026-12-23 06:36:54.945123+00:00",
+        "updated_at": "2026-12-23T06:37:05.881988+00:00",
+        "progress": {
+          "phase": "cancelled",
+          "task_status": "cancelled",
+          "elapsed_seconds": 9,
+          "started_at": "2026-12-23T06:36:56.275490+00:00",
+          "last_activity_at": "2026-12-23T06:27:02.211692+00:00",
+          "events_count": 4,
+          "tool_calls": 1,
+          "last_event": {
+            "seq": 4,
+            "kind": "thinking",
+            "subtype": null,
+            "tool": null,
+            "text": "对照后端 stop 接口检查幂等性与取消后的终态处理。",
+            "is_error": false,
+            "at": "2026-12-23T06:27:02.211692+00:00"
+          },
+          "stalled": false,
+          "stalled_for_seconds": null,
+          "runner_online": true,
+          "heartbeat_at": "2026-12-23T06:37:02.222228+00:00"
+        }
+      }
+    },
+    "review2Failed": {
+      "id": 18,
+      "status": "failed",
+      "progress": {
+        "phase": "failed",
+        "task_status": "failed",
+        "elapsed_seconds": 0,
+        "started_at": "2026-12-23T06:37:08.806358+00:00",
+        "last_activity_at": "2026-12-23T06:37:08.806358+00:00",
+        "events_count": 0,
+        "tool_calls": 0,
+        "last_event": null,
+        "stalled": false,
+        "stalled_for_seconds": null,
+        "runner_online": true,
+        "heartbeat_at": "2026-12-23T06:37:08.804492+00:00"
+      }
+    },
+    "review3Done": {
+      "id": 19,
+      "status": "done",
+      "blockers": 0,
+      "progress": {
+        "phase": "done",
+        "task_status": "done",
+        "elapsed_seconds": 0,
+        "started_at": "2026-12-23T06:37:11.054926+00:00",
+        "last_activity_at": "2026-12-23T06:37:11.068397+00:00",
+        "events_count": 2,
+        "tool_calls": 1,
+        "last_event": {
+          "seq": 2,
+          "kind": "tool_use",
+          "subtype": null,
+          "tool": "Read",
+          "text": "{\"file_path\":\"e2e/demo/README.md\"}",
+          "is_error": false,
+          "at": "2026-12-23T06:37:11.068397+00:00"
+        },
+        "stalled": false,
+        "stalled_for_seconds": null,
+        "runner_online": true,
+        "heartbeat_at": "2026-12-23T06:37:11.052637+00:00"
+      }
+    },
+    "finalReviews": [
+      {
+        "id": 19,
+        "status": "done",
+        "mode": "light",
+        "plan_version_id": 9,
+        "progress": {
+          "phase": "done",
+          "elapsed_seconds": 0
+        }
+      },
+      {
+        "id": 18,
+        "status": "failed",
+        "mode": "light",
+        "plan_version_id": 9,
+        "progress": {
+          "phase": "failed",
+          "elapsed_seconds": 0
+        }
+      },
+      {
+        "id": 17,
+        "status": "cancelled",
+        "mode": "light",
+        "plan_version_id": 9,
+        "progress": {
+          "phase": "cancelled",
+          "elapsed_seconds": 9
+        }
+      }
+    ]
+  },
+  "ui": {
+    "reviewGetCount": 7,
+    "progressText": "评审进行中 已运行 3s 最后活动 12/23 14:36 共 4 条事件 · 1 次工具调用 最近事件：thinking 对照后端 stop 接口检查幂等性与取消后的终态处理。 实时进展 (4) 12/23 14:36 thinking 先读取方案快照，确认改动范围与验收点。 12/23 14:36 Read {\"file_path\":\"e2e/demo/web/RequirementChat.tsx\"} 12/23 14:36 tool_result 读取完成，发现评审抽屉缺少停止与重试入口。 12/23 14:36 thinking 对照后端 stop 接口检查幂等性与取消后的终态处理。",
+    "eventTexts": [
+      "12/23 14:36\nthinking\n先读取方案快照，确认改动范围与验收点。",
+      "12/23 14:36\nRead\n{\"file_path\":\"e2e/demo/web/RequirementChat.tsx\"}",
+      "12/23 14:36\ntool_result\n读取完成，发现评审抽屉缺少停止与重试入口。",
+      "12/23 14:36\nthinking\n对照后端 stop 接口检查幂等性与取消后的终态处理。"
+    ],
+    "stalledText": "已 10m 2s 没有新事件，可能上游无响应 · 可停止后重试",
+    "postResponses": [
+      {
+        "url": "/api/requirements/9/plan/review",
+        "status": 200
+      },
+      {
+        "url": "/api/requirements/9/plan/reviews/17/cancel",
+        "status": 200
+      },
+      {
+        "url": "/api/requirements/9/plan/review",
+        "status": 200
+      },
+      {
+        "url": "/api/requirements/9/plan/review",
+        "status": 200
+      }
+    ],
+    "consoleErrors": [
+      "Failed to load resource: the server responded with a status of 404 (Not Found)"
+    ],
+    "httpErrors": [
+      "404 /api/requirements/9/tests"
+    ]
+  },
+  "checks": [
+    {
+      "name": "发起评审返回 200",
+      "ok": true,
+      "detail": {
+        "url": "http://127.0.0.1:8290/api/requirements/9/plan/review",
+        "status": 200,
+        "body": "{\"id\":17,\"requirement_id\":9,\"plan_version_id\":9,\"status\":\"running\",\"report_md\":null,\"blockers\":0,\"findings\":[],\"mode\":\"light\",\"runner_task_id\":17,\"created_at\":\"2026-12-23 06:36:54.945123+00:00\",\"updated_at\":\"2026-12-23T06:36:54.971650+00:00\",\"progress\":{\"phase\":\"queued\",\"task_status\":\"queued\",\"elapsed_seconds\":0,\"started_at\":\"2026-12-23T06:36:54.964693+00:00\",\"last_activity_at\":\"2026-12-23T06:36:54.964693+00:00\",\"events_count\":0,\"tool_calls\":0,\"last_event\":null,\"stalled\":false,\"stalled_for_seconds\":null,\"runner_online\":null,\"heartbeat_at\":null}}"
+      }
+    },
+    {
+      "name": "运行中显示阶段/已运行/最后活动/事件计数",
+      "ok": true,
+      "detail": "评审进行中 已运行 3s 最后活动 12/23 14:36 共 4 条事件 · 1 次工具调用 最近事件：thinking 对照后端 stop 接口检查幂等性与取消后的终态处理。 实时进展 (4) 12/23 14:36 thinking 先读取方案快照，确认改动范围与验收点。 12/23 14:36 Read {\"file_path\":\"e2e/demo/web/RequirementChat.tsx\"} 12/23 14:36 tool_result 读取完成，发现评审抽屉缺少停止与重试入口。 12/23 14:36 thinking 对照后端 stop 接口检查幂等性与取消后的终态处理。"
+    },
+    {
+      "name": "后端进度字段：events_count=4 tool_calls=1 phase=running",
+      "ok": true,
+      "detail": {
+        "phase": "running",
+        "task_status": "claimed",
+        "elapsed_seconds": 4,
+        "started_at": "2026-12-23T06:36:56.275490+00:00",
+        "last_activity_at": "2026-12-23T06:36:56.315030+00:00",
+        "events_count": 4,
+        "tool_calls": 1,
+        "last_event": {
+          "seq": 4,
+          "kind": "thinking",
+          "subtype": null,
+          "tool": null,
+          "text": "对照后端 stop 接口检查幂等性与取消后的终态处理。",
+          "is_error": false,
+          "at": "2026-12-23T06:36:56.315030+00:00"
+        },
+        "stalled": false,
+        "stalled_for_seconds": null,
+        "runner_online": true,
+        "heartbeat_at": "2026-12-23T06:36:56.271238+00:00"
+      }
+    },
+    {
+      "name": "事件接口返回 4 条摘要",
+      "ok": true,
+      "detail": 4
+    },
+    {
+      "name": "折叠后进度区隐藏",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "实时进展折叠后事件列表隐藏",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "实时进展展开后事件列表可见",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "后端标记 stalled 且超时秒数 >= 590",
+      "ok": true,
+      "detail": {
+        "phase": "stalled",
+        "task_status": "claimed",
+        "elapsed_seconds": 9,
+        "started_at": "2026-12-23T06:36:56.275490+00:00",
+        "last_activity_at": "2026-12-23T06:27:02.211692+00:00",
+        "events_count": 4,
+        "tool_calls": 1,
+        "last_event": {
+          "seq": 4,
+          "kind": "thinking",
+          "subtype": null,
+          "tool": null,
+          "text": "对照后端 stop 接口检查幂等性与取消后的终态处理。",
+          "is_error": false,
+          "at": "2026-12-23T06:27:02.211692+00:00"
+        },
+        "stalled": true,
+        "stalled_for_seconds": 603,
+        "runner_online": true,
+        "heartbeat_at": "2026-12-23T06:37:02.222228+00:00"
+      }
+    },
+    {
+      "name": "stalled 提示含可停止/重试引导",
+      "ok": true,
+      "detail": "已 10m 2s 没有新事件，可能上游无响应 · 可停止后重试"
+    },
+    {
+      "name": "停止接口返回 200",
+      "ok": true,
+      "detail": {
+        "url": "http://127.0.0.1:8290/api/requirements/9/plan/reviews/17/cancel",
+        "status": 200,
+        "body": "{\"id\":17,\"requirement_id\":9,\"plan_version_id\":9,\"status\":\"cancelled\",\"report_md\":null,\"blockers\":0,\"findings\":[],\"mode\":\"light\",\"runner_task_id\":17,\"created_at\":\"2026-12-23 06:36:54.945123+00:00\",\"updated_at\":\"2026-12-23T06:37:05.881988+00:00\",\"progress\":{\"phase\":\"cancelled\",\"task_status\":\"cancelled\",\"elapsed_seconds\":9,\"started_at\":\"2026-12-23T06:36:56.275490+00:00\",\"last_activity_at\":\"2026-12-23T06:27:02.211692+00:00\",\"events_count\":4,\"tool_calls\":1,\"last_event\":{\"seq\":4,\"kind\":\"thinking\",\"subtype\":null,\"tool\":null,\"text\":\"对照后端 stop 接口检查幂等性与取消后的终态处理。\",\"is_error\":false,\"at\":\"2026-12-23T06:27:02.211692+00:00\"},\"stalled\":false,\"stalled_for_seconds\":null,\"runner_online\":true,\"heartbeat_at\":\"2026-12-23T06:37:02.222228+00:00\"}}"
+      }
+    },
+    {
+      "name": "停止后评审为 cancelled",
+      "ok": true,
+      "detail": {
+        "id": 17,
+        "requirement_id": 9,
+        "plan_version_id": 9,
+        "status": "cancelled",
+        "report_md": null,
+        "blockers": 0,
+        "findings": [],
+        "mode": "light",
+        "runner_task_id": 17,
+        "created_at": "2026-12-23 06:36:54.945123+00:00",
+        "updated_at": "2026-12-23T06:37:05.881988+00:00",
+        "progress": {
+          "phase": "cancelled",
+          "task_status": "cancelled",
+          "elapsed_seconds": 9,
+          "started_at": "2026-12-23T06:36:56.275490+00:00",
+          "last_activity_at": "2026-12-23T06:27:02.211692+00:00",
+          "events_count": 4,
+          "tool_calls": 1,
+          "last_event": {
+            "seq": 4,
+            "kind": "thinking",
+            "subtype": null,
+            "tool": null,
+            "text": "对照后端 stop 接口检查幂等性与取消后的终态处理。",
+            "is_error": false,
+            "at": "2026-12-23T06:27:02.211692+00:00"
+          },
+          "stalled": false,
+          "stalled_for_seconds": null,
+          "runner_online": true,
+          "heartbeat_at": "2026-12-23T06:37:02.222228+00:00"
+        }
+      }
+    },
+    {
+      "name": "runner 任务状态为 cancelled",
+      "ok": true,
+      "detail": {
+        "status": "cancelled"
+      }
+    },
+    {
+      "name": "重复停止幂等返回 cancelled",
+      "ok": true,
+      "detail": {
+        "status": 200,
+        "data": {
+          "id": 17,
+          "requirement_id": 9,
+          "plan_version_id": 9,
+          "status": "cancelled",
+          "report_md": null,
+          "blockers": 0,
+          "findings": [],
+          "mode": "light",
+          "runner_task_id": 17,
+          "created_at": "2026-12-23 06:36:54.945123+00:00",
+          "updated_at": "2026-12-23T06:37:05.881988+00:00",
+          "progress": {
+            "phase": "cancelled",
+            "task_status": "cancelled",
+            "elapsed_seconds": 9,
+            "started_at": "2026-12-23T06:36:56.275490+00:00",
+            "last_activity_at": "2026-12-23T06:27:02.211692+00:00",
+            "events_count": 4,
+            "tool_calls": 1,
+            "last_event": {
+              "seq": 4,
+              "kind": "thinking",
+              "subtype": null,
+              "tool": null,
+              "text": "对照后端 stop 接口检查幂等性与取消后的终态处理。",
+              "is_error": false,
+              "at": "2026-12-23T06:27:02.211692+00:00"
+            },
+            "stalled": false,
+            "stalled_for_seconds": null,
+            "runner_online": true,
+            "heartbeat_at": "2026-12-23T06:37:02.222228+00:00"
+          }
+        }
+      }
+    },
+    {
+      "name": "重试为同一 plan_version 同一 mode 新评审",
+      "ok": true,
+      "detail": {
+        "old": 17,
+        "new": 18
+      }
+    },
+    {
+      "name": "runner 失败后评审 failed 且非 stalled",
+      "ok": true,
+      "detail": {
+        "phase": "failed",
+        "task_status": "failed",
+        "elapsed_seconds": 0,
+        "started_at": "2026-12-23T06:37:08.806358+00:00",
+        "last_activity_at": "2026-12-23T06:37:08.806358+00:00",
+        "events_count": 0,
+        "tool_calls": 0,
+        "last_event": null,
+        "stalled": false,
+        "stalled_for_seconds": null,
+        "runner_online": true,
+        "heartbeat_at": "2026-12-23T06:37:08.804492+00:00"
+      }
+    },
+    {
+      "name": "同版本已有 running 时旧评审重试按钮禁用",
+      "ok": true,
+      "detail": {
+        "disabled": true,
+        "title": "该方案版本已有评审进行中，可先停止再重试"
+      }
+    },
+    {
+      "name": "完成评审 status=done，progress.phase=done",
+      "ok": true,
+      "detail": {
+        "phase": "done",
+        "task_status": "done",
+        "elapsed_seconds": 0,
+        "started_at": "2026-12-23T06:37:11.054926+00:00",
+        "last_activity_at": "2026-12-23T06:37:11.068397+00:00",
+        "events_count": 2,
+        "tool_calls": 1,
+        "last_event": {
+          "seq": 2,
+          "kind": "tool_use",
+          "subtype": null,
+          "tool": "Read",
+          "text": "{\"file_path\":\"e2e/demo/README.md\"}",
+          "is_error": false,
+          "at": "2026-12-23T06:37:11.068397+00:00"
+        },
+        "stalled": false,
+        "stalled_for_seconds": null,
+        "runner_online": true,
+        "heartbeat_at": "2026-12-23T06:37:11.052637+00:00"
+      }
+    },
+    {
+      "name": "完成评审默认展示报告正文",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "问题列表默认折叠",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "问题列表展开显示条目",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "评审报告折叠后正文隐藏",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "评审报告展开后正文可见",
+      "ok": true,
+      "detail": null
+    },
+    {
+      "name": "无意外失败请求（除既有 /tests 探测）",
+      "ok": true,
+      "detail": [
+        "404 /api/requirements/9/tests"
+      ]
+    },
+    {
+      "name": "无其他浏览器 console error",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "评审列表共 3 条：cancelled/failed/done",
+      "ok": true,
+      "detail": [
+        {
+          "id": 19,
+          "status": "done",
+          "mode": "light",
+          "plan_version_id": 9,
+          "progress": {
+            "phase": "done",
+            "elapsed_seconds": 0
+          }
+        },
+        {
+          "id": 18,
+          "status": "failed",
+          "mode": "light",
+          "plan_version_id": 9,
+          "progress": {
+            "phase": "failed",
+            "elapsed_seconds": 0
+          }
+        },
+        {
+          "id": 17,
+          "status": "cancelled",
+          "mode": "light",
+          "plan_version_id": 9,
+          "progress": {
+            "phase": "cancelled",
+            "elapsed_seconds": 9
+          }
+        }
+      ]
+    }
+  ],
+  "screenshots": [
+    "00-plan-snapshot.png",
+    "01-running-progress.png",
+    "02-review-collapsed.png",
+    "03-stalled-warning.png",
+    "04-stopped-cancelled.png",
+    "05-retry-running.png",
+    "06-failed-retryable.png",
+    "07-retry-while-running-disabled.png",
+    "08-done-findings-expanded.png",
+    "09-done-report-collapsed.png"
+  ]
+}

@@ -416,6 +416,35 @@ class PlanReviewIn(BaseModel):
     mode: str = "light"
 
 
+class PlanReviewProgress(BaseModel):
+    """评审运行进度：由后端按 runner_task + plan_event 实时计算，前端只展示不推算。"""
+
+    # queued / preparing / running / stalled / done / incomplete / failed / cancelled
+    phase: str
+    task_status: str | None = None
+    elapsed_seconds: int = 0
+    started_at: str | None = None
+    last_activity_at: str | None = None
+    events_count: int = 0
+    tool_calls: int = 0
+    last_event: dict | None = None
+    # 运行中长时间没有新事件，或 runner 心跳超时
+    stalled: bool = False
+    stalled_for_seconds: int | None = None
+    runner_online: bool | None = None
+    heartbeat_at: str | None = None
+
+
+class PlanReviewEventOut(BaseModel):
+    seq: int
+    kind: str
+    subtype: str | None = None
+    tool: str | None = None
+    text: str = ""
+    is_error: bool = False
+    at: str | None = None
+
+
 class PlanReviewOut(BaseModel):
     id: int
     requirement_id: int
@@ -427,7 +456,16 @@ class PlanReviewOut(BaseModel):
     findings: list[dict] = Field(default_factory=list)
     # 评审模式：light 单评委直评 / egm 完整多评委；从 runner_task.payload.review_mode 来
     mode: str | None = None
+    runner_task_id: int | None = None
     created_at: str | None = None
+    updated_at: str | None = None
+    progress: PlanReviewProgress | None = None
+
+
+class PlanReviewEventsOut(BaseModel):
+    review_id: int
+    status: str
+    events: list[PlanReviewEventOut] = Field(default_factory=list)
 
 
 class EgmJobIn(BaseModel):

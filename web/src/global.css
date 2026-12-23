@@ -1842,6 +1842,7 @@ a.wb-chip:hover {
   font-size: 12px;
   color: var(--ink-2);
 }
+.rc-plan-review-last-event { color: var(--muted); }
 .rc-plan-review-body ul {
   margin: 4px 0;
   padding-left: 18px;
@@ -3338,6 +3339,93 @@ button.rc-fchip:hover { border-color: var(--accent); color: var(--accent); }
 .rc-empty-title { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink); }
 .rc-review { padding: 10px 0; border-bottom: 1px solid var(--line); }
 .rc-review:last-child { border-bottom: 0; }
+.rc-review-toggle {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.rc-review-toggle:hover { background: rgba(0, 0, 0, 0.05); color: var(--ink); }
+.rc-review-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.025);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.rc-review-progress-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.rc-review-phase { font-weight: 600; color: var(--ink); }
+.rc-review-stalled {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(220, 38, 38, 0.08);
+  color: var(--danger);
+}
+.rc-review-last-event { color: var(--muted); overflow-wrap: anywhere; }
+.rc-review-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.rc-review-section-toggle:hover { color: var(--ink); }
+.rc-review-section { margin-top: 8px; }
+.rc-review-events {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow: auto;
+}
+.rc-review-events li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+.rc-review-events li.is-error { color: var(--danger); }
+.rc-review-event-time {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.rc-review-event-kind { flex-shrink: 0; font-weight: 600; color: var(--ink); }
+.rc-review-event-text { overflow-wrap: anywhere; white-space: pre-wrap; }
+.rc-review-findings {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.rc-review-findings li { display: flex; gap: 6px; align-items: baseline; }
 .rc-tool-btn {
   display: inline-flex;
   align-items: center;
