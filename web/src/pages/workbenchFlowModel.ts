@@ -484,6 +484,51 @@ export function taskBad(task: Task): boolean {
   );
 }
 
+/** 被人工/系统取消的任务不参与流程展示与轮次判定（误派发任务不应多出一排卡）。 */
+export function isCancelledTask(task: Task): boolean {
+  return task?.status === "cancelled" || task?.outcome === "cancelled";
+}
+
+/** 失败/关闭/无 MR 的任务卡不挂任何连线；未取消的仍可作为独立卡展示。 */
+export function isLinkableTask(task: Task): boolean {
+  if (!task || isCancelledTask(task)) return false;
+  if (
+    task.status === "failed" ||
+    task.outcome === "failed" ||
+    task.outcome === "closed" ||
+    task.mr?.verdict === "failed" ||
+    ["ci:failed", "ci:canceled"].includes(typeof task.mr?.gate === "string" ? task.mr.gate : "") ||
+    task.mr?.flow_state === "conflict_notified"
+  )
+    return false;
+  return task.mr_iid != null;
+}
+
+/** 过滤出可连线任务卡（保持原有顺序，不改变同列多卡顺序）。 */
+export function linkableTasks(tasks: Task[]): Task[] {
+  return asArray<Task>(tasks).filter(isLinkableTask);
+}
+
+/** 旧轮次行的任务卡不参与任何连线；其余行只保留可连线任务卡。 */
+export function rowLinkableTasks(tasks: Task[], historical: boolean): Task[] {
+  return historical ? [] : linkableTasks(tasks);
+}
+
+export function lastLinkableTask(tasks: Task[]): Task | undefined {
+  const list = linkableTasks(tasks);
+  return list.length ? list[list.length - 1] : undefined;
+}
+
+/** 后续阶段（部署/测试/通知）入口：每仓/列只取最新有效末卡一条；无有效卡片不连线。 */
+export function tailStageLinks(
+  source: { cards: Task[]; state: St },
+  target: { cards: Task[]; state: St },
+): StageLink[] {
+  const last = lastLinkableTask(source?.cards);
+  if (!last) return [];
+  return [{ taskId: last.id, state: flowCls(last), fromCard: true, toCard: false }];
+}
+
 /** 测试批次状态 → 泳道节点状态 */
 export function testState(s?: string | null): St {
   if (s === "completed") return "ok";
@@ -785,10 +830,38 @@ export function stageCards(tasks: Task[], r: Req): Partial<Record<NodeKey, Task[
  *  CI/自动合并已被新轮次 MR 取代，部署/测试/通知等后续阶段归最新轮次行。 */
 export const OLD_ROUND_HIDDEN_STAGES: NodeKey[] = ["ci", "merge", "deploy", "test", "notify"];
 
-/** 需求最新执行轮次：方案返工轮次与任务 rework_round 取最大（0=未返工）。 */
+/** 需求最新执行轮次：方案返工轮次与任务 rework_round 取最大（0=未返工；忽略 cancelled 任务）。 */
 export function latestReworkRound(r: Req): number {
-  const taskRounds = asArray<Task>(r?.tasks).map((t) => (t?.rework_round ?? 0) || 0);
+  const taskRounds = asArray<Task>(r?.tasks)
+    .filter((t) => !isCancelledTask(t))
+    .map((t) => (t?.rework_round ?? 0) || 0);
   return Math.max(asNumber(r?.rework?.round), ...taskRounds);
+}
+
+/** 单个仓的最新有效轮次：忽略 cancelled 误派发任务；该仓无任务时回退 0。 */
+export function systemCurrentRound(r: Req, systemId: number): number {
+  const rounds = asArray<Task>(r?.tasks)
+    .filter((t) => !isCancelledTask(t) && taskSysId(t, r) === systemId)
+    .map((t) => (t?.rework_round ?? 0) || 0);
+  return rounds.length ? Math.max(...rounds) : 0;
+}
+
+/** 最新一轮行里每仓的当前任务：取该仓「最新有效轮次」任务（未返工仓仍保留其上一轮任务）。 */
+export function currentFlowTasks(r: Req): Task[] {
+  return asArray<Task>(r?.tasks).filter(
+    (t) =>
+      !isCancelledTask(t) &&
+      (t.rework_round ?? 0) === systemCurrentRound(r, taskSysId(t, r)),
+  );
+}
+
+/** 旧轮次行里的历史任务：只含早于该仓最新有效轮次的非取消任务。 */
+export function historicalFlowTasks(r: Req, rowRound: number): Task[] {
+  return asArray<Task>(r?.tasks).filter((t) => {
+    if (isCancelledTask(t)) return false;
+    const taskRound = t.rework_round ?? 0;
+    return taskRound === rowRound && rowRound < systemCurrentRound(r, taskSysId(t, r));
+  });
 }
 
 /** 该轮次行是否已被后续轮次取代（仅存在返工时成立）。 */
@@ -883,13 +956,14 @@ export interface StageLink {
   toCard: boolean;
 }
 
-/** 相邻两列之间的连线：两侧都有任务卡时按 task.id 一一对接，否则按卡连到列通道。 */
+/** 相邻两列之间的连线：两侧都有有效任务卡时按 task.id 一一对接，否则按卡连到列通道。
+ *  cancelled / failed / 无 MR / 冲突等任务卡不参与任何连线。 */
 export function stageLinks(
   source: { cards: Task[]; state: St },
   target: { cards: Task[]; state: St },
 ): StageLink[] {
-  const src = asArray<Task>(source?.cards);
-  const tgt = asArray<Task>(target?.cards);
+  const src = linkableTasks(source?.cards);
+  const tgt = linkableTasks(target?.cards);
   if (src.length && tgt.length) {
     const srcIds = new Set(src.map((t) => t.id));
     const tgtIds = new Set(tgt.map((t) => t.id));
@@ -914,4 +988,86 @@ export function stageLinks(
     return tgt.map((t) => ({ taskId: t.id, state: flowCls(t), fromCard: false, toCard: true }));
   }
   return [{ state: target?.state ?? "idle", fromCard: false, toCard: false }];
+}
+
+export interface StageFlowRef {
+  kind: "stage" | "rework" | "req";
+  key?: NodeKey;
+  state: St;
+  cards: Task[];
+  historical?: boolean;
+  round?: number;
+}
+
+export interface ReqFlowNodeMeta {
+  id: string;
+  reqId: number;
+  key: string;
+  row: number;
+}
+
+/** 需求在图中最新轮次行里指定优先级的节点（Bug 反馈链 source/target 解析）。
+ *  先取最大行号，再按 preferred 顺序取，绝不回退到更早历史行。 */
+export function resolveLatestReqNode(
+  nodes: ReqFlowNodeMeta[],
+  reqId: number,
+  preferred: string[],
+): string | undefined {
+  let best: { id: string; row: number; rank: number } | undefined;
+  for (const meta of asArray<ReqFlowNodeMeta>(nodes)) {
+    if (!meta || meta.reqId !== reqId) continue;
+    const rank = preferred.indexOf(meta.key);
+    if (rank < 0) continue;
+    if (!best || meta.row > best.row || (meta.row === best.row && rank < best.rank)) {
+      best = { id: meta.id, row: meta.row, rank };
+    }
+  }
+  return best?.id;
+}
+
+/**
+ * 单仓行相邻节点的连线规则（纯函数）：
+ * - 历史/旧轮次行：只保留阶段节点连线，任何任务卡都不作为端点；
+ * - 普通阶段：按 task.id 一一对接，cancelled/failed/无 MR 卡被过滤；
+ * - 后续阶段（deploy/test 或空 notify）：只取上一阶段最后一张有效末卡一条；
+ * - 返工卡→开发：只连本轮返工任务，未返工仓/其他轮次卡不接返工出边。
+ */
+export function stageTransitionLinks(prev: StageFlowRef, next: StageFlowRef): StageLink[] {
+  if (next.kind !== "stage") return [];
+  const historical = !!prev.historical || !!next.historical;
+  if (prev.kind === "stage") {
+    const prevCards = rowLinkableTasks(prev.cards, historical);
+    const targetCards = rowLinkableTasks(next.cards, historical);
+    const prevIsTailStage = prev.key === "deploy" || prev.key === "test";
+    const targetIsTail =
+      next.key === "deploy" ||
+      next.key === "test" ||
+      (next.key === "notify" && linkableTasks(next.cards).length === 0);
+    if (targetIsTail && !prevIsTailStage && !historical) {
+      return tailStageLinks(
+        { cards: prevCards, state: prev.state },
+        { cards: targetCards, state: next.state },
+      );
+    }
+    return stageLinks(
+      { cards: prevCards, state: prev.state },
+      { cards: targetCards, state: next.state },
+    );
+  }
+  if (prev.kind === "rework") {
+    const rwRound = prev.round ?? 0;
+    const roundCards = rowLinkableTasks(next.cards, historical).filter(
+      (t) => (t.rework_round ?? 0) === rwRound,
+    );
+    const hasRoundTasks = asArray<Task>(next.cards).some(
+      (t) => (t.rework_round ?? 0) === rwRound,
+    );
+    if (roundCards.length && !historical) {
+      return stageLinks({ cards: [], state: "idle" }, { cards: roundCards, state: next.state });
+    }
+    return hasRoundTasks || !asArray<Task>(next.cards).length
+      ? [{ state: next.state, fromCard: false, toCard: false }]
+      : [];
+  }
+  return [{ state: next.state, fromCard: false, toCard: false }];
 }
