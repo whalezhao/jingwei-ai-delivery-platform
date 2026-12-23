@@ -2035,6 +2035,7 @@ def _sync_runner_prompt(report: dict[str, list[str]], src: str | Path | None = N
 
 
 RTK_HOOK_SRC = "/opt/runner-rtk-hook"
+READONLY_HOOK_SRC = "/opt/runner-readonly-hook"
 PLUGIN_MARKETPLACE = "vega-plugins"
 CONTEXT_MODE_PLUGIN = "context-mode@vega-plugins"
 
@@ -2073,21 +2074,39 @@ def _is_rtk_hook_cmd(cmd: str) -> bool:
     return cmd == RTK_HOOK_SRC or Path(cmd).name == "runner-rtk-hook"
 
 
-def _sync_rtk_hook(report: dict[str, list[str]], src: str | Path | None = None) -> None:
-    """把 RTK PreToolUse hook 幂等合并进 CLAUDE_CONFIG_DIR/settings.json。
+def _is_readonly_hook_cmd(cmd: str) -> bool:
+    return cmd == READONLY_HOOK_SRC or Path(cmd).name in (
+        "runner-readonly-hook",
+        "runner-readonly-hook.sh",
+    )
 
-    卷里的 settings.json 可能还有插件/主题等其他字段，只增删我们自己的 hook；
-    内容无变化不重写（mtime 不变）。VEGA_RTK_DISABLED=1 时移除自己的 hook。
+
+def _hook_rank(cmd: str) -> int | None:
+    """受管 Bash hook 的固定顺序：rtk 在前、只读策略在后；其它 hook 排在前面。"""
+    if _is_rtk_hook_cmd(cmd):
+        return 0
+    if _is_readonly_hook_cmd(cmd):
+        return 1
+    return None
+
+
+def _sync_pre_tool_hook(
+    report: dict[str, list[str]],
+    *,
+    label: str,
+    command: str,
+    enabled: bool,
+    is_ours,  # noqa: ANN001 - 判定 settings 里哪条 hook 是我们在管的
+) -> None:
+    """把一条 Bash PreToolUse hook 幂等合并进 CLAUDE_CONFIG_DIR/settings.json。
+
+    卷里的 settings.json 可能还有插件/主题/其他 hook，只增删我们自己的 hook；
+    内容无变化不重写（mtime 不变）。enabled=False 时移除自己的 hook。
     """
-    hook_src = Path(src or os.environ.get("VEGA_RTK_HOOK") or RTK_HOOK_SRC)
-    enabled = not _env_truthy("VEGA_RTK_DISABLED")
-    if enabled and not hook_src.is_file():
-        return
-    command = str(hook_src)
     path = Path(_claude_config_dir()) / "settings.json"
     data = _read_settings(path)
     if data is None:
-        report["failed"].append("rtk-hook")
+        report["failed"].append(label)
         return
     original = json.dumps(data, sort_keys=True, ensure_ascii=False)
     hooks = data.get("hooks")
@@ -2105,7 +2124,7 @@ def _sync_rtk_hook(report: dict[str, list[str]], src: str | Path | None = None) 
         removed = False
         for hook in entry["hooks"]:
             cmd = hook.get("command") if isinstance(hook, dict) else None
-            if isinstance(cmd, str) and _is_rtk_hook_cmd(cmd):
+            if isinstance(cmd, str) and is_ours(cmd):
                 had_ours = True
                 removed = True
             else:
@@ -2115,10 +2134,41 @@ def _sync_rtk_hook(report: dict[str, list[str]], src: str | Path | None = None) 
         new_entry = dict(entry)
         new_entry["hooks"] = kept_hooks
         kept_entries.append(new_entry)
+    # 固定顺序：非受管 hook 保持原顺序在前，受管 Bash hook 按 rtk → 只读策略排序在后。
+    # rtk 与只读两个 hook 各自幂等同步时不会互相挪动位置（settings.json mtime 稳定）。
+    plain_entries: list = []
+    managed_entries: list = []
+    for entry in kept_entries:
+        hs = entry.get("hooks") if isinstance(entry, dict) else None
+        if (
+            isinstance(hs, list)
+            and hs
+            and all(
+                isinstance(h, dict)
+                and isinstance(h.get("command"), str)
+                and _hook_rank(h["command"]) is not None
+                for h in hs
+            )
+        ):
+            managed_entries.append(entry)
+        else:
+            plain_entries.append(entry)
     if enabled:
-        kept_entries.append(
+        managed_entries.append(
             {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
         )
+    managed_entries.sort(
+        key=lambda e: (
+            _hook_rank(e["hooks"][0]["command"])
+            if isinstance(e, dict)
+            and isinstance(e.get("hooks"), list)
+            and e["hooks"]
+            and isinstance(e["hooks"][0], dict)
+            and isinstance(e["hooks"][0].get("command"), str)
+            else 99
+        )
+    )
+    kept_entries = plain_entries + managed_entries
     hooks = dict(hooks)
     if kept_entries:
         hooks["PreToolUse"] = kept_entries
@@ -2131,18 +2181,55 @@ def _sync_rtk_hook(report: dict[str, list[str]], src: str | Path | None = None) 
         data.pop("hooks", None)
     after = json.dumps(data, sort_keys=True, ensure_ascii=False)
     if after == original:
-        report["skipped"].append("rtk-hook")
+        report["skipped"].append(label)
         return
     try:
         _write_settings(path, data)
     except OSError as exc:
-        log.warning("同步 RTK hook 失败: %s", exc)
-        report["failed"].append("rtk-hook")
+        log.warning("同步 %s 失败: %s", label, exc)
+        report["failed"].append(label)
         return
     if enabled:
-        report["updated" if had_ours else "installed"].append("rtk-hook")
+        report["updated" if had_ours else "installed"].append(label)
     else:
-        report["updated"].append("rtk-hook")
+        report["updated"].append(label)
+
+
+def _sync_rtk_hook(report: dict[str, list[str]], src: str | Path | None = None) -> None:
+    """把 RTK PreToolUse hook 幂等合并进 CLAUDE_CONFIG_DIR/settings.json。
+
+    VEGA_RTK_DISABLED=1 时移除自己的 hook；只读阶段由 VEGA_RTK_ACTIVE 在脚本内 no-op。
+    """
+    hook_src = Path(src or os.environ.get("VEGA_RTK_HOOK") or RTK_HOOK_SRC)
+    enabled = not _env_truthy("VEGA_RTK_DISABLED")
+    if enabled and not hook_src.is_file():
+        return
+    _sync_pre_tool_hook(
+        report,
+        label="rtk-hook",
+        command=str(hook_src),
+        enabled=enabled,
+        is_ours=_is_rtk_hook_cmd,
+    )
+
+
+def _sync_readonly_hook(report: dict[str, list[str]], src: str | Path | None = None) -> None:
+    """把只读阶段 Bash 策略 PreToolUse hook 幂等合并进 settings.json。
+
+    与 RTK hook 各自管理自己的条目，互不覆盖；VEGA_READONLY_HOOK_DISABLED=1 时移除。
+    脚本内再由 VEGA_READONLY_ACTIVE 门控，只在只读阶段运行。
+    """
+    hook_src = Path(src or os.environ.get("VEGA_READONLY_HOOK") or READONLY_HOOK_SRC)
+    enabled = not _env_truthy("VEGA_READONLY_HOOK_DISABLED")
+    if enabled and not hook_src.is_file():
+        return
+    _sync_pre_tool_hook(
+        report,
+        label="readonly-hook",
+        command=str(hook_src),
+        enabled=enabled,
+        is_ours=_is_readonly_hook_cmd,
+    )
 
 
 def _context_mode_installed(config_dir: Path) -> bool:
@@ -2337,6 +2424,7 @@ def _startup_sync() -> None:
         _sync_document_skills(report)
         _sync_runner_prompt(report)
         _sync_rtk_hook(report)
+        _sync_readonly_hook(report)
         _sync_context_mode_plugin(report)
         if report["installed"] or report["updated"] or report["failed"]:
             log.info("启动同步: %s", report)

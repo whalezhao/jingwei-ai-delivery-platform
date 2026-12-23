@@ -438,3 +438,110 @@ async def test_run_claude_sets_rtk_only_for_dev_and_wraps_with_bili(monkeypatch,
     result = json.loads(result_evt["text"])
     assert result["VEGA_RTK_ACTIVE"] is None
     assert result["ANTHROPIC_BASE_URL"] == f"http://127.0.0.1:8787/bili/{base}"
+
+# ---------- 只读阶段 PreToolUse hook（runner-readonly-hook）settings 同步 ----------
+
+
+def test_sync_readonly_hook_idempotent_preserves_rtk_and_upgrades(monkeypatch, tmp_path):
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    monkeypatch.setenv("VEGA_CLAUDE_CONFIG_DIR", str(cfg))
+    monkeypatch.delenv("VEGA_RTK_DISABLED", raising=False)
+    monkeypatch.delenv("VEGA_READONLY_HOOK_DISABLED", raising=False)
+    rtk_src = tmp_path / "rtk" / "runner-rtk-hook"
+    ro_old = tmp_path / "old" / "runner-readonly-hook"
+    ro_new = tmp_path / "new" / "runner-readonly-hook"
+    for p in (rtk_src, ro_old, ro_new):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("#!/bin/sh\n", encoding="utf-8")
+    settings = {
+        "theme": "dark",
+        "hooks": {
+            "PreToolUse": [
+                {"matcher": "Bash", "hooks": [{"type": "command", "command": ro_old.as_posix()}]},
+                {"matcher": "Read", "hooks": [{"type": "command", "command": "/usr/bin/other"}]},
+            ],
+        },
+    }
+    settings_path = cfg / "settings.json"
+    settings_path.write_text(json.dumps(settings), encoding="utf-8")
+
+    report = _settings_report()
+    runner_mod._sync_rtk_hook(report, src=rtk_src)
+    runner_mod._sync_readonly_hook(report, src=ro_new)
+    assert report["installed"] == ["rtk-hook"]
+    assert report["updated"] == ["readonly-hook"]
+    got = json.loads(settings_path.read_text(encoding="utf-8"))
+    pre = got["hooks"]["PreToolUse"]
+    assert len(pre) == 3
+    assert pre[0]["matcher"] == "Read"
+    commands = [e["hooks"][0]["command"] for e in pre[1:]]
+    assert commands == [rtk_src.as_posix(), ro_new.as_posix()]
+
+    # 再同步一次：两个 hook 都 skipped，settings.json mtime 不变
+    mtime = settings_path.stat().st_mtime_ns
+    report = _settings_report()
+    runner_mod._sync_rtk_hook(report, src=rtk_src)
+    runner_mod._sync_readonly_hook(report, src=ro_new)
+    assert report["skipped"] == ["rtk-hook", "readonly-hook"]
+    assert settings_path.stat().st_mtime_ns == mtime
+
+    # 只关闭只读 hook：仅移除 read-only 条目，RTK 与其它 hook 保留
+    monkeypatch.setenv("VEGA_READONLY_HOOK_DISABLED", "1")
+    report = _settings_report()
+    runner_mod._sync_readonly_hook(report, src=ro_new)
+    assert report["updated"] == ["readonly-hook"]
+    got = json.loads(settings_path.read_text(encoding="utf-8"))
+    cmds = [
+        h["command"]
+        for e in got["hooks"]["PreToolUse"]
+        for h in e["hooks"]
+    ]
+    assert rtk_src.as_posix() in cmds
+    assert ro_new.as_posix() not in cmds
+    assert "/usr/bin/other" in cmds
+
+
+def test_sync_readonly_hook_handles_script_name_and_missing_source(monkeypatch, tmp_path):
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    monkeypatch.setenv("VEGA_CLAUDE_CONFIG_DIR", str(cfg))
+    monkeypatch.delenv("VEGA_READONLY_HOOK_DISABLED", raising=False)
+    report = _settings_report()
+    runner_mod._sync_readonly_hook(report, src=tmp_path / "missing")
+    assert report == _settings_report()
+    assert not (cfg / "settings.json").exists()
+
+    # 旧条目名 runner-readonly-hook.sh / runner-readonly-hook 都算我们自己的
+    script = tmp_path / "runner-readonly-hook.sh"
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    (cfg / "settings.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "PreToolUse": [
+                        {
+                            "matcher": "Bash",
+                            "hooks": [
+                                {"type": "command", "command": "/opt/runner-readonly-hook"},
+                                {"type": "command", "command": str(script)},
+                            ],
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    report = _settings_report()
+    runner_mod._sync_readonly_hook(report, src=script)
+    assert report["updated"] == ["readonly-hook"]
+    got = json.loads((cfg / "settings.json").read_text(encoding="utf-8"))
+    pre = got["hooks"]["PreToolUse"]
+    assert pre == [{"matcher": "Bash", "hooks": [{"type": "command", "command": str(script)}]}]
+
+    (cfg / "settings.json").write_text("{bad", encoding="utf-8")
+    report = _settings_report()
+    runner_mod._sync_readonly_hook(report, src=script)
+    assert report["failed"] == ["readonly-hook"]
+    assert (cfg / "settings.json").read_text(encoding="utf-8") == "{bad"

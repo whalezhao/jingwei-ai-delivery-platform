@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -517,3 +518,102 @@ def test_plan_and_doc_rules_direct_crg_tools():
         assert "repo_root" in rule
         assert "不要一上来就用 Grep/Read" in rule
         assert "查看文件与仓库只用 Read/Grep" not in rule
+
+def test_plan_args_use_hook_with_readonly_bash_fallback_and_new_prompt():
+    """plan_args 补上只读 Bash 兜底（与评审档一致）；提示词改为说明 hook 放行只读语法。"""
+    from vega.claude import _DIALOG_TOOLS_PROMPT, _READONLY_BASH, egm_review_args, egm_plan_args
+
+    args = plan_args("sid", False)
+    tools = args[args.index("--allowedTools") + 1].split(",")
+    for rule in _READONLY_BASH.split(","):
+        assert rule in tools, rule
+    assert "Bash" not in tools
+    assert "Bash(cd *)" not in tools
+    assert "--dangerously-skip-permissions" not in args
+    prompt = args[args.index("--append-system-prompt") + 1]
+    for kw in (
+        "for 字面量循环",
+        "$(...)",
+        "cd <目录> && git",
+        "git grep",
+        "reflog",
+        "cwd 外路径",
+        "PreToolUse",
+        "输出重定向到文件",
+        "find -exec",
+        "不要落临时文件",
+    ):
+        assert kw in prompt, kw
+    # 已过时的「禁止 Bash 探索/不要写 for/不要 cd」约束必须移除
+    assert "不要写 for" not in _DIALOG_TOOLS_PROMPT
+    assert "不要用 Bash 做目录遍历" not in _DIALOG_TOOLS_PROMPT
+    assert "不要 cd" not in _DIALOG_TOOLS_PROMPT
+    # plan 模式带 _DIALOG_TOOLS_PROMPT；EGM 方案/评审档补上只读 hook 策略说明
+    plan_prompt = plan_args("sid", False, permission_mode="plan")
+    assert "PreToolUse" in plan_prompt[plan_prompt.index("--append-system-prompt") + 1]
+    for a in (
+        egm_plan_args("sid", False, "/tmp/art"),
+        egm_review_args("sid", "/tmp/art"),
+    ):
+        p = a[a.index("--append-system-prompt") + 1]
+        assert "只读 Bash 策略" in p and "PreToolUse hook" in p
+    # 旧占位符式白名单规则没回来：新增只读命令只改 readonly_guard
+    assert not any(t.startswith("Bash(git grep") for t in tools)
+
+
+async def test_run_claude_sets_readonly_hook_env_only_for_readonly_stages(monkeypatch, tmp_path):
+    """只读阶段（含 --allowedTools 且未 skip）注入只读 hook env；开发任务只开 RTK。"""
+    from vega.claude import dev_args, egm_job_args, egm_review_args, light_review_args, run_claude
+    from vega.claude import review_args
+
+    monkeypatch.setenv("VEGA_BILI_DISABLED", "1")
+    stub = tmp_path / "claude-env-stub"
+    stub.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os\n"
+        "keys = ('VEGA_RTK_ACTIVE', 'VEGA_READONLY_ACTIVE', 'VEGA_READONLY_CURL_PREFIXES', "
+        "'VEGA_READONLY_PYTHON', 'VEGA_READONLY_PYTHONPATH')\n"
+        "payload = {k: os.environ.get(k) for k in keys}\n"
+        "print(json.dumps({'type': 'result', 'result': json.dumps(payload), 'is_error': False}), flush=True)\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    monkeypatch.setattr(get_settings(), "claude_bin", str(stub))
+    env_extra = {
+        "ANTHROPIC_BASE_URL": "http://127.0.0.1:8096/claude-code/default",
+        "ANTHROPIC_API_KEY": "sk-test",
+    }
+
+    async def env_for(args: list[str]) -> dict:
+        evts = [e async for e in run_claude(args, env_extra, prompt="hi")]
+        return json.loads(next(e for e in evts if e["kind"] == "result")["text"])
+
+    am = "http://am.internal:9000"
+    for args in (
+        plan_args("sid", False, am_url=am),
+        light_review_args("sid", str(tmp_path / "art"), am_url=am),
+        egm_review_args("sid", str(tmp_path / "art"), am_url=am),
+    ):
+        got = await env_for(args)
+        assert got["VEGA_READONLY_ACTIVE"] == "1"
+        assert got["VEGA_RTK_ACTIVE"] is None
+        assert got["VEGA_READONLY_PYTHON"] == sys.executable
+        assert got["VEGA_READONLY_PYTHONPATH"] == str(Path(__file__).resolve().parents[1])
+        prefixes = got["VEGA_READONLY_CURL_PREFIXES"].split("\n")
+        assert f"{am}/memory-bridge/" in prefixes
+        assert f"{am}/skill-bridge/" in prefixes
+        assert any(p.endswith("/v3/tools/") for p in prefixes)
+
+    dev = await env_for(dev_args("sid"))
+    assert dev["VEGA_RTK_ACTIVE"] == "1"
+    assert dev["VEGA_READONLY_ACTIVE"] is None
+    assert dev["VEGA_READONLY_CURL_PREFIXES"] is None
+
+    # 禁工具的 MR 初审没有 Bash：不开只读 hook
+    plain = await env_for(review_args("sid"))
+    assert plain["VEGA_READONLY_ACTIVE"] is None
+    assert plain["VEGA_RTK_ACTIVE"] is None
+
+    # egm_job_args 有 --allowedTools 但不含 Bash：不开只读 hook，避免误授予 Bash
+    job = await env_for(egm_job_args("sid", str(tmp_path / "art")))
+    assert job["VEGA_READONLY_ACTIVE"] is None

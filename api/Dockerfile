@@ -122,6 +122,9 @@ COPY runner-claude.md /opt/runner-claude.md
 # RTK PreToolUse hook 包装脚本：只在开发任务启用，只读/评审阶段 no-op（不放宽白名单）。
 # 与 runner-claude.md 同理放 /opt，runner 启动时由 vega.runner._sync_rtk_hook 合并进卷内 settings.json。
 COPY --chmod=0755 runner-rtk-hook.sh /opt/runner-rtk-hook
+# 只读阶段 PreToolUse hook 包装脚本：调用 vega.readonly_guard 统一判定 Bash 只读策略，
+# 由 vega.runner._sync_readonly_hook 幂等合并进 settings.json（脚本内按 VEGA_READONLY_ACTIVE 门控）。
+COPY --chmod=0755 runner-readonly-hook.sh /opt/runner-readonly-hook
 
 FROM runner-deps AS runner
 # 业务代码放最末尾：改 vega/ 只重跑最后这一层，上面的依赖层全部命中缓存。

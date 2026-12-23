@@ -18,6 +18,7 @@ import asyncio
 import json
 import logging
 import os
+import sys
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -108,7 +109,8 @@ def _context_mode_server_path() -> str:
     return _CONTEXT_MODE_SERVER
 
 
-# 方案轮查历史/跨分支只能靠 git。只放只读子命令与只读形式：
+# 方案轮查历史/跨分支只能靠 git。这里的 _GIT_READ 是 allowedTools 兜底（hook 未生效时用），
+# hook 生效时 git 只读/写参数由 readonly_guard.py 统一判定（含 git grep）。只放只读子命令与只读形式：
 # 不放 checkout/switch/fetch/pull/push/commit/reset/clean 等会写的命令；
 # branch/worktree/submodule/stash/reflog/tag/remote/config 只精确放行列举/查询形式，
 # 写标志（-d/-D/-m/-M/-c/-C/-f/-u/--delete/--move/--copy/--set-upstream-to 等）绝不进白名单。
@@ -288,8 +290,10 @@ _GIT_READ = ",".join(
     + [f"Bash(git -C * {form})" for form in _GIT_READ_FORMS]
 )
 
-# 评审/方案只读场景的基础 Bash 白名单：无头会话里不在白名单的复合命令会被权限
-# 审批直接拒绝并空耗轮次。只放只读基础命令与 _GIT_READ；不放 curl、tee、
+# 评审/方案只读场景的基础 Bash 兜底白名单（hook 未生效时仍保留的静态约束）。
+# 只读阶段 Bash 实际由 PreToolUse hook（api/vega/readonly_guard.py）统一判定：
+# 新增只读命令只改 readonly_guard 策略一处，不再加 allowedTools 白名单（白名单只做兜底）。
+# 只放只读基础命令与 _GIT_READ；不放 curl、tee、
 # env/awk/python -c/node -e 及能写文件的命令，sed 只允许 -n 打印（拒绝 -i）。
 # 不单列 `Bash(cd *)`：cd 到工作区内后跑非 git 只读命令自动放行；cd 后跑 git 会被
 # CLI 内置安全规则拒绝（见 _GIT_READ_CMDS 上方实测），git 一律用 git -C。
@@ -380,7 +384,7 @@ _CRG_READ_TOOLS = ",".join(
 
 # 「计划」模式的平台侧实现。CLI 自带的 plan 模式在无头会话里改用 auto 审批检查，
 # 自定义模型名认不出（unrecognized_model）会让整轮工具被拦，见 plan_args 末尾；
-# 这里用追加系统提示表达「先调研再出方案」，只读仍由 --allowedTools 白名单兜底。
+# 这里用追加系统提示表达「先调研再出方案」，只读由 PreToolUse 只读 hook + --allowedTools 兜底。
 # 明确区分寒暄与真问题：CLI plan 的提示词会把一句「你好」当成调研任务跑满几十分钟。
 _PLAN_MODE_PROMPT = (
     "本轮是计划模式：先只读调研，再给出可执行方案，全程不修改任何文件。\n"
@@ -394,32 +398,34 @@ _PLAN_MODE_PROMPT = (
     "- 遇到需求文档等 Office/PDF 原始文件，先按 document skills（docx/xlsx/pptx/pdf）"
     "加载对应技能，再用只读入口 `python -m vega.office_read <docx|xlsx|pptx|pdf> <路径>` 解析"
     "（内部走 pandoc/markitdown/slide_text.py/pdftotext，docx 会附带 Word 批注），不要绕开技能自己猜格式。\n"
-    "- 你只有只读工具：读文件、检索、只读 git 子命令；需要写操作时把命令写进方案交给开发任务执行。\n"
+    "- 你只有只读工具：读文件、检索、只读 Bash 与只读 git 子命令；需要写操作时把命令写进方案交给开发任务执行。\n"
     "- 声称已落地/保留的改动必须指出所在分支/commit 或文件证据；不得假设。"
 )
 
-# 无头会话里 Bash 只自动放行少量简单命令；循环/cd/拼接/非白名单 git 会被权限审批拦下，
-# 模型若习惯拿 Bash 探索仓库，会反复被拒并空耗轮次。把工具边界写进系统提示（默认模式也带），
-# 文件与仓库查看优先走 CRG 图谱/向量工具，CRG 不可用时才补 Read/Grep/Glob/LS/LSP（支持绝对路径）。
+# 只读阶段的 Bash 由 runner 挂载的 PreToolUse hook（vega.readonly_guard）统一做只读策略判定：
+# 不再靠提示词要求模型回避常见 shell 语法，而是把边界写清楚，让模型放心用只读命令。
 _DIALOG_TOOLS_PROMPT = (
     _CRG_PROMPT
     + "\n工具使用约定（必须遵守）：查看代码与仓库用 CRG 图谱/向量工具；"
     "只有 CRG 不可用时才用 Read/Grep/Glob/LS/LSP 补充查源文件（都支持绝对路径）。"
     "需求文档等 Office/PDF 原始文件先用 Skill 加载对应 document skill（docx/xlsx/pptx/pdf），"
     "再用平台只读入口解析：python -m vega.office_read docx <路径>（xlsx/pptx/pdf 同理）；"
-    "它固定只输出到 stdout，不接受 -o、重定向、管道或临时文件，也不要直接调用 pandoc/markitdown。"
-    "不要用 Bash 做目录遍历、检索或读文件（ls/find/grep/cat/sed/wc/head/tail 等），"
-    "不要写 for/while 循环、不要用 find -exec（会被 CLI 拒绝），也不要在 cd 后跑 git"
-    "（Claude Code 内置安全规则会拒绝在 cd 后运行 git，即使命令在白名单里；"
-    "跨仓/跨目录一律用 git -C <仓路径> <子命令>）。"
-    "可以用 ;/&& 串联多条白名单内的只读命令（每段都要命中白名单），"
-    "无头会话里白名单外的命令会被权限审批拒绝并白耗轮次。"
-    "Bash 仅用于上面的文档解析命令、调用 <knowledge_tools>/<skill_tools> 的 curl，"
-    "或只读 git 命令（git log/show/diff/status/rev-parse/ls-files、"
-    "branch -a/--contains/--points-at/--merged、show-ref、cat-file -t/-s/-p、"
-    "tag -l/--points-at/--contains、merge-base --is-ancestor 等；"
-    "跨仓用 git -C <仓路径> <子命令>）。"
+    "它固定只输出到 stdout，不接受 -o 等额外参数，也不要重定向到临时文件（截取可用 | head/tail），"
+    "不要直接调用 pandoc/markitdown。"
+    "\n只读阶段 Bash 可自由用于只读命令：复合命令（; && || | 换行）、for 字面量循环、"
+    "$(...) 子命令替换、cd <目录> && git ...、git -C <仓路径>、git grep、reflog、"
+    "读 cwd 外路径（如 /root/.m2）都会被 PreToolUse 只读 hook 放行；每段都只读才放行。"
+    "写命令（rm/mv/cp/tee/sed -i 等）、输出重定向到文件（> /tmp/xxx、>>、&>）、"
+    "python -c/node -e、find -exec、git 写子命令（commit/push/checkout/reset 等）会被 hook 拒绝；"
+    "需要写操作或写文件时写进方案交给开发任务执行，不要落临时文件。"
     "\n声称已落地/保留的改动必须指出所在分支/commit 或文件证据；不得假设。"
+)
+
+# EGM 方案/评审与轻量评审共用：只读 Bash 同样由 PreToolUse hook 判定，写产物用 Write/Edit。
+_EGM_READONLY_PROMPT = (
+    "只读 Bash 策略：只读命令（含 for 循环、$(...)、cd && git、git -C、git grep、reflog、"
+    "cwd 外路径）放行；写命令、输出重定向到文件、find -exec、python -c 等会被 PreToolUse hook 拒绝；"
+    "需要写产物文件请用 Write/Edit，不要用 Bash 重定向或写命令。"
 )
 
 
@@ -502,6 +508,24 @@ async def run_claude(
     env.pop("VEGA_RTK_ACTIVE", None)
     if "--dangerously-skip-permissions" in args:
         env["VEGA_RTK_ACTIVE"] = "1"
+    # 只读阶段（含 --allowedTools 且未 skip permissions）启用只读 hook：所有 Bash 命令
+    # 先过 vega.readonly_guard 判定，绕过 --allowedTools 的前缀通配限制，但写操作 fail-closed。
+    # 开发任务走 --dangerously-skip-permissions，不启用（保持原行为）。
+    for k in (
+        "VEGA_READONLY_ACTIVE",
+        "VEGA_READONLY_CURL_PREFIXES",
+        "VEGA_READONLY_PYTHON",
+        "VEGA_READONLY_PYTHONPATH",
+    ):
+        env.pop(k, None)
+    if _is_readonly_stage(args):
+        env["VEGA_READONLY_ACTIVE"] = "1"
+        # 用 runner 同一解释器并补上 api 源码路径，保证 hook 子进程能 import vega.readonly_guard
+        env["VEGA_READONLY_PYTHON"] = sys.executable
+        env["VEGA_READONLY_PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
+        prefixes = _readonly_curl_prefixes(args)
+        if prefixes:
+            env["VEGA_READONLY_CURL_PREFIXES"] = "\n".join(prefixes)
     # 所有 claude 调用统一经本地 bili 代理压缩上下文；关闭或不可用时 fail-safe 直连
     bili.rewrite_env(env)
     # 每轮都重开进程：这些时间点用来分清「CLI 冷启动」和「模型首字」各占多少，
@@ -752,6 +776,43 @@ def _am_curl_rules(am_url: str | None = None) -> list[str]:
     ]
 
 
+def _allowed_tools_value(args: list[str]) -> str:
+    for i, a in enumerate(args):
+        if a == "--allowedTools" and i + 1 < len(args):
+            return args[i + 1]
+    return ""
+
+
+def _is_readonly_stage(args: list[str]) -> bool:
+    """只读阶段（方案/EGM/评审）：未 skip permissions 且白名单里确实给了 Bash。
+
+    没有 Bash 的 --allowedTools 档（如 egm_job_args）不能开只读 hook，否则会被误授予
+    Bash 权限；开发任务走 --dangerously-skip-permissions 也不开。
+    """
+    if "--dangerously-skip-permissions" in args:
+        return False
+    rules = [r.strip() for r in _allowed_tools_value(args).split(",") if r.strip()]
+    return any(r == "Bash" or r.startswith("Bash(") for r in rules)
+
+
+def _readonly_curl_prefixes(args: list[str]) -> list[str]:
+    """从 --allowedTools 的 AM curl 规则里提取允许的 URL 前缀，供只读 hook 校验 curl。"""
+    allowed = _allowed_tools_value(args)
+    prefixes: list[str] = []
+    for rule in allowed.split(","):
+        rule = rule.strip()
+        if not (rule.startswith("Bash(curl ") and rule.endswith(")")):
+            continue
+        pattern = rule[len("Bash(curl ") : -1]
+        if pattern.startswith("*"):
+            pattern = pattern[1:]
+        if pattern.endswith("*"):
+            pattern = pattern[:-1]
+        if pattern and "*" not in pattern:
+            prefixes.append(pattern)
+    return prefixes
+
+
 def plan_args(
     session_id: str,
     resume: bool,
@@ -782,7 +843,8 @@ def plan_args(
                 "Skill",
                 _CRG_READ_TOOLS,
                 *_context_mode_tools(),
-                _GIT_READ,
+                # 与评审档一致：_READONLY_BASH 含 _GIT_READ；hook 未生效时作为静态兜底
+                _READONLY_BASH,
                 _OFFICE_READ,
                 *_am_curl_rules(am_url),
             ]
@@ -804,7 +866,7 @@ def plan_args(
     # 「计划」不透传 CLI 的 --permission-mode plan：2.1.3xx 的 plan 模式在无头会话里改用
     # auto 审批检查，自定义模型名认不出（unrecognized_model），检查失败后工具全被拦
     # （auto_mode_unchecked）整轮报错。改用追加系统提示表达只读调研意图（见 _PLAN_MODE_PROMPT），
-    # 只读边界仍由 --allowedTools 白名单保证。
+    # 只读边界由 PreToolUse 只读 hook 判定，--allowedTools 只读白名单兜底。
     sys_prompt = (
         f"{_PLAN_MODE_PROMPT}\n{_DIALOG_TOOLS_PROMPT}"
         if permission_mode == "plan"
@@ -876,7 +938,7 @@ def egm_plan_args(
         # EGM 支持用 CLAUDE.md 里的 `EGM artifact directory:` 指定产物目录，
         # 无头运行没有项目 CLAUDE.md，改成同一句话走 system prompt
         "--append-system-prompt",
-        f"EGM artifact directory: {artifact_dir.rstrip('/')}{_context_mode_prompt()}",
+        f"EGM artifact directory: {artifact_dir.rstrip('/')}\n{_EGM_READONLY_PROMPT}{_context_mode_prompt()}",
         # 产物目录在 cwd（基线仓库）之外：不加 --add-dir，白名单写了也进不去
         "--add-dir",
         artifact_dir.rstrip("/"),
@@ -927,7 +989,7 @@ def egm_review_args(
         ),
         *_SETTING_SOURCES,
         "--append-system-prompt",
-        f"EGM artifact directory: {artifact_dir.rstrip('/')}\n{_CRG_PROMPT}{_context_mode_prompt()}",
+        f"EGM artifact directory: {artifact_dir.rstrip('/')}\n{_CRG_PROMPT}\n{_EGM_READONLY_PROMPT}{_context_mode_prompt()}",
         "--add-dir",
         artifact_dir.rstrip("/"),
         "--add-dir",
@@ -974,7 +1036,7 @@ def light_review_args(
         ),
         *_SETTING_SOURCES,
         "--append-system-prompt",
-        f"EGM artifact directory: {artifact_dir.rstrip('/')}\n{_CRG_PROMPT}{_context_mode_prompt()}",
+        f"EGM artifact directory: {artifact_dir.rstrip('/')}\n{_CRG_PROMPT}\n{_EGM_READONLY_PROMPT}{_context_mode_prompt()}",
         "--add-dir",
         artifact_dir.rstrip("/"),
         *[x for d in (extra_dirs or []) for x in ("--add-dir", d)],
