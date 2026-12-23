@@ -259,6 +259,7 @@ class SystemIn(BaseModel):
     # 部署触发测试：GitLab 环境 → QA 环境映射；空 = 关闭
     deploy_env_map: list[dict] | None = None
     deploy_refs: list[str] | None = None
+    auto_deploy: bool = True
     # 建项目时一次性动作：立刻投 EGM bootstrap（不落库，所以不需要迁移）
     run_egm_bootstrap: bool = False
 
@@ -277,6 +278,7 @@ class SystemUpd(BaseModel):
     auto_approve_prefixes: list[str] | None = None
     deploy_env_map: list[dict] | None = None
     deploy_refs: list[str] | None = None
+    auto_deploy: bool | None = None
     am_team_id: str | None = None
     am_agent_id: str | None = None
 
@@ -300,6 +302,7 @@ class SystemOut(BaseModel):
     auto_approve_prefixes: list[str] | None = None
     deploy_env_map: list[dict] | None = None
     deploy_refs: list[str] | None = None
+    auto_deploy: bool = True
     am_team_id: str | None = None
     am_agent_id: str | None = None
     # 当前登录人是否可编辑该系统（管理员 / 系统负责人 / 技术负责人 / 测试负责人）

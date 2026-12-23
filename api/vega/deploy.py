@@ -31,6 +31,7 @@ from .models import (
 from .notify import merge_mentions, notify, project_owners, qa_owners
 from .terminal import (
     NO_QA_TASK_REASON,
+    as_utc,
     deploy_facts,
     involved_systems,
     mark_requirement_terminal,
@@ -42,6 +43,10 @@ from .terminal import (
 log = logging.getLogger(__name__)
 
 # 跳过原因 → 汇总消息里的短标签
+VIRTUAL_ENVIRONMENT = "virtual"
+# QA 默认环境（qa/app/environments.py DEFAULT_ENVIRONMENT）；映射不到时虚拟部署落到这里
+DEFAULT_QA_ENV = "默认"
+
 SKIP_LABEL = {
     "no_cases": "无用例",
     "running": "进行中",
@@ -54,6 +59,47 @@ SKIP_LABEL = {
     "quota": "额度不足",
     "qa_rejected": "QA 拒绝",
 }
+
+
+async def create_virtual_deploy(
+    db: AsyncSession,
+    task: DevTask,
+    system: System,
+    *,
+    merged_at: datetime,
+    merge_sha: str | None = None,
+) -> int | None:
+    """系统不支持自动部署时，MR 合并后生成虚拟部署事件（幂等），返回事件 id。
+
+    deployed_at 取合并时间（= task.merged_at），满足终态门槛 deployed_at >= merge_at；
+    环境名固定 virtual 且 is_virtual=True，避免与真实部署事件混淆。
+    """
+    if system.auto_deploy is not False:
+        return None
+    sha = (merge_sha or "").strip() or f"virtual-{task.id}"
+    existing = await db.scalar(
+        select(DeployEvent.id).where(
+            DeployEvent.system_id == system.id,
+            DeployEvent.environment == VIRTUAL_ENVIRONMENT,
+            DeployEvent.sha == sha,
+        )
+    )
+    if existing is not None:
+        return existing
+    ev = DeployEvent(
+        system_id=system.id,
+        gitlab_project_id=system.gitlab_project_id,
+        environment=VIRTUAL_ENVIRONMENT,
+        ref=system.mr_target_branch or None,
+        sha=sha,
+        status="success",
+        deployed_at=merged_at,
+        payload={"virtual": True, "task_id": task.id},
+        is_virtual=True,
+    )
+    db.add(ev)
+    await db.flush()
+    return ev.id
 
 
 async def last_merge_at(db: AsyncSession, requirement_id: int) -> datetime | None:
@@ -164,8 +210,9 @@ async def _notify_summary(
         for k, v in skipped.items()
         if k in ("no_cases", "running")
     )
+    label = "虚拟部署" if ev.is_virtual else f"{ev.environment} 部署"
     lines = [
-        f"🚀 {ev.environment} 部署（{ev.sha[:8]}）已触发 {len(triggered)} 个需求测试",
+        f"🚀 {label}（{ev.sha[:8]}）已触发 {len(triggered)} 个需求测试",
         f"需求：{bits}",
     ]
     if skip_text:
@@ -181,7 +228,8 @@ async def _notify_error(
     await notify(
         db,
         group,
-        f"⚠️ {ev.environment} 部署（{ev.sha[:8]}）触发的测试未成功发起：\n" + "\n".join(errors),
+        f"⚠️ {'虚拟部署' if ev.is_virtual else f'{ev.environment} 部署'}（{ev.sha[:8]}）"
+        "触发的测试未成功发起：\n" + "\n".join(errors),
         reason="deploy_autotest_failed",
         mention=people,
     )
@@ -201,8 +249,8 @@ async def deployment_blockers(
     if active & involved:
         blockers.append("deploy_running")
     for sid in sorted(involved):
-        merge_at = merged.get(sid, fallback)
-        deployed_at = last_deploy.get(sid)
+        merge_at = as_utc(merged.get(sid, fallback))
+        deployed_at = as_utc(last_deploy.get(sid))
         if deployed_at is None:
             blockers.append("deploy_pending")
         elif merge_at is None or deployed_at < merge_at:
@@ -219,6 +267,32 @@ def _qa_env_for(system: System | None, environment: str) -> str | None:
         if m.get("gitlab") and m.get("qa")
     }
     return mapping.get(environment)
+
+
+def _first_qa_env(system: System | None) -> str | None:
+    if not system:
+        return None
+    for m in system.deploy_env_map or []:
+        if m.get("gitlab") and m.get("qa"):
+            return m["qa"]
+    return None
+
+
+async def _virtual_qa_env(
+    db: AsyncSession, system_ids: set[int], prefer: System | None = None
+) -> str:
+    """虚拟部署没有 GitLab 环境可映射：优先本系统，其次同需求其它系统，最后 QA 默认环境。"""
+    order: list[System | None] = [prefer] if prefer else []
+    seen = {prefer.id} if prefer else set()
+    for sid in sorted(system_ids):
+        if sid not in seen:
+            order.append(await db.get(System, sid))
+            seen.add(sid)
+    for s in order:
+        qa = _first_qa_env(s)
+        if qa:
+            return qa
+    return DEFAULT_QA_ENV
 
 
 async def _requirement_group(
@@ -291,7 +365,7 @@ async def process_ready_requirement(
             await mark_requirement_terminal(db, req.id)
             return "skip", "no_test_task"
         # 后续补上了 QA 测试任务：不再重复通知，正常走触发/跳过流程
-    merged_at = max((t.merged_at or t.updated_at) for t in tasks)
+    merged_at = max(as_utc(t.merged_at or t.updated_at) for t in tasks)
     if await already_tested(db, req.id, qa_env, merged_at):
         return "skip", "already_tested"
     status, reason = await call_qa_run(req.id, qa_env, deploy_event_id)
@@ -315,8 +389,9 @@ async def handle_deploy_event(db: AsyncSession, event_id: int) -> dict:
     if not system or not group:
         return await _done(db, ev, {"skipped": "system_missing"})
 
-    qa_env = _qa_env_for(system, ev.environment)
-    if not qa_env:
+    virtual = bool(ev.is_virtual)
+    qa_env = None if virtual else _qa_env_for(system, ev.environment)
+    if not virtual and not qa_env:
         log.warning(
             "deploy event %s skipped: environment %r has no QA mapping (system=%s, deploy_env_map=%s)",
             ev.id,
@@ -361,8 +436,11 @@ async def handle_deploy_event(db: AsyncSession, event_id: int) -> dict:
             )
             skipped.setdefault(reason, []).append(req.code)
             continue
+        req_qa_env = qa_env or await _virtual_qa_env(
+            db, involved_systems(req, req_tasks), prefer=system
+        )
         outcome, reason = await process_ready_requirement(
-            db, req, req_tasks, qa_env=qa_env, deploy_event_id=ev.id
+            db, req, req_tasks, qa_env=req_qa_env, deploy_event_id=ev.id
         )
         if outcome == "ok":
             triggered.append(req.code)
@@ -373,7 +451,7 @@ async def handle_deploy_event(db: AsyncSession, event_id: int) -> dict:
 
     result = {
         "environment": ev.environment,
-        "qa_env": qa_env,
+        "qa_env": qa_env or await _virtual_qa_env(db, {system.id}, prefer=system),
         "triggered": triggered,
         "skipped": skipped,
         "errors": errors,
@@ -425,9 +503,12 @@ async def evaluate_requirement_deploy(
     if ev is None:
         return "skip", "deploy_pending"
     system = await db.get(System, ev.system_id)
-    qa_env = _qa_env_for(system, ev.environment)
-    if not qa_env:
-        return "skip", "env_not_mapped"
+    if ev.is_virtual:
+        qa_env = await _virtual_qa_env(db, involved, prefer=system)
+    else:
+        qa_env = _qa_env_for(system, ev.environment)
+        if not qa_env:
+            return "skip", "env_not_mapped"
     outcome, reason = await process_ready_requirement(
         db, req, tasks, qa_env=qa_env, deploy_event_id=ev.id
     )

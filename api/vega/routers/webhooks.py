@@ -113,14 +113,26 @@ async def _on_mr(db: AsyncSession, group: DevGroup, payload: dict, background: B
     if action in ("merge", "close"):
         # 人工在 GitLab 关闭/合并 MR：当场收尾并播报。只靠 merge_poll 兜底时，
         # 任务创建人和项目负责人最多要等 10 分钟，且 close 事件过去完全没处理。
-        await _mark_task_final(
+        event_id = await _mark_task_final(
             db,
             group,
             _project_id(payload),
             attrs.get("iid"),
             merged=action == "merge",
             sha=(attrs.get("last_commit") or {}).get("id"),
+            merge_sha=attrs.get("merge_commit_sha") or attrs.get("squash_commit_sha"),
         )
+        if event_id:
+            async def _run_virtual() -> None:
+                from ..deploy import handle_deploy_event
+
+                async with sessionmaker()() as s:
+                    try:
+                        await handle_deploy_event(s, event_id)
+                    except Exception:  # noqa: BLE001 失败时 handled_at 留空，兜底轮询会重试
+                        log.exception("deploy event handling failed: %s", event_id)
+
+            background.add_task(_run_virtual)
     if action in ("open", "reopen", "update"):
         _maybe_enqueue_mr_review(background, group.id, _project_id(payload), payload)
 
@@ -648,20 +660,21 @@ async def _mark_task_final(
     *,
     merged: bool,
     sha: str | None = None,
-) -> None:
+    merge_sha: str | None = None,
+) -> int | None:
     """MR 关了/合了：按「项目 + MR iid」找到任务收尾，并立刻播报（与 merge_poll 同文案）。
 
     iid 只在项目内唯一，必须连项目一起匹配；任务已 done 说明轮询/另一个事件已经处理过，
-    直接返回，避免重复通知。"""
+    直接返回，避免重复通知。返回新生成的虚拟部署事件 id（调用方后台处理）。"""
     if not mr_iid or not gitlab_project_id:
-        return
+        return None
     project = await db.scalar(
         select(System).where(
             System.group_id == group.id, System.gitlab_project_id == gitlab_project_id
         )
     )
     if not project:
-        return
+        return None
     row = (
         await db.execute(
             select(DevTask, Requirement)
@@ -670,13 +683,23 @@ async def _mark_task_final(
         )
     ).first()
     if not row:
-        return
+        return None
     task, req = row
     if task.status == "done":
-        return
+        return None
     task.status = "done"
+    event_id = None
     if merged:
         task.merged_at = utcnow()
+        from ..deploy import create_virtual_deploy
+
+        event_id = await create_virtual_deploy(
+            db,
+            task,
+            project,
+            merged_at=task.merged_at,
+            merge_sha=str(merge_sha) if merge_sha else None,
+        )
         await mark_requirement_terminal(db, req.id)
         if approved := await review_head_mismatch(db, project.id, mr_iid, sha):
             await notify_review_mismatch(db, group, req, task, approved, sha)
@@ -684,6 +707,7 @@ async def _mark_task_final(
     else:
         task.error = task.error or MR_CLOSED_MARK
         await _notify_task_final(db, group, req, task, "closed")
+    return event_id
 
 
 async def _mark_task_cicd_ok(db: AsyncSession, ref: str | None) -> None:

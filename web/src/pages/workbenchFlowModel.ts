@@ -69,6 +69,8 @@ export interface SysDeploy {
   at: string | null;
   // 该部署环境是否配置了 QA 环境映射；false = 部署已成功但未触发测试
   mapped?: boolean;
+  // 系统不支持自动部署时，MR 合并后生成的虚拟部署（视为部署成功）
+  virtual?: boolean;
 }
 export interface Sys {
   id: number;
@@ -229,6 +231,7 @@ function normalizeDeploy(value: unknown): SysDeploy | null {
     status: asNullableString(raw.status),
     at: asNullableString(raw.at),
     mapped: typeof raw.mapped === "boolean" ? raw.mapped : undefined,
+    virtual: raw.virtual === true ? true : undefined,
   };
 }
 
@@ -742,7 +745,11 @@ export function reqStages(r: Req): { key: NodeKey; state: St }[] {
   }
   if (r?.deploy_on) {
     state.deploy =
-      r.deploy && deployTestOpen(r) ? (r.deploy.mapped === false ? "bad" : "ok") : "idle";
+      r.deploy && deployTestOpen(r)
+        ? r.deploy.mapped === false && !r.deploy.virtual
+          ? "bad"
+          : "ok"
+        : "idle";
   }
   if (keys.includes("test")) state.test = testState(r?.test?.status);
   return keys.map((k) => ({ key: k, state: state[k] || "idle" }));
@@ -778,7 +785,11 @@ export function sysStages(r: Req, sys: Sys, tasks: Task[]): { key: NodeKey; stat
   }
   if (sys.deploy_on) {
     state.deploy =
-      sys.deploy && deployTestOpen(r) ? (sys.deploy.mapped === false ? "bad" : "ok") : "idle";
+      sys.deploy && deployTestOpen(r)
+        ? sys.deploy.mapped === false && !sys.deploy.virtual
+          ? "bad"
+          : "ok"
+        : "idle";
   }
   return keys.map((k) => ({ key: k, state: state[k] || "idle" }));
 }

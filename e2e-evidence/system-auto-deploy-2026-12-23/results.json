@@ -1,0 +1,107 @@
+{
+  "base": "http://127.0.0.1:5180",
+  "startedAt": "2026-12-23T10:18:12.930Z",
+  "scenarios": {
+    "systems": {
+      "checkedDefault": "true",
+      "savedAutoDeploy": false,
+      "consoleErrors": [],
+      "failed": []
+    },
+    "workbench": {
+      "lanes": {
+        "app": {
+          "merge": "已合并12-23 07:00MR !103 → main合并 commit aaaaaaaa合并时间 12-23 07:00打开 MR ↗",
+          "deploy": "已部署12-23 17:30nightly分支 nightly · commit aaaaaaaa部署时间 12-23 17:30结果 成功查看部署详情"
+        },
+        "fe": {
+          "merge": "已合并12-23 17:45MR !261 → main合并 commit eeeeeeee合并时间 12-23 17:45打开 MR ↗",
+          "deploy": "虚拟部署12-23 17:45无需部署（虚拟部署）分支 nightly · commit eeeeeeee部署时间 12-23 17:45结果 成功查看部署详情"
+        }
+      },
+      "consoleErrors": [],
+      "failed": []
+    }
+  },
+  "checks": [
+    {
+      "name": "编辑弹窗默认勾选支持自动部署",
+      "ok": true,
+      "detail": "true"
+    },
+    {
+      "name": "取消勾选后 checkbox unchecked",
+      "ok": true,
+      "detail": "false"
+    },
+    {
+      "name": "PUT /api/systems/59 请求体携带 auto_deploy:false",
+      "ok": true,
+      "detail": {
+        "group_id": 1,
+        "gitlab_project_id": "102",
+        "path": "team/fe",
+        "name": "fe",
+        "code_prefix": "FE",
+        "default_branch": "master",
+        "dev_base_branch": "",
+        "mr_target_branch": "nightly",
+        "tech_lead_person_ids": [],
+        "owner_person_ids": [],
+        "qa_owner_person_ids": [],
+        "audit_prefixes": [],
+        "auto_approve_prefixes": [],
+        "deploy_refs": [],
+        "deploy_env_map": [],
+        "auto_deploy": false,
+        "am_team_id": "",
+        "am_agent_id": "",
+        "run_egm_bootstrap": false
+      }
+    },
+    {
+      "name": "无控制台错误（系统配置）",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "无失败请求（系统配置）",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "app 行显示真实部署 nightly",
+      "ok": true,
+      "detail": {
+        "merge": "已合并12-23 07:00MR !103 → main合并 commit aaaaaaaa合并时间 12-23 07:00打开 MR ↗",
+        "deploy": "已部署12-23 17:30nightly分支 nightly · commit aaaaaaaa部署时间 12-23 17:30结果 成功查看部署详情"
+      }
+    },
+    {
+      "name": "fe 行 MR 合并后显示虚拟部署卡",
+      "ok": true,
+      "detail": {
+        "merge": "已合并12-23 17:45MR !261 → main合并 commit eeeeeeee合并时间 12-23 17:45打开 MR ↗",
+        "deploy": "虚拟部署12-23 17:45无需部署（虚拟部署）分支 nightly · commit eeeeeeee部署时间 12-23 17:45结果 成功查看部署详情"
+      }
+    },
+    {
+      "name": "MR !261 合入卡仍在 fe 行",
+      "ok": true,
+      "detail": {
+        "merge": "已合并12-23 17:45MR !261 → main合并 commit eeeeeeee合并时间 12-23 17:45打开 MR ↗",
+        "deploy": "虚拟部署12-23 17:45无需部署（虚拟部署）分支 nightly · commit eeeeeeee部署时间 12-23 17:45结果 成功查看部署详情"
+      }
+    },
+    {
+      "name": "无控制台错误（工作台）",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "无失败请求（工作台）",
+      "ok": true,
+      "detail": []
+    }
+  ]
+}

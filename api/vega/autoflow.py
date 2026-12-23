@@ -14,6 +14,7 @@ import httpx
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .deploy import create_virtual_deploy, handle_deploy_event
 from .gitlab import GitlabClient, client_ctx
 from .bug_feedback import mr_target_branch
 from .jobs import _gitlab
@@ -125,7 +126,7 @@ async def try_autoflow(
     if not await gl.approve_mr(client, project.gitlab_project_id, review.mr_iid):
         log.info("approve !%s 被拒（已批/未开 approvals/自批），继续尝试合并", review.mr_iid)
     try:
-        await gl.merge_mr(client, project.gitlab_project_id, review.mr_iid, sha)
+        merged = await gl.merge_mr(client, project.gitlab_project_id, review.mr_iid, sha)
     except httpx.HTTPError as e:
         if any(m in str(e).lower() for m in _CONFLICT_MARKERS):
             await _conflict(db, group, project, review, gl, client, author_p, f"合并被拒：{e}")
@@ -144,6 +145,10 @@ async def try_autoflow(
         owners = await project_owners(db, project.id)
         dev.status = "done"
         dev.merged_at = utcnow()
+        merge_sha = merged.get("merge_commit_sha") if isinstance(merged, dict) else None
+        event_id = await create_virtual_deploy(
+            db, dev, project, merged_at=dev.merged_at, merge_sha=merge_sha
+        )
         await mark_requirement_terminal(db, req.id)
         await db.commit()
         await notify(
@@ -155,6 +160,12 @@ async def try_autoflow(
             reason="mr_merged",
             mention=merge_mentions(creator, *owners),
         )
+        if event_id:
+            try:
+                await handle_deploy_event(db, event_id)
+            except Exception:  # noqa: BLE001 失败留待 deploy_poll 兜底重试
+                await db.rollback()
+                log.exception("virtual deploy handling failed: %s", event_id)
     try:
         await gl.add_mr_note(
             client,

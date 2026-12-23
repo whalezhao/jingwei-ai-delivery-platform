@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import bindparam, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,6 +42,13 @@ QA_ACTIVE_RUN_STATUSES = ("queued", "preparing", "running", "parsing")
 QA_TERMINAL_STATUSES = ("completed", "completed_with_failures")
 
 
+def as_utc(dt: datetime | None) -> datetime | None:
+    """SQLite 读回的时间不带时区；比较前统一补成 UTC。"""
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
 def task_state(t: DevTask) -> str | None:
     """单任务终态：merged / failed / closed；None=还在流水线上（与工作台 task_outcome 同口径）。"""
     if t.status == "failed":
@@ -62,7 +69,7 @@ def merged_by_system(req: Requirement, tasks: list[DevTask]) -> dict[int, dateti
     for t in tasks:
         if task_state(t) != "merged":
             continue
-        ts = t.merged_at or t.updated_at
+        ts = as_utc(t.merged_at or t.updated_at)
         sid = t.system_id or req.system_id
         if sid not in out or ts > out[sid]:
             out[sid] = ts
@@ -246,8 +253,8 @@ def _gate(
     merged = merged_by_system(req, tasks)
     fallback = max(merged.values()) if merged else None
     for sid in sorted(involved):
-        merge_at = merged.get(sid, fallback)
-        deployed_at = last_deploy.get(sid)
+        merge_at = as_utc(merged.get(sid, fallback))
+        deployed_at = as_utc(last_deploy.get(sid))
         if merge_at is None or deployed_at is None or deployed_at < merge_at:
             reasons.append(f"deploy:{sid}")
     if active_deploy & involved:

@@ -1207,6 +1207,8 @@ async def dev_pending_timeout_alert(db: AsyncSession) -> dict:
 
 async def merge_poll(db: AsyncSession) -> dict:
     """13.12 无 merge webhook → 轮询 reviewing 状态任务的 MR。"""
+    from .deploy import create_virtual_deploy, handle_deploy_event
+
     tasks = list(
         (
             await db.scalars(
@@ -1217,6 +1219,7 @@ async def merge_poll(db: AsyncSession) -> dict:
         ).all()
     )
     merged = closed = 0
+    virtual_events: list[int] = []
     for task in tasks:
         if not task.mr_iid:
             continue
@@ -1233,6 +1236,15 @@ async def merge_poll(db: AsyncSession) -> dict:
             task.status = "done"
             task.merged_at = utcnow()
             merged += 1
+            event_id = await create_virtual_deploy(
+                db,
+                task,
+                proj,
+                merged_at=task.merged_at,
+                merge_sha=mr.get("merge_commit_sha") or mr.get("squash_commit_sha"),
+            )
+            if event_id:
+                virtual_events.append(event_id)
             await mark_requirement_terminal(db, req.id)
             if approved := await review_head_mismatch(
                 db, proj.id, task.mr_iid, mr.get("sha")
@@ -1249,6 +1261,12 @@ async def merge_poll(db: AsyncSession) -> dict:
         elif state == "opened":
             await _maybe_escalate(db, group, proj, req, task, mr)
     await db.commit()
+    for event_id in virtual_events:
+        try:
+            await handle_deploy_event(db, event_id)
+        except Exception:  # noqa: BLE001 失败留待 deploy_poll 兜底重试
+            await db.rollback()
+            log.exception("virtual deploy handling failed: %s", event_id)
     return {"merged": merged, "closed": closed}
 
 

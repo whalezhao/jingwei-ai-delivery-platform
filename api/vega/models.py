@@ -193,6 +193,8 @@ class System(Base):
     deploy_env_map: Mapped[list | None] = mapped_column(JSON)
     # 允许触发测试的部署分支；空 = 回退 mr_target_branch
     deploy_refs: Mapped[list | None] = mapped_column(JSON)
+    # 是否支持自动部署：false = MR 合并后自动生成虚拟部署事件（无需 GitLab 部署）
+    auto_deploy: Mapped[bool] = mapped_column(Boolean, default=True)
     # agent-memory 绑定（系统级优先，组 am_team_id 兜底）：随 claude 调用以 x-team-id /
     # x-agent-id 头下发，proxy 据此直选注入团队资产，跳过会话初始化提问
     am_team_id: Mapped[str | None] = mapped_column(String(64))
@@ -431,6 +433,8 @@ class DeployEvent(Base):
     # 匹配处理完成时间；为空表示还没处理（webhook 后台任务失败会留待重试）
     handled_at: Mapped[datetime | None] = mapped_column(TZDateTime)
     result: Mapped[dict | None] = mapped_column(JSON)
+    # 系统不支持自动部署时，MR 合入后自动生成的虚拟部署事件
+    is_virtual: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class PlanMessage(Base):

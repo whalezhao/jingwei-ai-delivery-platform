@@ -51,6 +51,7 @@ interface System {
   auto_approve_prefixes: string[] | null;
   deploy_env_map: { gitlab: string; qa: string }[] | null;
   deploy_refs: string[] | null;
+  auto_deploy: boolean;
   am_team_id: string | null;
   am_agent_id: string | null;
   can_edit: boolean;
@@ -88,6 +89,7 @@ const empty = {
   auto_approve_prefixes: "",
   deploy_refs: "",
   deploy_env_map: [] as { gitlab: string; qa: string }[],
+  auto_deploy: true,
   am_team_id: "",
   am_agent_id: "",
   run_egm_bootstrap: false,
@@ -234,6 +236,7 @@ export default function Systems() {
           auto_approve_prefixes: prefixToView(p.auto_approve_prefixes),
           deploy_refs: (p.deploy_refs ?? []).join(";"),
           deploy_env_map: (p.deploy_env_map ?? []).map((m) => ({ ...m })),
+          auto_deploy: p.auto_deploy ?? true,
           am_team_id: p.am_team_id ?? "",
           am_agent_id: p.am_agent_id ?? "",
           run_egm_bootstrap: false,
@@ -633,6 +636,16 @@ export default function Systems() {
                   placeholder="nightly"
                   searchPlaceholder={t("systems.branchSearch")}
                   allowCustom
+                />
+              </Field>
+              <Field
+                label={t("systems.autoDeploy")}
+                tip={t("systems.autoDeployTooltip")}
+              >
+                <Checkbox
+                  checked={form.values.auto_deploy !== false}
+                  onCheckedChange={(v) => form.set("auto_deploy", v)}
+                  label={t("systems.autoDeployLabel")}
                 />
               </Field>
               {branchRefsError ? (

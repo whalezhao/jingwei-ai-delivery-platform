@@ -862,7 +862,8 @@ function StageCard({
     const raw = (dep?.status || "").toLowerCase();
     const failed = ["failed", "error", "canceled"].includes(raw);
     const live = ["running", "pending", "created", "in_progress"].includes(raw);
-    const unmapped = dep?.mapped === false;
+    const virtual = dep?.virtual === true;
+    const unmapped = dep?.mapped === false && !virtual;
     const st: St = dep
       ? failed || unmapped
         ? "bad"
@@ -879,9 +880,11 @@ function StageCard({
         ? t("workbench.stage.deployFailed")
         : live
           ? t("workbench.stage.deploying")
-          : unmapped
-            ? t("workbench.stage.deployUnmapped")
-            : t("workbench.stage.deployed")
+          : virtual
+            ? t("workbench.stage.virtualDeploy")
+            : unmapped
+              ? t("workbench.stage.deployUnmapped")
+              : t("workbench.stage.deployed")
       : state === "bad"
         ? t("workbench.stage.deployFailed")
         : state === "live"
@@ -919,7 +922,11 @@ function StageCard({
         state={st}
         badge={badge}
         time={dep?.at}
-        main={dep?.environment || t("workbench.stage.notDeployed")}
+        main={
+          virtual
+            ? t("workbench.stage.virtualDeployMain")
+            : dep?.environment || t("workbench.stage.notDeployed")
+        }
         rows={
           dep
             ? [

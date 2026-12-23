@@ -78,6 +78,7 @@ def system_to_out(
         "auto_approve_prefixes": p.auto_approve_prefixes,
         "deploy_env_map": p.deploy_env_map,
         "deploy_refs": p.deploy_refs,
+        "auto_deploy": bool(p.auto_deploy) if p.auto_deploy is not None else True,
         "am_team_id": p.am_team_id,
         "am_agent_id": p.am_agent_id,
         "can_edit": can_edit,
@@ -222,6 +223,7 @@ async def create_project(
         auto_approve_prefixes=body.auto_approve_prefixes,
         deploy_env_map=body.deploy_env_map,
         deploy_refs=body.deploy_refs,
+        auto_deploy=body.auto_deploy,
     )
     db.add(project)
     await db.flush()
@@ -287,6 +289,8 @@ async def update_project(
     # AI 开发基准分支：省略 = 不动；空串 / null / 纯空白 = 清空回退 default_branch
     if "dev_base_branch" in data:
         project.dev_base_branch = (data["dev_base_branch"] or "").strip() or None
+    if data.get("auto_deploy") is not None:
+        project.auto_deploy = bool(data["auto_deploy"])
     if data.get("code_prefix"):
         project.code_prefix = data["code_prefix"].upper()
     if data.get("tech_lead_person_ids") is not None:

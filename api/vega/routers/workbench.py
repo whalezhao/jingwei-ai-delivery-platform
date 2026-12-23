@@ -18,7 +18,7 @@ from sqlalchemy.orm import load_only
 from ..auth import current_person
 from ..bug_feedback import iteration_branch
 from ..db import get_db
-from ..terminal import task_state, terminal_ready_map
+from ..terminal import as_utc, task_state, terminal_ready_map
 from ..models import (
     DeployEvent,
     DevGroup,
@@ -1064,6 +1064,7 @@ async def workbench(
                     DeployEvent.sha,
                     DeployEvent.status,
                     DeployEvent.deployed_at,
+                    DeployEvent.is_virtual,
                 )
                 .where(
                     DeployEvent.system_id.in_(deploy_systems),
@@ -1086,13 +1087,20 @@ async def workbench(
         if ev is None:
             return None
         system = projects.get(ev.system_id)
+        virtual = bool(ev.is_virtual)
         return {
             "environment": ev.environment,
             "ref": ev.ref,
             "sha": ev.sha,
             "status": ev.status,
             "at": _iso(ev.deployed_at),
-            "mapped": deploy_env_mapped(system, ev.environment) if system else True,
+            # 虚拟部署（系统不支持自动部署）天然视为映射成功，不提示去补映射
+            "mapped": (
+                True
+                if virtual
+                else (deploy_env_mapped(system, ev.environment) if system else True)
+            ),
+            "virtual": virtual,
         }
 
     def requirement_deploys(
@@ -1108,7 +1116,7 @@ async def workbench(
         for t, outcome in zip(r_tasks, r_outcomes):
             if outcome != "merged":
                 continue
-            merged_at = t.merged_at or t.updated_at
+            merged_at = as_utc(t.merged_at or t.updated_at)
             sid = t.system_id or r.system_id
             if sid not in merged_by_system or merged_at > merged_by_system[sid]:
                 merged_by_system[sid] = merged_at
@@ -1124,7 +1132,7 @@ async def workbench(
         for sid in systems:
             last_merge = merged_by_system.get(sid, fallback_merge)
             for ev in deploys.get(sid, []):
-                if ev.deployed_at < last_merge:
+                if as_utc(ev.deployed_at) < last_merge:
                     break  # 每个系统按部署时间倒序，后面只会更早
                 found[sid] = ev
                 break
@@ -1266,7 +1274,11 @@ async def workbench(
                     "review_on": bool(sp.audit_prefixes),
                     "merge_on": bool(sp.auto_approve_prefixes),
                     # 未配映射但命中了部署事件时也画部署节点，由卡片明确提示去补映射
-                    "deploy_on": bool(sp.deploy_env_map) or sid in deps_by_system,
+                    "deploy_on": (
+                        bool(sp.deploy_env_map)
+                        or sp.auto_deploy is False
+                        or sid in deps_by_system
+                    ),
                     "owners": owners.get(sp.id, []),
                     "deploy": deploy_out(sdep),
                 }
@@ -1305,7 +1317,9 @@ async def workbench(
                 "doc_agent": expert(r, p, "requirement"),  # 协助写需求的专家
                 "plan_agent": expert(r, p, "plan"),  # 共同编写方案的专家
                 # 部署/测试泳道：系统配了映射或命中本需求作用域的部署事件时画
-                "deploy_on": bool(p.deploy_env_map) or p.id in deps_by_system,
+                "deploy_on": (
+                    bool(p.deploy_env_map) or p.auto_deploy is False or p.id in deps_by_system
+                ),
                 # 方案返工回路：只要有返工轮次就输出（复审通过后 state 为空，返工仍进入开发/完成展示）
                 "rework": (
                     {"round": r.rework_round, "state": r.rework_state}

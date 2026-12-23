@@ -57,6 +57,7 @@ async def init_db() -> None:
         await conn.run_sync(_migrate_bug_feedback)
         await conn.run_sync(_migrate_system_dev_base_branch)
         await conn.run_sync(_migrate_dev_task_retry)
+        await conn.run_sync(_migrate_auto_deploy)
 
 
 def _migrate_multi_repo(conn) -> None:
@@ -155,6 +156,23 @@ def _migrate_dev_task_retry(conn) -> None:
     columns = {c["name"] for c in inspect(conn).get_columns("dev_task")}
     if "retry_count" not in columns:
         conn.execute(text("ALTER TABLE dev_task ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0"))
+
+
+def _migrate_auto_deploy(conn) -> None:
+    """系统自动部署开关 + 虚拟部署标记（deploy/migrations/2026-12-23-system-auto-deploy.sql）：
+    幂等补列，SQLite/PG 通用。"""
+    from sqlalchemy import inspect, text
+
+    columns = {c["name"] for c in inspect(conn).get_columns("dev_system")}
+    if "auto_deploy" not in columns:
+        conn.execute(
+            text("ALTER TABLE dev_system ADD COLUMN auto_deploy BOOLEAN NOT NULL DEFAULT TRUE")
+        )
+    columns = {c["name"] for c in inspect(conn).get_columns("deploy_event")}
+    if "is_virtual" not in columns:
+        conn.execute(
+            text("ALTER TABLE deploy_event ADD COLUMN is_virtual BOOLEAN NOT NULL DEFAULT FALSE")
+        )
 
 
 async def backup_sqlite_db(keep: int = 7) -> str | None:
