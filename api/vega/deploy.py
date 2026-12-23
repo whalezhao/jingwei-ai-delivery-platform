@@ -173,6 +173,13 @@ async def handle_deploy_event(db: AsyncSession, event_id: int) -> dict:
     }
     qa_env = mapping.get(ev.environment)
     if not qa_env:
+        log.warning(
+            "deploy event %s skipped: environment %r has no QA mapping (system=%s, deploy_env_map=%s)",
+            ev.id,
+            ev.environment,
+            system.id,
+            system.deploy_env_map,
+        )
         return await _done(db, ev, {"skipped": "env_not_mapped"})
 
     triggered: list[str] = []

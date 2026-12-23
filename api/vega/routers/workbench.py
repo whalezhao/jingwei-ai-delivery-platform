@@ -712,7 +712,24 @@ async def workbench(
         for t in by_req.get(r.id, [])
         if t.mr_iid
     }
+    # 部署泳道：配置了环境映射的系统 + 已收到过成功部署事件的系统。
+    # 后者即使没配映射（事件被跳过 env_not_mapped）也要让工作台看到并提示，不能静默隐藏。
     deploy_systems = {p.id for p in projects.values() if p.deploy_env_map}
+    deploy_event_systems: set[int] = set()
+    if projects:
+        deploy_event_systems = set(
+            (
+                await db.scalars(
+                    select(DeployEvent.system_id)
+                    .where(
+                        DeployEvent.system_id.in_(list(projects)),
+                        DeployEvent.status == "success",
+                    )
+                    .distinct()
+                )
+            ).all()
+        )
+    deploy_systems |= deploy_event_systems
     claimant_ids = {r.claimant_id for r in reqs if r.claimant_id}
 
     # 定稿文档版本 + 定稿时间；方案讨论 EGM 参与标记 + 两条讨论的专家选择（一次查询元数据）
@@ -1058,6 +1075,26 @@ async def workbench(
         for ev in rows:
             deploys.setdefault(ev.system_id, []).append(ev)
 
+    def deploy_env_mapped(system: System, environment: str) -> bool:
+        """该 GitLab 环境是否在系统配置里映射到了 QA 环境（否则部署事件会被跳过）。"""
+        return any(
+            m.get("gitlab") == environment and m.get("qa")
+            for m in (system.deploy_env_map or [])
+        )
+
+    def deploy_out(ev: DeployEvent | None) -> dict | None:
+        if ev is None:
+            return None
+        system = projects.get(ev.system_id)
+        return {
+            "environment": ev.environment,
+            "ref": ev.ref,
+            "sha": ev.sha,
+            "status": ev.status,
+            "at": _iso(ev.deployed_at),
+            "mapped": deploy_env_mapped(system, ev.environment) if system else True,
+        }
+
     def requirement_deploys(
         r: Requirement, r_tasks: list[DevTask], r_outcomes: list[str | None]
     ) -> dict[int, DeployEvent]:
@@ -1228,19 +1265,10 @@ async def workbench(
                     "scope": scope.statuses.get(sp.id, UNKNOWN),
                     "review_on": bool(sp.audit_prefixes),
                     "merge_on": bool(sp.auto_approve_prefixes),
-                    "deploy_on": bool(sp.deploy_env_map),
+                    # 未配映射但命中了部署事件时也画部署节点，由卡片明确提示去补映射
+                    "deploy_on": bool(sp.deploy_env_map) or sid in deps_by_system,
                     "owners": owners.get(sp.id, []),
-                    "deploy": (
-                        {
-                            "environment": sdep.environment,
-                            "ref": sdep.ref,
-                            "sha": sdep.sha,
-                            "status": sdep.status,
-                            "at": _iso(sdep.deployed_at),
-                        }
-                        if sdep
-                        else None
-                    ),
+                    "deploy": deploy_out(sdep),
                 }
             )
         out.append(
@@ -1276,25 +1304,15 @@ async def workbench(
                 "owners": owners.get(p.id, []),
                 "doc_agent": expert(r, p, "requirement"),  # 协助写需求的专家
                 "plan_agent": expert(r, p, "plan"),  # 共同编写方案的专家
-                # 部署/测试泳道：系统配了映射才画；deploy 是命中本需求作用域的部署事件
-                "deploy_on": bool(p.deploy_env_map),
+                # 部署/测试泳道：系统配了映射或命中本需求作用域的部署事件时画
+                "deploy_on": bool(p.deploy_env_map) or p.id in deps_by_system,
                 # 方案返工回路：只要有返工轮次就输出（复审通过后 state 为空，返工仍进入开发/完成展示）
                 "rework": (
                     {"round": r.rework_round, "state": r.rework_state}
                     if (r.rework_round or 0) > 0
                     else None
                 ),
-                "deploy": (
-                    {
-                        "environment": dep.environment,
-                        "ref": dep.ref,
-                        "sha": dep.sha,
-                        "status": dep.status,
-                        "at": _iso(dep.deployed_at),
-                    }
-                    if dep
-                    else None
-                ),
+                "deploy": deploy_out(dep),
                 "test": test_summaries.get(r.id),
                 "notify": req_notifies.get(r.code),
                 "tasks": task_items,
@@ -1319,5 +1337,6 @@ async def workbench(
                 "sha": dep.get("sha"),
                 "status": dep.get("status"),
                 "at": dep.get("at"),
+                "mapped": dep.get("mapped", True),
             }
     return {"requirements": out, "default_group_id": default_group_id}

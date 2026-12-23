@@ -185,7 +185,7 @@ async def scan_projects(db: AsyncSession, group: DevGroup) -> dict:
                 added += 1
         await db.commit()
         if group.auto_webhook and group.webhook_secret:
-            events = ["push", "merge_request", "pipeline"]
+            events = ["push", "merge_request", "pipeline", "deployment"]
             for p in projects:
                 if await gl.ensure_webhook(client, p["id"], webhook_url, group.webhook_secret, events):
                     hooks += 1

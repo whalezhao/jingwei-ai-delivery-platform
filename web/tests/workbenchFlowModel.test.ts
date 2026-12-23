@@ -190,6 +190,22 @@ test("已上线需求命中部署后 deploy 亮 ok，中间空阶段保留保证
   assert.deepEqual(visible, ["doc", "plan", "plan_review", "dev", "review", "ci", "merge", "deploy"]);
 });
 
+test("已上线需求的部署环境未映射 QA 环境时 deploy 状态标记为 bad", () => {
+  const tasks = [makeTask(1), makeTask(2)];
+  const r = makeReq(tasks, {
+    status: "online",
+    deploy: { environment: "nightly", sha: "new12345", at: "2026-12-18T08:00:00+00:00", mapped: false },
+  });
+  assert.equal(reqStages(r).find((s) => s.key === "deploy")?.state, "bad");
+  const normalized = normalizeReq({
+    status: "online",
+    req_type: "requirement",
+    deploy: { environment: "nightly", sha: "new12345", at: null, mapped: false },
+    tasks: [],
+  });
+  assert.equal(normalized.deploy?.mapped, false);
+});
+
 function makeSys(id: number, over: Partial<Sys> = {}): Sys {
   return {
     id,

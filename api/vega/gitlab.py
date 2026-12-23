@@ -121,6 +121,7 @@ class GitlabClient:
             "push_events": "push" in events,
             "merge_requests_events": "merge_request" in events,
             "pipeline_events": "pipeline" in events,
+            "deployment_events": "deployment" in events,
             "job_events": False,
             "enable_ssl_verification": False,  # 私有网络自签场景
         }

@@ -67,6 +67,8 @@ export interface SysDeploy {
   sha: string;
   status?: string | null;
   at: string | null;
+  // 该部署环境是否配置了 QA 环境映射；false = 部署已成功但未触发测试
+  mapped?: boolean;
 }
 export interface Sys {
   id: number;
@@ -132,9 +134,9 @@ export interface Req {
   owners: string[];
   doc_agent: { id: string; name: string } | null;
   plan_agent: { id: string; name: string } | null;
-  // 部署/测试泳道：系统配了环境映射才画 deploy
+  // 部署/测试泳道：系统配了环境映射或命中部署事件时画 deploy
   deploy_on: boolean;
-  deploy: { environment: string; ref?: string | null; sha: string; status?: string | null; at: string | null } | null;
+  deploy: SysDeploy | null;
   test?: TestSummary | null;
   notify?: NotifyInfo | null;
   // 方案返工回路：round>0 即有返工；state 为空表示修订/复审已结束（进入返工开发或中止）
@@ -226,6 +228,7 @@ function normalizeDeploy(value: unknown): SysDeploy | null {
     sha: asString(raw.sha),
     status: asNullableString(raw.status),
     at: asNullableString(raw.at),
+    mapped: typeof raw.mapped === "boolean" ? raw.mapped : undefined,
   };
 }
 
@@ -655,7 +658,7 @@ export function nodeKeys(r: Req): NodeKey[] {
     keys.push("dev");
     if (r?.review_on) keys.push("review", "ci");
     if (r?.review_on && r?.merge_on) keys.push("merge");
-    // 部署泳道只给配了环境映射的系统画；测试只在需求上线后才有意义
+    // 部署泳道：配了环境映射或命中部署事件时画；测试只在需求上线后才有意义
     if (r?.deploy_on) keys.push("deploy");
   }
   if (r?.status === "online") keys.push("test");
@@ -706,7 +709,10 @@ export function reqStages(r: Req): { key: NodeKey; state: St }[] {
       state[k] = i < cur ? "ok" : i === cur ? (bad ? "bad" : "live") : "idle";
     });
   }
-  if (r?.deploy_on) state.deploy = r.deploy && r.status === "online" ? "ok" : "idle";
+  if (r?.deploy_on) {
+    state.deploy =
+      r.deploy && r.status === "online" ? (r.deploy.mapped === false ? "bad" : "ok") : "idle";
+  }
   if (keys.includes("test")) state.test = testState(r?.test?.status);
   return keys.map((k) => ({ key: k, state: state[k] || "idle" }));
 }
@@ -739,7 +745,10 @@ export function sysStages(r: Req, sys: Sys, tasks: Task[]): { key: NodeKey; stat
       state[k] = i < cur ? "ok" : i === cur ? (bad ? "bad" : "live") : "idle";
     });
   }
-  if (sys.deploy_on) state.deploy = sys.deploy && r.status === "online" ? "ok" : "idle";
+  if (sys.deploy_on) {
+    state.deploy =
+      sys.deploy && r.status === "online" ? (sys.deploy.mapped === false ? "bad" : "ok") : "idle";
+  }
   return keys.map((k) => ({ key: k, state: state[k] || "idle" }));
 }
 

@@ -49,6 +49,7 @@ GitLab CI 部署成功
 - 主路径：GitLab CI 部署 job 声明 `environment:`，GitLab 在部署状态变化时发 **Deployment Hook**
 - 兜底：vega 新增 `deploy_poll` 调度任务（10 分钟），按系统拉 `GET /projects/:id/deployments` 补录漏掉的事件
 - 只认 `status == success`；只认 `ref ∈ deploy_refs`；只认落了 `deploy_env_map` 的环境
+- webhook 订阅：`scan_projects` / `ensure_webhook` 幂等写入 `deployment_events: true`（已有同 URL hook 会原地更新，后续扫描也不会重置为 false）
 
 ### 3.2 服务归属
 
@@ -157,6 +158,8 @@ vega 收到结果（轮询或回调）→ deploy_event.result 更新 → 通知 
 
 默认不含生产环境；要覆盖生产必须显式添加映射。
 
+`deploy_env_map` 由人工维护（默认空 = 关闭），不自动登记环境，避免把生产环境误纳入自动触发。未映射环境的部署事件仍会落 `deploy_event`（`result.skipped=env_not_mapped`），工作台部署卡片会标红提示「环境未映射」并引导到系统配置补映射，不再静默隐藏。
+
 ## 7. 接口清单
 
 **vega**
@@ -210,6 +213,7 @@ deploy:test:
 ```
 
 - 没有 `environment:` 的 job 不会产生部署事件
+- 部署 job 缺少 `environment:` 时，GitLab 不会创建 deployment、不会发 Deployment Hook，`deploy_poll` 也查不到记录；vega 不会用 pipeline 成功反推部署（pipeline 可能只构建/lint，或根本没执行部署 job）
 - 健康检查失败则 job 失败，不发送 success，避免"脚本返回 0 但服务没起来却触发测试"
 
 ## 10. 幂等、失败与并发
