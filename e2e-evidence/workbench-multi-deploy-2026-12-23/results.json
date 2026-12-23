@@ -1,0 +1,90 @@
+{
+  "base": "http://127.0.0.1:5180",
+  "startedAt": "2026-12-23T09:38:56.737Z",
+  "scenarios": {
+    "01-fe-not-deployed": {
+      "tag": "01-fe-not-deployed",
+      "lanes": {
+        "app": {
+          "merge": "已合并12-23 06:37MR !103 → main合并 commit aaaaaaaa合并时间 12-23 06:37打开 MR ↗",
+          "deploy": "已部署12-23 17:15nightly分支 5e290d1 · commit 5e290d1a部署时间 12-23 17:15结果 成功查看部署详情"
+        },
+        "fe": {
+          "merge": "已合并12-23 07:14MR !261 → main合并 commit aaaaaaaa合并时间 12-23 07:14打开 MR ↗",
+          "deploy": "未部署未部署查看部署详情"
+        }
+      },
+      "screenshot": "01-fe-not-deployed.png",
+      "failed": [],
+      "consoleErrors": []
+    },
+    "02-fe-deployed": {
+      "tag": "02-fe-deployed",
+      "lanes": {
+        "app": {
+          "merge": "已合并12-23 06:37MR !103 → main合并 commit aaaaaaaa合并时间 12-23 06:37打开 MR ↗",
+          "deploy": "已部署12-23 17:15nightly分支 5e290d1 · commit 5e290d1a部署时间 12-23 17:15结果 成功查看部署详情"
+        },
+        "fe": {
+          "merge": "已合并12-23 07:14MR !261 → main合并 commit aaaaaaaa合并时间 12-23 07:14打开 MR ↗",
+          "deploy": "已部署12-23 18:30nightly分支 release/fe · commit 9f8e7d60部署时间 12-23 18:30结果 成功查看部署详情"
+        }
+      },
+      "screenshot": "02-fe-deployed.png",
+      "failed": [],
+      "consoleErrors": []
+    }
+  },
+  "checks": [
+    {
+      "name": "app 行部署卡显示后端 nightly 5e290d1",
+      "ok": true,
+      "detail": {
+        "merge": "已合并12-23 06:37MR !103 → main合并 commit aaaaaaaa合并时间 12-23 06:37打开 MR ↗",
+        "deploy": "已部署12-23 17:15nightly分支 5e290d1 · commit 5e290d1a部署时间 12-23 17:15结果 成功查看部署详情"
+      }
+    },
+    {
+      "name": "fe 行部署卡显示未部署（不借用 app 部署）",
+      "ok": true,
+      "detail": {
+        "merge": "已合并12-23 07:14MR !261 → main合并 commit aaaaaaaa合并时间 12-23 07:14打开 MR ↗",
+        "deploy": "未部署未部署查看部署详情"
+      }
+    },
+    {
+      "name": "MR !261 合入卡仍在 fe 行",
+      "ok": true,
+      "detail": {
+        "merge": "已合并12-23 07:14MR !261 → main合并 commit aaaaaaaa合并时间 12-23 07:14打开 MR ↗",
+        "deploy": "未部署未部署查看部署详情"
+      }
+    },
+    {
+      "name": "无控制台错误",
+      "ok": true,
+      "detail": []
+    },
+    {
+      "name": "fe 行部署卡切到自己的部署 9f8e7d6",
+      "ok": true,
+      "detail": {
+        "merge": "已合并12-23 07:14MR !261 → main合并 commit aaaaaaaa合并时间 12-23 07:14打开 MR ↗",
+        "deploy": "已部署12-23 18:30nightly分支 release/fe · commit 9f8e7d60部署时间 12-23 18:30结果 成功查看部署详情"
+      }
+    },
+    {
+      "name": "fe 行不再显示后端 sha 5e290d1",
+      "ok": true,
+      "detail": {
+        "merge": "已合并12-23 07:14MR !261 → main合并 commit aaaaaaaa合并时间 12-23 07:14打开 MR ↗",
+        "deploy": "已部署12-23 18:30nightly分支 release/fe · commit 9f8e7d60部署时间 12-23 18:30结果 成功查看部署详情"
+      }
+    },
+    {
+      "name": "无控制台错误（已部署）",
+      "ok": true,
+      "detail": []
+    }
+  ]
+}

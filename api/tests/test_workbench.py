@@ -553,6 +553,96 @@ async def test_workbench_multi_repo_deploy_gate_is_per_system(client, db, seeded
     assert row["deploy"]["sha"] == "sha-b"
 
 
+async def test_workbench_multi_repo_only_one_system_deployed(client, db, seeded):
+    """需求34场景：两仓任务都已合并，只有后一个关联仓有部署事件；未部署仓 deploy 必须为 null，
+    顶层 deploy 只作单仓兼容汇总（前端多仓行不能拿它回退到未部署仓）。"""
+    token, _ = await login_as(client, db, seeded["person"].gitlab_username)
+    client.headers["Authorization"] = f"Bearer {token}"
+    proj = seeded["project"]
+    proj.audit_prefixes = ["api/"]
+    proj.auto_approve_prefixes = ["api/"]
+    proj.deploy_env_map = [{"gitlab": "nightly", "qa": "夜间环境"}]
+    svc = System(
+        group_id=seeded["group"].id,
+        gitlab_project_id=proj.gitlab_project_id + 1,
+        path="team/fe-repo",
+        name="fe-repo",
+        code_prefix="FE",
+        default_branch="main",
+        mr_target_branch="main",
+        audit_prefixes=["web/"],
+        auto_approve_prefixes=["web/"],
+        deploy_env_map=[{"gitlab": "nightly", "qa": "夜间环境"}],
+    )
+    db.add(svc)
+    await db.flush()
+
+    now = utcnow()
+    person_id = seeded["person"].id
+    req = Requirement(
+        system_id=proj.id,
+        code=f"REQ-ONE-DEPLOY-{uuid.uuid4().hex[:6]}",
+        title="双仓仅一仓有部署",
+        status="confirmed",
+        req_type="requirement",
+        claimant_id=person_id,
+    )
+    db.add(req)
+    await db.flush()
+    db.add(RequirementDoc(requirement_id=req.id, filename="需求.md", version=1, is_final=True, content=b"x"))
+    db.add_all(
+        [
+            RequirementSystem(requirement_id=req.id, system_id=proj.id, role="primary"),
+            RequirementSystem(requirement_id=req.id, system_id=svc.id, role="related"),
+            DevTask(
+                requirement_id=req.id,
+                system_id=proj.id,
+                code=f"T-APP-{uuid.uuid4().hex[:6]}",
+                status="done",
+                creator_id=person_id,
+                mr_iid=103,
+                merged_at=now - timedelta(hours=2),
+            ),
+            DevTask(
+                requirement_id=req.id,
+                system_id=svc.id,
+                code=f"T-FE-{uuid.uuid4().hex[:6]}",
+                status="done",
+                creator_id=person_id,
+                mr_iid=261,
+                merged_at=now - timedelta(hours=1),
+            ),
+            DeployEvent(
+                system_id=proj.id,
+                gitlab_project_id=proj.gitlab_project_id,
+                environment="nightly",
+                sha="5e290d1",
+                status="success",
+                deployed_at=now - timedelta(minutes=30),
+            ),
+        ]
+    )
+    await db.commit()
+
+    row = next(
+        r
+        for r in (await client.get("/api/workbench", params={"system_id": proj.id})).json()["requirements"]
+        if r["id"] == req.id
+    )
+    by_system = {s["id"]: s for s in row["systems"]}
+    assert [s["id"] for s in row["systems"]] == [proj.id, svc.id]
+    assert all(s["deploy_on"] for s in row["systems"])
+    assert by_system[proj.id]["deploy"]["environment"] == "nightly"
+    assert by_system[proj.id]["deploy"]["sha"] == "5e290d1"
+    # 关联仓没有部署事件：即使顶层汇总有后端部署，该仓自己的 deploy 必须为空
+    assert by_system[svc.id]["deploy"] is None
+    # 顶层字段是任一仓最新部署的汇总（单仓兼容 / Bug 反馈来源），不是给多仓行回退用的
+    assert row["deploy"]["sha"] == "5e290d1"
+    by_task_system = {t["system_id"]: t for t in row["tasks"]}
+    assert by_task_system[proj.id]["outcome"] == "merged"
+    assert by_task_system[svc.id]["outcome"] == "merged"
+
+
 async def test_workbench_rework_serialization(client, db, seeded):
     """返工轮次：rework_round>0 一律输出 rework（state 可空），返工任务的空 system_id 归到主仓。"""
     token, _ = await login_as(client, db, seeded["person"].gitlab_username)

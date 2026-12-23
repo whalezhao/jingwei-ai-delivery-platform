@@ -30,10 +30,12 @@ import {
   showStageSlot,
   stageCards,
   stageCut,
+  stageDeploy,
   stageLinks,
   stageReached,
   stageTransitionLinks,
   sysForkKeys,
+  sysLaneEdges,
   sysStageCards,
   sysStages,
   systemCurrentRound,
@@ -1283,4 +1285,167 @@ test("目标阶段未到达时不产生悬空边，已到达阶段的列级连�
   assert.equal(stageReached({ cards: [], state: "idle" }), false);
   assert.equal(stageReached({ cards: [], state: "ok" }), true);
   assert.equal(stageReached({ cards: [t], state: "idle" }), true);
+});
+
+function laneEnds(r: Req, sys: Sys, tasks: Task[]) {
+  const cards = sysStageCards(tasks, r, sys);
+  const states = sysStages(r, sys, tasks);
+  return new Map(
+    sysForkKeys(sys).map((key) => [
+      key,
+      {
+        cards: cards[key] || [],
+        state: states.find((s) => s.key === key)?.state || ("idle" as const),
+      },
+    ]),
+  );
+}
+
+test("需求34场景：两仓仅后端已部署，前端部署卡不借用后端部署，未部署不连线/已部署才连", () => {
+  const backendDeploy = {
+    environment: "nightly",
+    ref: "release/app",
+    sha: "5e290d1" + "a".repeat(33),
+    status: "success",
+    at: "2026-12-23T09:15:00+00:00",
+    mapped: true,
+  };
+  const backend = makeSys(63, { name: "app", deploy: backendDeploy, deploy_on: true });
+  const frontend = makeSys(59, { name: "fe", deploy: null, deploy_on: true });
+  const backendTask = mergedTask(35, { system_id: 63, mr_iid: 103 });
+  const frontendTask = mergedTask(36, { system_id: 59, mr_iid: 261 });
+  // 后端接口顶层 deploy 是各仓最新部署汇总（这里是后端系统的部署）
+  const r = makeReq([backendTask, frontendTask], {
+    id: 34,
+    systems: [backend, frontend],
+    status: "online",
+    deploy: backendDeploy,
+    deploy_on: true,
+  });
+
+  // 前端行只能看自己的 sys.deploy：后端部署不能错配到前端行
+  assert.equal(stageDeploy(r, frontend), null);
+  assert.equal(stageDeploy(r, backend)?.sha, backendDeploy.sha);
+  assert.equal(sysStages(r, frontend, [frontendTask]).find((s) => s.key === "deploy")?.state, "idle");
+  assert.equal(sysStages(r, backend, [backendTask]).find((s) => s.key === "deploy")?.state, "ok");
+
+  // 前端仓未部署：合入→部署不画悬空线，即使共享测试已到达也不能从空部署节点拉线到测试
+  const frontEdges = sysLaneEdges(frontend, laneEnds(r, frontend, [frontendTask]), {
+    testReached: true,
+    testState: "ok",
+  });
+  assert.equal(frontEdges.some((e) => e.to === "deploy"), false);
+  assert.equal(frontEdges.some((e) => e.from === "deploy"), false);
+  assert.deepEqual(
+    stageTransitionLinks(
+      { kind: "stage", key: "merge", state: "ok", cards: [frontendTask] },
+      { kind: "stage", key: "deploy", state: "idle", cards: [] },
+    ),
+    [],
+  );
+
+  // 后端仓已部署：合入末卡 → 部署一条绿色边，再汇入共享测试
+  const backEdges = sysLaneEdges(backend, laneEnds(r, backend, [backendTask]), {
+    testReached: true,
+    testState: "ok",
+  });
+  const mergeToDeploy = backEdges.find((e) => e.from === "merge" && e.to === "deploy");
+  assert.deepEqual(mergeToDeploy, {
+    from: "merge",
+    to: "deploy",
+    taskId: 35,
+    state: "ok",
+    fromCard: true,
+    toCard: false,
+  });
+  const deployToTest = backEdges.find((e) => e.from === "deploy" && e.to === "test");
+  assert.ok(deployToTest);
+  assert.equal(deployToTest.state, "ok");
+  assert.equal(deployToTest.fromCard, false);
+
+  // 前端仓后来也部署了：部署卡切到自己的部署，合入卡 → 部署连线出现
+  const frontendDeploy = {
+    environment: "nightly",
+    ref: "release/fe",
+    sha: "9f8e7d6",
+    status: "success",
+    at: "2026-12-23T10:30:00+00:00",
+    mapped: true,
+  };
+  const frontendDeployed = makeSys(59, { name: "fe", deploy: frontendDeploy, deploy_on: true });
+  const rDeployed = { ...r, systems: [backend, frontendDeployed], deploy: frontendDeploy };
+  assert.equal(stageDeploy(rDeployed, frontendDeployed)?.sha, frontendDeploy.sha);
+  assert.equal(
+    sysStages(rDeployed, frontendDeployed, [frontendTask]).find((s) => s.key === "deploy")?.state,
+    "ok",
+  );
+  const deployedEdges = sysLaneEdges(
+    frontendDeployed,
+    laneEnds(rDeployed, frontendDeployed, [frontendTask]),
+    { testReached: true, testState: "ok" },
+  );
+  assert.deepEqual(
+    deployedEdges.find((e) => e.from === "merge" && e.to === "deploy"),
+    {
+      from: "merge",
+      to: "deploy",
+      taskId: 36,
+      state: "ok",
+      fromCard: true,
+      toCard: false,
+    },
+  );
+  assert.ok(deployedEdges.some((e) => e.from === "deploy" && e.to === "test"));
+});
+
+test("单仓需求部署卡与连线保持原行为：顶层/系统 deploy 生效，未部署不连，已部署从合入连到部署", () => {
+  const deploy = {
+    environment: "test",
+    ref: "main",
+    sha: "abc12345",
+    status: "success",
+    at: "2026-12-23T08:00:00+00:00",
+    mapped: true,
+  };
+  const sys = makeSys(1, { deploy });
+  const task = mergedTask(1, { system_id: 1, mr_iid: 61 });
+  const r = makeReq([task], { systems: [sys], status: "online", deploy, deploy_on: true });
+
+  assert.equal(stageDeploy(r, sys)?.sha, deploy.sha);
+  assert.equal(stageDeploy(r, undefined)?.sha, deploy.sha);
+  assert.equal(sysStages(r, sys, [task]).find((s) => s.key === "deploy")?.state, "ok");
+
+  // 旧接口未下发 systems 时 reqSystems 兜底合成系统，部署仍取顶层 req.deploy
+  const legacy = makeReq([task], { status: "online", deploy, deploy_on: true });
+  assert.equal(reqSystems(legacy).length, 1);
+  assert.equal(stageDeploy(legacy, reqSystems(legacy)[0])?.sha, deploy.sha);
+  assert.equal(stageDeploy(legacy, undefined)?.sha, deploy.sha);
+
+  const links = stageTransitionLinks(
+    { kind: "stage", key: "merge", state: "ok", cards: [task] },
+    { kind: "stage", key: "deploy", state: "ok", cards: [] },
+  );
+  assert.deepEqual(links, [{ taskId: 1, state: "ok", fromCard: true, toCard: false }]);
+
+  // 单仓未部署：部署卡无事件，合入→部署不画悬空线
+  const notDeployedSys = makeSys(1, { deploy: null });
+  const pending = makeReq([task], {
+    systems: [notDeployedSys],
+    status: "online",
+    deploy: null,
+    deploy_on: true,
+  });
+  assert.equal(stageDeploy(pending, notDeployedSys), null);
+  assert.equal(stageDeploy(pending, undefined), null);
+  assert.equal(
+    sysStages(pending, notDeployedSys, [task]).find((s) => s.key === "deploy")?.state,
+    "idle",
+  );
+  assert.deepEqual(
+    stageTransitionLinks(
+      { kind: "stage", key: "merge", state: "ok", cards: [task] },
+      { kind: "stage", key: "deploy", state: "idle", cards: [] },
+    ),
+    [],
+  );
 });

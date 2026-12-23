@@ -29,7 +29,6 @@ import {
   historicalFlowTasks,
   isCancelledTask,
   isMultiRepo,
-  lastLinkableTask,
   normalizeReq,
   latestPlanReview,
   latestReworkRound,
@@ -45,12 +44,12 @@ import {
   rowSysStageCards,
   showStageSlot,
   stageCut,
-  stageLinks,
+  stageDeploy,
   stageReached,
   stageTransitionLinks,
   sysForkKeys,
+  sysLaneEdges,
   sysStages,
-  tailStageLinks,
   taskLaneStage,
   taskSys,
   taskSysId,
@@ -859,7 +858,7 @@ function StageCard({
   }
 
   if (stage === "deploy") {
-    const dep = sys?.deploy ?? req.deploy;
+    const dep = stageDeploy(req, sys);
     const raw = (dep?.status || "").toLowerCase();
     const failed = ["failed", "error", "canceled"].includes(raw);
     const live = ["running", "pending", "created", "in_progress"].includes(raw);
@@ -1731,62 +1730,41 @@ function multiRowEdges(row: Draft[]): any[] {
   }
   for (const { sys, lanes } of sysLanes.values()) {
     const active = sysForkKeys(sys).filter((k) => lanes.has(k) && byKey.has(k));
-    for (let i = 0; i < active.length - 1; i++) {
-      const ka = active[i];
-      const kb = active[i + 1];
-      const da = byKey.get(ka)!;
-      const db = byKey.get(kb)!;
-      const la = lanes.get(ka)!;
-      const lb = lanes.get(kb)!;
-      const laCards = rowLinkableTasks(la.cards, historical);
-      const lbCards = rowLinkableTasks(lb.cards, historical);
-      const links =
-        kb === "deploy"
-          ? tailStageLinks({ cards: laCards, state: la.state }, { cards: lbCards, state: lb.state })
-          : stageLinks({ cards: laCards, state: la.state }, { cards: lbCards, state: lb.state });
-      for (const link of links) {
-        // 目标仓该阶段未到达（空槽/占位）时不画悬空边
-        if (!link.toCard && !stageReached({ cards: lb.cards, state: lb.state })) continue;
-        const sourcePort = link.fromCard ? `out-${link.taskId}` : `out-lane-${sys.id}`;
-        const targetPort = link.toCard ? `in-${link.taskId}` : `in-lane-${sys.id}`;
-        const tag = link.taskId != null ? `s${sys.id}-t${link.taskId}` : `s${sys.id}-l`;
-        push(da, db, link.state, sourcePort, targetPort, tag);
-      }
-    }
     const lastKey = active[active.length - 1];
-    if (!lastKey || historical) continue;
-    const lastDraft = byKey.get(lastKey)!;
-    const lastLane = lanes.get(lastKey)!;
-    const lastIdx = row.indexOf(lastDraft);
-    const nextShared = row
-      .slice(lastIdx + 1)
-      .find((d) => d.datum.kind === "stage" && (d.datum as FlowStage).key === "test");
-    if (!nextShared) continue;
-    const nextSharedReached =
-      nextShared.datum.kind === "stage" &&
-      stageReached({ cards: nextShared.datum.cards, state: nextShared.datum.state });
-    if (!nextSharedReached) continue;
-    if (lastKey !== "deploy") {
-      const lastTask = lastLinkableTask(lastLane.cards);
-      if (!lastTask) continue; // 无最新有效末卡不接后续阶段
-      push(
-        lastDraft,
-        nextShared,
-        flowCls(lastTask),
-        `out-${lastTask.id}`,
-        "in",
-        `s${sys.id}-t${lastTask.id}`,
-      );
-    } else {
-      const taskKeys = sysForkKeys(sys).filter((k) => k !== "deploy" && lanes.has(k) && byKey.has(k));
-      const terminalKey = taskKeys[taskKeys.length - 1];
-      const terminalTask = terminalKey
-        ? lastLinkableTask(lanes.get(terminalKey)!.cards)
+    const lastDraft = lastKey ? byKey.get(lastKey) : undefined;
+    const lastIdx = lastDraft ? row.indexOf(lastDraft) : -1;
+    const nextShared =
+      lastIdx >= 0
+        ? row
+            .slice(lastIdx + 1)
+            .find((d) => d.datum.kind === "stage" && (d.datum as FlowStage).key === "test")
         : undefined;
-      if (!terminalTask) continue; // 上游无最新有效末卡不接后续阶段
-      const nextState =
-        nextShared.datum.kind === "stage" ? (nextShared.datum as FlowStage).state : "idle";
-      push(lastDraft, nextShared, nextState, `out-lane-${sys.id}`, "in", `s${sys.id}-l`);
+    const nextSharedReached =
+      nextShared?.datum.kind === "stage" &&
+      stageReached({ cards: nextShared.datum.cards, state: nextShared.datum.state });
+    const nextSharedState =
+      nextShared?.datum.kind === "stage" ? (nextShared.datum as FlowStage).state : "idle";
+    const laneEnds = new Map(
+      [...lanes.entries()].map(([key, lane]) => [key, { cards: lane.cards, state: lane.state }]),
+    );
+    for (const link of sysLaneEdges(sys, laneEnds, {
+      historical,
+      testReached: !!nextSharedReached,
+      testState: nextSharedState,
+    })) {
+      const da = byKey.get(link.from);
+      if (!da) continue;
+      const db = link.to === "test" ? nextShared : byKey.get(link.to);
+      if (!db) continue;
+      const sourcePort = link.fromCard ? `out-${link.taskId}` : `out-lane-${sys.id}`;
+      const targetPort =
+        link.to === "test"
+          ? "in"
+          : link.toCard
+            ? `in-${link.taskId}`
+            : `in-lane-${sys.id}`;
+      const tag = link.taskId != null ? `s${sys.id}-t${link.taskId}` : `s${sys.id}-l`;
+      push(da, db, link.state, sourcePort, targetPort, tag);
     }
   }
   return edges;

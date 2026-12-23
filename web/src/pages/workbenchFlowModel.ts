@@ -611,6 +611,17 @@ export function isMultiRepo(r: Req): boolean {
   return reqSystems(r).length > 1;
 }
 
+/**
+ * 阶段卡展示的部署事件：
+ * - 多仓需求每个系统行只认自己的 deploy，未部署就是 null，绝不回退到顶层 req.deploy
+ *   （顶层是任一仓的最新部署汇总，回退会把别仓的部署显示到未部署仓上）；
+ * - 单仓需求保持原行为：优先系统自己的 deploy，旧接口没有 systems 时回退顶层 req.deploy。
+ */
+export function stageDeploy(r: Req, sys?: Sys): SysDeploy | null {
+  if (isMultiRepo(r)) return sys?.deploy ?? null;
+  return sys?.deploy ?? r?.deploy ?? null;
+}
+
 /** 工作台实际展示的关联仓：定稿后 no_change 仓即使有历史任务也隐藏；其余定稿后或已有任务时，
  *  只留有任务或方案标为 change 的仓；定稿前且无任务保持全部关联仓（返工行只留本轮有任务的仓）。 */
 export function visibleSystems(r: Req, tasks: Task[] = r?.tasks, tasksOnly = false): Sys[] {
@@ -1041,6 +1052,72 @@ export function stageLinks(
   // 两侧都无有效卡：只保留已到达阶段的列级连线
   if (!targetReached) return [];
   return [{ state: target?.state ?? "idle", fromCard: false, toCard: false }];
+}
+
+export interface SysLaneEdge extends StageLink {
+  from: NodeKey;
+  /** 同仓下一阶段，或共享测试节点（"test"） */
+  to: NodeKey;
+}
+
+/**
+ * 多仓某仓子行的连线（纯函数）：
+ * - 同仓相邻阶段串联：进入 deploy 时只从合入末卡连一条，目标阶段未到达（idle 占位）不画悬空边；
+ * - 末阶段汇入共享测试节点：末阶段是 deploy 但该仓尚未部署（deploy 未到达）时不产生出边，
+ *   避免未部署仓凭空拉一条线到测试；部署到达后从上游合入末卡接出（无有效末卡仍断开）。
+ */
+export function sysLaneEdges(
+  sys: Sys,
+  lanes: Map<NodeKey, { cards: Task[]; state: St }>,
+  opts: { historical?: boolean; testReached?: boolean; testState?: St } = {},
+): SysLaneEdge[] {
+  const edges: SysLaneEdge[] = [];
+  const historical = !!opts.historical;
+  const active = sysForkKeys(sys).filter((key) => lanes.has(key));
+  for (let i = 0; i < active.length - 1; i++) {
+    const from = active[i];
+    const to = active[i + 1];
+    const la = lanes.get(from)!;
+    const lb = lanes.get(to)!;
+    const laCards = rowLinkableTasks(la.cards, historical);
+    const lbCards = rowLinkableTasks(lb.cards, historical);
+    const source = { cards: laCards, state: la.state };
+    const target = { cards: lbCards, state: lb.state };
+    const links = to === "deploy" ? tailStageLinks(source, target) : stageLinks(source, target);
+    for (const link of links) {
+      if (!link.toCard && !stageReached({ cards: lb.cards, state: lb.state })) continue;
+      edges.push({ from, to, ...link });
+    }
+  }
+  const lastKey = active[active.length - 1];
+  if (!lastKey || historical || !opts.testReached) return edges;
+  const lastLane = lanes.get(lastKey)!;
+  if (lastKey !== "deploy") {
+    const lastTask = lastLinkableTask(lastLane.cards);
+    if (!lastTask) return edges; // 无最新有效末卡不接后续阶段
+    edges.push({
+      from: lastKey,
+      to: "test",
+      taskId: lastTask.id,
+      state: flowCls(lastTask),
+      fromCard: true,
+      toCard: false,
+    });
+    return edges;
+  }
+  if (!stageReached({ cards: lastLane.cards, state: lastLane.state })) return edges;
+  const taskKeys = sysForkKeys(sys).filter((key) => key !== "deploy" && lanes.has(key));
+  const terminalKey = taskKeys[taskKeys.length - 1];
+  const terminalTask = terminalKey ? lastLinkableTask(lanes.get(terminalKey)!.cards) : undefined;
+  if (!terminalTask) return edges; // 上游无最新有效末卡不接后续阶段
+  edges.push({
+    from: lastKey,
+    to: "test",
+    state: opts.testState ?? "idle",
+    fromCard: false,
+    toCard: false,
+  });
+  return edges;
 }
 
 export interface StageFlowRef {
