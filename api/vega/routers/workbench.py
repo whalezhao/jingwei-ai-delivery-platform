@@ -152,7 +152,8 @@ async def _qa_test_summaries(db: AsyncSession, req_ids: list[int]) -> dict[int, 
         return {}
     sql = text(
         """
-        SELECT t.requirement_id, b.task_id, b.environment_name, b.created_at,
+        SELECT t.requirement_id, t.id AS task_id, b.id AS batch_id,
+               b.environment_name, b.created_at,
                (SELECT COUNT(*) FROM qa_task_cases c WHERE c.task_id = b.task_id) AS case_count,
                r.status, r.total, r.passed, r.failed, r.failure_kind,
                r.started_at, r.ended_at
@@ -175,7 +176,8 @@ async def _qa_test_summaries(db: AsyncSession, req_ids: list[int]) -> dict[int, 
     buckets: dict[int, dict] = {}
     for (
         rid,
-        _task_id,
+        task_id,
+        batch_id,
         env,
         batch_created,
         case_count,
@@ -190,6 +192,8 @@ async def _qa_test_summaries(db: AsyncSession, req_ids: list[int]) -> dict[int, 
         b = buckets.get(rid)
         if b is None:
             b = {
+                "task_id": task_id,
+                "batch_id": batch_id,
                 "statuses": [],
                 "total": 0,
                 "passed": 0,
@@ -228,6 +232,8 @@ async def _qa_test_summaries(db: AsyncSession, req_ids: list[int]) -> dict[int, 
             "status": _qa_derive_status(
                 statuses, b["failed"] - b["excluded_failed"], b["excluded_runs"]
             ),
+            "task_id": str(b["task_id"]) if b["task_id"] is not None else None,
+            "batch_id": str(b["batch_id"]) if b["batch_id"] is not None else None,
             "total": total,
             "passed": b["passed"],
             "failed": b["failed"],

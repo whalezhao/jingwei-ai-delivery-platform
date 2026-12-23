@@ -894,6 +894,8 @@ async def test_workbench_stage_card_fields(client, db, seeded):
     assert row["created_at"]
 
     # QA 汇总
+    assert row["test"]["task_id"] == f"tt-{uid}"
+    assert row["test"]["batch_id"] == f"b-{uid}"
     assert row["test"]["status"] == "completed_with_failures"
     assert row["test"]["total"] == 5 and row["test"]["passed"] == 4 and row["test"]["failed"] == 1
     assert row["test"]["not_run"] == 0 and row["test"]["environment"] == "测试环境"
