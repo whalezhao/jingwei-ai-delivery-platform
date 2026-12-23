@@ -1303,7 +1303,10 @@ function NodeBody({ datum, ctx }: { datum: FlowDatum; ctx: FlowCtx }) {
                       <i
                         className={`wb-vlink ${lane.expert ? lane.state : "idle"}`}
                         style={lane.expert ? undefined : { visibility: "hidden" }}
-                      />
+                        aria-hidden
+                      >
+                        <span className="wb-vlink-dash" />
+                      </i>
                     </>
                   )}
                   {lane.cards.length ? (
@@ -1344,7 +1347,10 @@ function NodeBody({ datum, ctx }: { datum: FlowDatum; ctx: FlowCtx }) {
           <i
             className={`wb-vlink ${expert ? state : "idle"}`}
             style={expert ? undefined : { visibility: "hidden" }}
-          />
+            aria-hidden
+          >
+            <span className="wb-vlink-dash" />
+          </i>
         </>
       ) : null}
       {cards.length ? (
@@ -1916,7 +1922,7 @@ function layout(
           // 目标阶段未到达（idle 空槽/占位）时不画悬空边；单仓/多仓同一规则
           if (!link.toCard && !stageReached(targetRef)) return;
           edges.push({
-            // 任务/状态进 id：对应关系或状态一变就重建边，蚂蚁线动画才会重启
+            // 任务/状态进 id：对应关系或状态一变就重建边，虚线样式跟着刷新
             id: `e-${prev.id}-${d.id}-${link.taskId ?? "stage"}-${link.state}`,
             source: prev.id,
             target: d.id,
@@ -2271,7 +2277,7 @@ export default function WorkbenchFlow({
     let detachPan: (() => void) | undefined;
     let hintTimer: number | undefined;
     (async () => {
-      const [{ Graph, ExtensionCategory, register, Line }, { ReactNode }] = await Promise.all([
+      const [{ Graph, ExtensionCategory, register }, { ReactNode }] = await Promise.all([
         import("@antv/g6"),
         import("@antv/g6-extension-react"),
       ]);
@@ -2280,21 +2286,6 @@ export default function WorkbenchFlow({
       if (!registered) {
         registered = true;
         register(ExtensionCategory.NODE, "workbench-node", ReactNode);
-
-        class FlowEdge extends Line {
-          onCreate() {
-            // 元素属性里只有 style，状态靠 style.wbState 带进来
-            const state = (this as any).attributes?.wbState;
-            if (state !== "live" && state !== "bad") return;
-            if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-            // lineDashOffset 变小，虚线才沿路径向前走（变大就退回去了）；-16 = 两个周期，循环无跳变
-            (this as any).shapeMap?.key?.animate?.(
-              [{ lineDashOffset: 0 }, { lineDashOffset: -16 }],
-              { duration: 700, iterations: Infinity },
-            );
-          }
-        }
-        register(ExtensionCategory.EDGE, "workbench-edge", FlowEdge);
       }
 
       const graph = new Graph({
@@ -2303,6 +2294,9 @@ export default function WorkbenchFlow({
         height: built.height,
         data: { nodes: [], edges: [] },
         zoomRange: [0.2, 2],
+        // G6 默认分 background/main/label/transient 四层画布，每层都跑一条常驻 rAF 渲染循环；
+        // 这里只画节点/连线，合并成单层可省 3 份整幅画布显存与合成层
+        canvas: { enableMultiLayer: false },
         node: {
           // 泳道底用内置 rect，其余走 React 节点；G6 的类型以这里为准，datum.type 会被忽略
           type: (d: any) => (d.data?.kind === "lane" ? "rect" : "workbench-node"),
@@ -2376,9 +2370,10 @@ export default function WorkbenchFlow({
           },
         },
         edge: {
+          // 连线保持静态虚线：G6 画布一旦有常驻属性动画就会每帧整幅重绘，静置时也持续吃 GPU
           // 返工回路 / Bug 反馈链用折线走两行之间的空隙：直连会把中间的卡片划穿
           type: (d: any) =>
-            d.data?.state === "rework" || d.data?.state === "bug" ? "polyline" : "workbench-edge",
+            d.data?.state === "rework" || d.data?.state === "bug" ? "polyline" : "line",
           style: (d: any) => {
             const state = (d.data?.state as string) || "idle";
             if (state === "rework") {
@@ -2409,7 +2404,6 @@ export default function WorkbenchFlow({
                 labelBackgroundFill: "#f5f3ff",
                 labelBackgroundRadius: 4,
                 labelPadding: [2, 6],
-                wbState: "bug",
               };
             }
             return {
@@ -2420,7 +2414,6 @@ export default function WorkbenchFlow({
               endArrow: true,
               endArrowType: "triangle",
               endArrowSize: 8,
-              wbState: state,
             };
           },
         },

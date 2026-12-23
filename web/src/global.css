@@ -632,10 +632,20 @@ body {
   padding: 1px 8px;
 }
 .wb-live-chip i {
+  position: relative;
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--success);
+}
+.wb-live-chip i::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--success);
+  opacity: 0;
+  pointer-events: none;
   animation: wb-pulse 1.6s ease-in-out infinite;
 }
 /* 表头下沿：与侧栏「经线」同一种渐隐细线 */
@@ -689,9 +699,8 @@ body {
   padding: 3px;
   border: 1px solid rgba(20, 23, 28, 0.12);
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.92);
+  background: #fff;
   box-shadow: 0 6px 18px rgba(20, 23, 28, 0.08);
-  backdrop-filter: blur(6px);
 }
 .wb-zoom button {
   min-width: 28px;
@@ -970,6 +979,22 @@ body {
   margin: 3px 0;
   align-self: center;
   color: rgba(20, 23, 28, 0.2);
+}
+/* 虚线走独立裁剪层：只动 transform，避免每帧重绘 background-position */
+.wb-vlink-dash {
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: hidden;
+  pointer-events: none;
+}
+.wb-vlink-dash::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: -6px;
+  bottom: -6px;
+  width: 1px;
   background-image: repeating-linear-gradient(180deg, currentColor 0 3px, transparent 3px 6px);
   background-size: 1px 6px;
 }
@@ -990,14 +1015,16 @@ body {
 }
 .wb-vlink.live {
   color: rgba(43, 74, 203, 0.5);
-  animation: wb-flow-v 0.7s linear infinite;
 }
 .wb-vlink.bad {
   color: rgba(194, 57, 52, 0.5);
+}
+.wb-vlink.live .wb-vlink-dash::before,
+.wb-vlink.bad .wb-vlink-dash::before {
   animation: wb-flow-v 0.7s linear infinite;
 }
 @keyframes wb-flow-v {
-  to { background-position-y: 6px; }
+  to { transform: translateY(6px); }
 }
 /* 任务卡并进阶段节点：同一阶段的多个任务纵向排列 */
 .wb-cards {
@@ -1132,8 +1159,14 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .wb-vlink {
+  .wb-vlink-dash::before {
     animation: none;
+  }
+  .wb-live-chip i::after,
+  .wb-dot.live::after,
+  .sess-live::after {
+    animation: none;
+    opacity: 0;
   }
 }
 
@@ -1259,7 +1292,17 @@ a.wb-chip:hover {
 }
 .wb-dot.idle { background: rgba(20, 23, 28, 0.22); }
 .wb-dot.live {
+  position: relative;
   background: var(--accent);
+}
+.wb-dot.live::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0;
+  pointer-events: none;
   animation: wb-pulse 1.6s ease-in-out infinite;
 }
 .wb-dot.ok { background: var(--success); }
@@ -1268,9 +1311,9 @@ a.wb-chip:hover {
   animation: wb-blink 1.1s ease-in-out infinite;
 }
 @keyframes wb-pulse {
-  0% { box-shadow: 0 0 0 0 rgba(43, 74, 203, 0.35); }
-  70% { box-shadow: 0 0 0 7px rgba(43, 74, 203, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(43, 74, 203, 0); }
+  0% { transform: scale(1); opacity: 0.35; }
+  70% { transform: scale(2.6); opacity: 0; }
+  100% { transform: scale(2.6); opacity: 0; }
 }
 
 /* ---------- 阶段卡 CardShell ---------- */
@@ -2334,10 +2377,20 @@ a.wb-chip.live:hover {
   color: var(--primary);
 }
 .sess-live {
+  position: relative;
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--accent);
+}
+.sess-live::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0;
+  pointer-events: none;
   animation: wb-pulse 1.4s ease-in-out infinite;
 }
 /* L 形树连线：竖线挂在分支左侧，横线指向子行 */

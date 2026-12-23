@@ -5,17 +5,22 @@
  * 按需加载，避免打进首屏包。情绪由 ball.ts 总线驱动；悬停、失焦、久坐这里自己管。
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { flashBall, useBallEmotion } from "../ball";
 import { useAnimatedSidebar } from "./motion/animated-sidebar";
 
 type Engine = {
+  setActive(on: boolean): void;
   setEmotion(id: string): boolean;
   setGaze(x: number, y: number): void;
   spin(): void;
   burst(count?: number): void;
   destroy(): void;
 };
+
+const reduceMotion = () =>
+  typeof window.matchMedia === "function" &&
+  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 let loading: Promise<{ create: (el: Element, opts?: Record<string, unknown>) => Engine }> | null =
   null;
@@ -52,6 +57,30 @@ export default function GrokBall() {
   const [blurred, setBlurred] = useState(false);
   const [idle, setIdle] = useState<string | null>(null);
   const hoverTimer = useRef<number | undefined>(undefined);
+  const hoverRef = useRef(false);
+  const offTimer = useRef<number | undefined>(undefined);
+
+  /**
+   * 表情球默认静置（只渲染静帧）：引擎每帧都会改写 SVG 的 transform / d 等属性，
+   * 常驻 rAF 会让浏览器持续布局+重绘，静置 GPU 占用明显偏高。
+   * 只在唤醒期间（悬停、点击反馈等）启动 rAF，结束后停回静帧。
+   */
+  const wake = useCallback((ms?: number) => {
+    if (reduceMotion()) return;
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setActive(true);
+    if (offTimer.current !== undefined) {
+      window.clearTimeout(offTimer.current);
+      offTimer.current = undefined;
+    }
+    if (ms !== undefined) {
+      offTimer.current = window.setTimeout(() => {
+        offTimer.current = undefined;
+        if (!hoverRef.current) engineRef.current?.setActive(false);
+      }, ms);
+    }
+  }, []);
 
   const size = state === "collapsed" ? 36 : 112;
   const shown = hover ?? (blurred ? "06" : null) ?? idle ?? emotion;
@@ -65,20 +94,34 @@ export default function GrokBall() {
           emotion: "02",
           label: "AI",
           eyeScale: 1.15,
+          autostart: false, // 静置不跑 rAF，见 wake()
         });
         flashBall("05", 2500); // 加载苏醒
+        wake(2600); // 苏醒动画播完即停
       })
       .catch(() => {});
     return () => {
       dead = true;
+      window.clearTimeout(hoverTimer.current);
+      window.clearTimeout(offTimer.current);
       engineRef.current?.destroy();
       engineRef.current = null;
     };
-  }, []);
+  }, [wake]);
 
   useEffect(() => {
     engineRef.current?.setEmotion(shown);
   }, [shown]);
+
+  // 标签页不可见时停掉唤醒动画，回来若仍在悬停再继续
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) engineRef.current?.setActive(false);
+      else if (hoverRef.current) wake();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [wake]);
 
   // 眼神跟随光标
   useEffect(() => {
@@ -139,18 +182,23 @@ export default function GrokBall() {
   }, []);
 
   const enter = () => {
+    hoverRef.current = true;
+    wake();
     setHover("03"); // 好奇
     window.clearTimeout(hoverTimer.current);
     hoverTimer.current = window.setTimeout(() => setHover("14"), 2000); // 盯久了害羞
   };
   const leave = () => {
+    hoverRef.current = false;
     window.clearTimeout(hoverTimer.current);
     setHover(null);
+    if (offTimer.current === undefined) engineRef.current?.setActive(false);
   };
   const click = () => {
     window.clearTimeout(hoverTimer.current);
     setHover(null);
     flashBall("07", 2200); // 抖动唤醒
+    wake(2600);
     engineRef.current?.spin();
     engineRef.current?.burst(12);
   };
