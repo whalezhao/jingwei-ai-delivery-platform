@@ -1392,29 +1392,6 @@ a.wb-chip:hover {
 .wb-lane .wb-stage {
   padding: 8px 8px 8px 11px;
 }
-/* 弱化占位卡：未开始/不适用/未启用/未上线等，虚线边框与灰化文字区分于真实阶段卡 */
-.wb-stage.wb-placeholder {
-  cursor: default;
-  background: rgba(20, 23, 28, 0.018);
-  border-style: dashed;
-  border-color: rgba(20, 23, 28, 0.14);
-}
-.wb-stage.wb-placeholder:hover {
-  border-color: rgba(20, 23, 28, 0.14);
-}
-.wb-stage.wb-placeholder::before {
-  opacity: 0.32;
-}
-.wb-stage.wb-placeholder .wb-stage-icon {
-  opacity: 0.55;
-}
-.wb-stage.wb-placeholder .wb-stage-main {
-  color: var(--muted);
-  font-weight: 500;
-}
-.wb-stage.wb-placeholder .wb-stage-badge {
-  opacity: 0.82;
-}
 .wb-rework-card {
   cursor: pointer;
 }

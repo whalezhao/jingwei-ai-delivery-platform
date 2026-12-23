@@ -160,8 +160,21 @@ export type NodeKey =
   | "ci"
   | "merge"
   | "deploy"
-  | "test"
-  | "notify";
+  | "test";
+/** 任务收尾哨兵：无评审/无合入时任务停在 notify（不占泳道列，卡停在该仓最后一个任务阶段）。 */
+export type TaskStageKey = NodeKey | "notify";
+/** 泳道图固定阶段列：始终全部显示，不随需求集合增删。 */
+export const LANE_ORDER: NodeKey[] = [
+  "doc",
+  "plan",
+  "plan_review",
+  "dev",
+  "review",
+  "ci",
+  "merge",
+  "deploy",
+  "test",
+];
 export type St = "ok" | "live" | "idle" | "bad";
 
 export function asRecord(value: unknown): Record<string, any> {
@@ -450,88 +463,12 @@ export function normalizeReq(raw: unknown): Req {
 }
 
 /** 任务卡能停靠的阶段（部署/测试是需求级节点，不挂任务卡） */
-export const TASK_STAGE_KEYS: NodeKey[] = ["dev", "review", "ci", "merge", "notify"];
-
-/** 泳道固定列顺序：单仓/多仓/返工行共享同一套列。 */
-export const LANE_ORDER: NodeKey[] = [
-  "doc",
-  "plan",
-  "plan_review",
-  "dev",
-  "review",
-  "ci",
-  "merge",
-  "deploy",
-  "test",
-  "notify",
-];
-
-/** 当前可见需求里至少有一个适用的阶段列才显示；整列都不适用时隐藏，避免整列空白。 */
-export function visibleLaneKeys(reqs: Req[]): NodeKey[] {
-  const needed = new Set<NodeKey>();
-  for (const r of asArray<Req>(reqs)) {
-    if (!r) continue;
-    for (const k of nodeKeys(r)) needed.add(k);
-  }
-  if (!needed.size) return [...LANE_ORDER];
-  return LANE_ORDER.filter((k) => needed.has(k));
-}
-
-/** 某行某列单元格应展示的类型：真实阶段卡 / 未开始 / 不适用 / 未启用 / 未上线 / 旧轮次 / 返工占位。 */
-export type StageCellReason =
-  | "reached"
-  | "unreached"
-  | "not_applicable"
-  | "disabled"
-  | "not_online"
-  | "superseded"
-  | "rework";
-
-export interface StageCellOpts {
-  /** 该行试用的阶段（默认 nodeKeys(r)）；多仓行传入该行视角的 nodeKeys(view)。 */
-  keys?: NodeKey[];
-  /** 该行可见阶段的最远下标（来自 stageCut / multiStageCut）；缺省表示不按截断判断。 */
-  cut?: number;
-  rowRound?: number;
-  latestRound?: number;
-  reworkRound?: number | null;
-}
-
-/**
- * 行内单元格分类（纯函数）：
- * - 不在适用阶段内 → 明确的不适用/未启用/未上线占位，不再留空白格；
- * - 返工行的定稿/方案评审列 → 返工占位（定稿不重做、评审结论在返工卡上）；
- * - 旧轮次行的后续阶段 → 归最新轮次占位；
- * - 适用但尚未到达（cut 之后）→ 未开始占位（不显示进行中/待开始等假运行态）；
- * - 其余 → 真实阶段卡。
- */
-export function stageCellReason(r: Req, key: NodeKey, opts: StageCellOpts = {}): StageCellReason {
-  const keys = opts.keys ?? nodeKeys(r);
-  const idx = keys.indexOf(key);
-  if (idx < 0) {
-    if (key === "doc") return "not_applicable";
-    if (key === "test") return "not_online";
-    if (key === "review" || key === "ci" || key === "merge" || key === "deploy") return "disabled";
-    return "not_applicable";
-  }
-  if (opts.reworkRound != null && (key === "doc" || key === "plan_review")) return "rework";
-  const rowRound = opts.rowRound ?? 0;
-  const latestRound = opts.latestRound ?? latestReworkRound(r);
-  if (!rowHasStage(key, rowRound, latestRound)) return "superseded";
-  if (opts.cut != null && idx > opts.cut) return "unreached";
-  return "reached";
-}
-
-/** 多仓分叉列里单个仓子行的单元格分类：该仓未启用本阶段 → disabled；已到达 → reached；否则未开始。 */
-export function laneCellReason(
-  sys: Sys,
-  key: NodeKey,
-  state: St,
-  cards: Task[],
-): StageCellReason {
-  if (!sysForkKeys(sys).includes(key)) return "disabled";
-  if (asArray(cards).length > 0 || state !== "idle") return "reached";
-  return "unreached";
+export const TASK_STAGE_KEYS: NodeKey[] = ["dev", "review", "ci", "merge"];
+/** 任务阶段列（开发/评审/CI/自动合并）未到达且无卡片时只留空槽，不画占位卡 */
+export const TASK_COLUMN_KEYS: NodeKey[] = ["dev", "review", "ci", "merge"];
+export function showStageSlot(stage: NodeKey, state: St, cards: Task[]): boolean {
+  if (asArray(cards).length > 0) return true;
+  return !(TASK_COLUMN_KEYS.includes(stage) && state === "idle");
 }
 
 /** 连线与圆点的动效档位：bad 红闪 / ok 绿实线 / live 蓝虚线流动 / idle 灰静态 */
@@ -722,17 +659,16 @@ export function nodeKeys(r: Req): NodeKey[] {
     if (r?.deploy_on) keys.push("deploy");
   }
   if (r?.status === "online") keys.push("test");
-  keys.push("notify");
   return keys;
 }
 
-/** 任务当前所处阶段；终态任务停在收尾（合入/通知）或它失败的那一段。
+/** 任务当前所处阶段；终态任务停在收尾（合入或 notify 哨兵）或它失败的那一段。
  *  多仓时按任务所属仓的 review_on/merge_on 判定。 */
-export function taskStage(task: Task, r: Req, sys?: Sys): NodeKey {
+export function taskStage(task: Task, r: Req, sys?: Sys): TaskStageKey {
   if (!task) return "dev";
   const reviewOn = sys ? sys.review_on : r?.review_on;
   const mergeOn = sys ? sys.merge_on : r?.merge_on;
-  const last: NodeKey = reviewOn && mergeOn ? "merge" : "notify";
+  const last: TaskStageKey = reviewOn && mergeOn ? "merge" : "notify";
   if (task.outcome === "merged" || task.outcome === "closed") return last;
   if (task.outcome === "failed" || task.status === "failed") {
     if (typeof task.mr?.gate === "string" && task.mr.gate.startsWith("ci:")) return "ci";
@@ -758,7 +694,11 @@ export function reqStages(r: Req): { key: NodeKey; state: St }[] {
   if (r?.req_type !== "bug") state.doc = "ok";
   const open = asArray<Task>(r?.tasks).filter((task) => !task.outcome && task.status !== "failed");
   if (r?.plan_final && open.length) {
-    const at = (task: Task) => keys.indexOf(taskStage(task, r));
+    // notify 哨兵表示任务链已走完，映射到末尾之后：所有已配置阶段都算完成
+    const at = (task: Task) => {
+      const st = taskStage(task, r);
+      return st === "notify" ? keys.length : keys.indexOf(st);
+    };
     const cur = Math.max(keys.indexOf("dev"), Math.min(...open.map(at)));
     const bad = open.some((task) => at(task) === cur && taskBad(task));
     keys.forEach((k, i) => {
@@ -768,8 +708,6 @@ export function reqStages(r: Req): { key: NodeKey; state: St }[] {
   }
   if (r?.deploy_on) state.deploy = r.deploy && r.status === "online" ? "ok" : "idle";
   if (keys.includes("test")) state.test = testState(r?.test?.status);
-  // 通知阶段以通知日志为准：已送达点亮 ok，未送达/待通知点亮 live，避免尾段被 stageCut 裁掉
-  if (r?.notify) state.notify = r.notify.ok ? "ok" : "live";
   return keys.map((k) => ({ key: k, state: state[k] || "idle" }));
 }
 
@@ -805,7 +743,7 @@ export function sysStages(r: Req, sys: Sys, tasks: Task[]): { key: NodeKey; stat
   return keys.map((k) => ({ key: k, state: state[k] || "idle" }));
 }
 
-/** 多仓需求的阶段状态：分叉列取各仓聚合，测试/通知/文档/方案仍是共享节点。 */
+/** 多仓需求的阶段状态：分叉列取各仓聚合，测试/文档/方案仍是共享节点。 */
 export function multiStages(r: Req, tasks: Task[]): { key: NodeKey; state: St }[] {
   const taskList = asArray<Task>(tasks);
   const systems = visibleSystems(r, taskList);
@@ -824,13 +762,7 @@ export function multiStages(r: Req, tasks: Task[]): { key: NodeKey; state: St }[
       });
     state[key] = aggregateStates(laneStates);
   }
-  const open = visibleTasks.filter((task) => !task.outcome && task.status !== "failed");
-  if (r?.plan_final && open.length) {
-    const atNotify = open.filter((task) => taskStage(task, r, taskSys(task, r)) === "notify");
-    if (atNotify.length) state.notify = atNotify.some(taskBad) ? "bad" : "live";
-  }
   if (keys.includes("test")) state.test = testState(r?.test?.status);
-  if (r?.notify) state.notify = r.notify.ok ? "ok" : "live";
   return keys.map((k) => ({ key: k, state: state[k] || "idle" }));
 }
 
@@ -882,6 +814,17 @@ export function multiStageCut(
   return cut;
 }
 
+/** 任务阶段在 nodeKeys 里的下标；notify 哨兵落到本需求最后一个任务阶段（merge/ci/dev）。 */
+function taskStageIndex(task: Task, r: Req, keys: NodeKey[]): number {
+  const st = taskStage(task, r);
+  if (st !== "notify") return keys.indexOf(st);
+  for (const k of ["merge", "ci", "review", "dev"] as NodeKey[]) {
+    const i = keys.indexOf(k);
+    if (i >= 0) return i;
+  }
+  return -1;
+}
+
 /**
  * 任务卡按「已到达的阶段」分列：开发列始终保留本轮全部任务卡（开发完成后不塌成汇总卡），
  * 后续阶段保留推进到该阶段的任务卡，同一任务在相邻阶段按 task.id 一一对应。
@@ -891,7 +834,7 @@ export function stageCards(tasks: Task[], r: Req): Partial<Record<NodeKey, Task[
   const from = keys.indexOf("dev");
   const out: Partial<Record<NodeKey, Task[]>> = {};
   for (const task of asArray<Task>(tasks)) {
-    const to = keys.indexOf(taskStage(task, r));
+    const to = taskStageIndex(task, r, keys);
     if (from < 0 || to < from) continue;
     for (let i = from; i <= to; i++) {
       const key = keys[i];
@@ -903,8 +846,8 @@ export function stageCards(tasks: Task[], r: Req): Partial<Record<NodeKey, Task[
 }
 
 /** 旧轮次行（有返工且本行轮次早于最新轮次）隐藏的阶段：
- *  CI/自动合并已被新轮次 MR 取代，部署/测试/通知等后续阶段归最新轮次行。 */
-export const OLD_ROUND_HIDDEN_STAGES: NodeKey[] = ["ci", "merge", "deploy", "test", "notify"];
+ *  CI/自动合并已被新轮次 MR 取代，部署/测试等后续阶段归最新轮次行。 */
+export const OLD_ROUND_HIDDEN_STAGES: NodeKey[] = ["ci", "merge", "deploy", "test"];
 
 /** 需求最新执行轮次：方案返工轮次与任务 rework_round 取最大（0=未返工；忽略 cancelled 任务）。 */
 export function latestReworkRound(r: Req): number {
@@ -998,7 +941,7 @@ export function stageCut(
   const keys = stages.map((s) => s.key);
   let cut = -1;
   for (const task of asArray<Task>(tasks)) {
-    const idx = keys.indexOf(taskStage(task, r));
+    const idx = taskStageIndex(task, r, keys);
     if (idx > cut) cut = idx;
   }
   stages.forEach((s, i) => {
@@ -1105,7 +1048,7 @@ export function resolveLatestReqNode(
  * 单仓行相邻节点的连线规则（纯函数）：
  * - 历史/旧轮次行：只保留阶段节点连线，任何任务卡都不作为端点；
  * - 普通阶段：按 task.id 一一对接，cancelled/failed/无 MR 卡被过滤；
- * - 后续阶段（deploy/test 或空 notify）：只取上一阶段最后一张有效末卡一条；
+ * - 后续阶段（deploy/test）：只取上一阶段最后一张有效末卡一条；
  * - 返工卡→开发：只连本轮返工任务，未返工仓/其他轮次卡不接返工出边。
  */
 export function stageTransitionLinks(prev: StageFlowRef, next: StageFlowRef): StageLink[] {
@@ -1115,10 +1058,7 @@ export function stageTransitionLinks(prev: StageFlowRef, next: StageFlowRef): St
     const prevCards = rowLinkableTasks(prev.cards, historical);
     const targetCards = rowLinkableTasks(next.cards, historical);
     const prevIsTailStage = prev.key === "deploy" || prev.key === "test";
-    const targetIsTail =
-      next.key === "deploy" ||
-      next.key === "test" ||
-      (next.key === "notify" && linkableTasks(next.cards).length === 0);
+    const targetIsTail = next.key === "deploy" || next.key === "test";
     if (targetIsTail && !prevIsTailStage && !historical) {
       return tailStageLinks(
         { cards: prevCards, state: prev.state },

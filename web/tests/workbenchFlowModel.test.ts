@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  LANE_ORDER,
   currentFlowTasks,
   flowCls,
   filterRowStageCards,
@@ -11,7 +12,6 @@ import {
   lastLinkableTask,
   latestPlanReview,
   latestReworkRound,
-  laneCellReason,
   linkableTasks,
   multiStageCut,
   multiStages,
@@ -27,8 +27,8 @@ import {
   rowLinkableTasks,
   rowStageCards,
   rowSysStageCards,
+  showStageSlot,
   stageCards,
-  stageCellReason,
   stageCut,
   stageLinks,
   stageTransitionLinks,
@@ -39,7 +39,6 @@ import {
   tailStageLinks,
   taskBad,
   taskStage,
-  visibleLaneKeys,
   visibleSystems,
   type NodeKey,
   type Req,
@@ -212,9 +211,32 @@ test("单仓需求回退到顶层系统字段，节点/阶段逻辑与旧输出�
   assert.equal(reqSystems(r).length, 1);
   assert.equal(reqSystems(r)[0].id, 1);
   assert.deepEqual(nodeKeys(r), [
-    "doc", "plan", "plan_review", "dev", "review", "ci", "merge", "deploy", "notify",
+    "doc", "plan", "plan_review", "dev", "review", "ci", "merge", "deploy",
   ]);
   assert.deepEqual(reqStages(r).map((s) => s.key), nodeKeys(r));
+});
+
+test("泳道固定 9 个阶段列（不含通知负责人），不随需求集合隐藏部署/测试，Bug 无需求定稿列", () => {
+  assert.deepEqual(LANE_ORDER, [
+    "doc", "plan", "plan_review", "dev", "review", "ci", "merge", "deploy", "test",
+  ]);
+  const noOnline = makeReq([makeTask(1)], { status: "confirmed" });
+  assert.equal(nodeKeys(noOnline).includes("deploy"), true);
+  assert.equal(nodeKeys(noOnline).includes("test"), false);
+  const bug = makeReq([], { req_type: "bug" });
+  assert.equal(nodeKeys(bug).includes("doc"), false);
+  assert.equal(reqStages(bug).some((s) => s.key === "doc"), false);
+  // 未配置评审的单仓任务走 notify 哨兵：卡片停在开发列，不改泳道列
+  const noReview = makeReq([makeTask(1, { status: "done", outcome: "merged" })], {
+    review_on: false,
+    merge_on: false,
+  });
+  assert.equal(taskStage(noReview.tasks[0], noReview), "notify");
+  assert.deepEqual(stageCards(noReview.tasks, noReview).dev?.map((t) => t.id), [1]);
+  assert.equal(stageCards(noReview.tasks, noReview).merge, undefined);
+  const stages = reqStages(noReview);
+  assert.equal(stages[stageCut(noReview, noReview.tasks, stages)].key, "dev");
+  assert.equal(stages.some((s) => (s.key as string) === "notify"), false);
 });
 
 test("双仓需求：任务按 system_id 分仓，评审/CI/合并子行互不串仓", () => {
@@ -236,7 +258,7 @@ test("双仓需求：任务按 system_id 分仓，评审/CI/合并子行互不�
   assert.equal(sysStages(r, s2, [t2]).find((s) => s.key === "review")?.state, "idle");
 });
 
-test("双仓需求一行在评审、一行已合并：评审行 CI/自动合并列显示未开始占位卡（不空白、不冒充运行态）", () => {
+test("双仓需求一行在评审、一行已合并：评审行 CI/自动合并列只留空槽不渲染占位卡", () => {
   const s1 = makeSys(1);
   const s2 = makeSys(2);
   const reviewTask = makeTask(1, {
@@ -263,21 +285,15 @@ test("双仓需求一行在评审、一行已合并：评审行 CI/自动合并�
   for (const key of ["ci", "merge"] as const) {
     const state = reviewStates.find((s) => s.key === key)?.state || "idle";
     assert.equal(state, "idle");
-    assert.equal(laneCellReason(s1, key, state, reviewCards[key] || []), "unreached");
+    assert.equal(showStageSlot(key, state, reviewCards[key] || []), false);
   }
-  assert.equal(
-    laneCellReason(s1, "review", reviewStates.find((s) => s.key === "review")?.state || "live", reviewCards.review || []),
-    "reached",
-  );
+  assert.equal(showStageSlot("review", "live", reviewCards.review || []), true);
 
   const mergedCards = sysStageCards([mergedTask], r, s2);
   const mergedStates = sysStages(r, s2, [mergedTask]);
   for (const key of ["ci", "merge"] as const) {
     assert.equal(mergedCards[key]?.length, 1);
-    assert.equal(
-      laneCellReason(s2, key, mergedStates.find((s) => s.key === key)?.state || "idle", mergedCards[key] || []),
-      "reached",
-    );
+    assert.equal(showStageSlot(key, mergedStates.find((s) => s.key === key)?.state || "idle", mergedCards[key] || []), true);
   }
 });
 
@@ -307,7 +323,7 @@ test("双仓需求测试节点只有一份：QA 状态推进 cut 到共享 test�
   });
   const stages = multiStages(r, [t1, t2]);
   assert.deepEqual(stages.map((s) => s.key), [
-    "doc", "plan", "plan_review", "dev", "review", "ci", "merge", "deploy", "test", "notify",
+    "doc", "plan", "plan_review", "dev", "review", "ci", "merge", "deploy", "test",
   ]);
   assert.equal(stages.filter((s) => s.key === "test").length, 1);
   const cut = multiStageCut(r, [t1, t2], stages);
@@ -407,7 +423,7 @@ test("定稿后 4 系统只保留有任务或方案标明改动的仓，无改�
 
   assert.deepEqual(visibleSystems(r).map((s) => s.id), [1, 3]);
   // 隐藏仓开启的 merge/deploy 不再撑出阶段列
-  assert.deepEqual(nodeKeys(r), ["doc", "plan", "plan_review", "dev", "review", "ci", "notify"]);
+  assert.deepEqual(nodeKeys(r), ["doc", "plan", "plan_review", "dev", "review", "ci"]);
   assert.deepEqual(multiStages(r, [t1, t3]).map((s) => s.key), nodeKeys(r));
 
   // 方案标为 change 但本轮还没任务的仓仍可见；返工行只留本轮有任务的仓
@@ -574,6 +590,9 @@ test("阶段卡字段归一化：CI/合并/通知/测试/Bug 来源字段兜底"
     code: "REQ-9",
     title: "阶段卡",
     req_type: "bug",
+    review_on: true,
+    merge_on: true,
+    plan_final: true,
     bug_round: "2",
     bug_summary: "线上反馈",
     parent_requirement_id: "3",
@@ -603,6 +622,7 @@ test("阶段卡字段归一化：CI/合并/通知/测试/Bug 来源字段兜底"
         code: "TASK-11",
         title: "任务",
         status: "running",
+        mr_iid: 88,
         expert_name: "张三",
         started_at: "2026-12-23T01:00:00Z",
         finished_at: "2026-12-23T01:30:00Z",
@@ -640,9 +660,8 @@ test("阶段卡字段归一化：CI/合并/通知/测试/Bug 来源字段兜底"
   assert.equal(r.notify?.ok, true);
   assert.equal(r.notify?.channel, "octo");
   const stages = reqStages(r);
-  assert.equal(stages.find((s) => s.key === "notify")?.state, "ok");
-  assert.notEqual(stages.find((s) => s.key === "notify")?.state, "idle");
-  assert.equal(stages[stageCut(r, r.tasks, stages)].key, "notify");
+  assert.equal(stages.find((s) => s.key === "notify"), undefined);
+  assert.equal(stages[stageCut(r, r.tasks, stages)].key, "ci");
   assert.equal(r.test?.status, "completed_with_failures");
   assert.equal(r.test?.total, 5);
   assert.equal(r.test?.passed, 4);
@@ -713,7 +732,7 @@ test("有返工轮时旧轮次行隐藏 CI/合入与后续阶段卡片，返工�
   assert.equal(oldCards.merge, undefined);
   assert.equal(filterRowStageCards({ dev: [oldTask], ci: [oldTask], merge: [oldTask] }, 0, 1).merge, undefined);
 
-  const hidden: NodeKey[] = ["ci", "merge", "deploy", "test", "notify"];
+  const hidden: NodeKey[] = ["ci", "merge", "deploy", "test"];
   for (const key of hidden) assert.equal(rowHasStage(key, 0, 1), false);
   for (const key of ["dev", "review"] as NodeKey[]) assert.equal(rowHasStage(key, 0, 1), true);
 
@@ -826,7 +845,6 @@ test("多仓返工：旧轮次各仓行隐藏 CI/合入与后续阶段，最新�
   assert.equal(oldCards2.merge, undefined);
   assert.equal(rowHasStage("deploy", 0, 1), false);
   assert.equal(rowHasStage("test", 0, 1), false);
-  assert.equal(rowHasStage("notify", 0, 1), false);
 
   const newCards1 = rowSysStageCards([new1], r, s1, 1, 1);
   assert.deepEqual(newCards1.merge?.map((t) => t.id), [3]);
@@ -966,7 +984,7 @@ test("后续阶段每个仓/列只从最新末卡出一条边，不扇出全部�
   const a = mergedTask(1);
   const b = mergedTask(2);
   const src = { cards: [a, b], state: "ok" as const };
-  for (const key of ["deploy", "test", "notify"] as NodeKey[]) {
+  for (const key of ["deploy", "test"] as NodeKey[]) {
     const links = stageTransitionLinks(
       { kind: "stage", key: "merge", state: "ok", cards: [a, b] },
       { kind: "stage", key, state: "ok", cards: [] },
@@ -1058,17 +1076,17 @@ test("Bug 反馈多轮：source/target 均解析到最新轮次行节点，不�
     { id: "req-2-p1-rework", reqId: 2, key: "rework", row: 3 },
   ];
   assert.equal(
-    resolveLatestReqNode(nodes, 1, ["deploy", "merge", "test", "notify", "rework", "plan"]),
+    resolveLatestReqNode(nodes, 1, ["deploy", "merge", "test", "rework", "plan"]),
     "req-1-p1-deploy",
   );
-  // 父需求最新行无 deploy/merge 时，取最新行的 notify/rework，而不是旧行 deploy
+  // 父需求最新行无 deploy/merge 时，取最新行的 rework/plan，而不是旧行 deploy
   const partial = [
     { id: "req-1-deploy", reqId: 1, key: "deploy", row: 0 },
-    { id: "req-1-p1-notify", reqId: 1, key: "notify", row: 1 },
+    { id: "req-1-p1-rework", reqId: 1, key: "rework", row: 1 },
   ];
   assert.equal(
-    resolveLatestReqNode(partial, 1, ["deploy", "merge", "test", "notify", "rework", "plan"]),
-    "req-1-p1-notify",
+    resolveLatestReqNode(partial, 1, ["deploy", "merge", "test", "rework", "plan"]),
+    "req-1-p1-rework",
   );
   // 子 Bug 需求有返工时，反馈链指向最新行返工卡而不是旧 plan
   assert.equal(resolveLatestReqNode(nodes, 2, ["plan", "rework"]), "req-2-p1-rework");
@@ -1083,7 +1101,7 @@ test("方案评审修订与 QA 重试：阶段链顺序与 QA 单节点汇入保
   );
   assert.deepEqual(planReviewToDev, [{ taskId: 1, state: "ok", fromCard: false, toCard: true }]);
 
-  // QA 失败重试仍共用唯一 test 节点：merge 末卡 → test 一条，test → notify 阶段连线一条
+  // QA 失败重试仍共用唯一 test 节点：merge 末卡 → test 一条，泳道不再包含通知负责人列
   const r = makeReq([t], {
     status: "online",
     deploy_on: false,
@@ -1100,13 +1118,8 @@ test("方案评审修订与 QA 重试：阶段链顺序与 QA 单节点汇入保
     ).map((l) => l.taskId),
     [1],
   );
-  assert.deepEqual(
-    stageTransitionLinks(
-      { kind: "stage", key: "test", state: "bad", cards: [] },
-      { kind: "stage", key: "notify", state: "ok", cards: [] },
-    ),
-    [{ state: "ok", fromCard: false, toCard: false }],
-  );
+  assert.equal(nodeKeys(r).some((k) => (k as string) === "notify"), false);
+  assert.equal(nodeKeys(r).at(-1), "test");
 });
 
 test("多仓两仓都返工：旧行保留两仓历史任务，最新行两仓任务各产生独立末卡", () => {
@@ -1133,186 +1146,3 @@ function tailLinkIds(cards: Task[]): number[] {
     .map((l) => l.taskId)
     .filter((id): id is number => id != null);
 }
-
-test("可见泳道列：整列所有可见需求都不需要时隐藏，任一需求需要才保留", () => {
-  const base = makeReq([makeTask(1)]);
-  const single = makeReq([makeTask(1)], { deploy_on: false });
-  assert.deepEqual(visibleLaneKeys([single]), [
-    "doc", "plan", "plan_review", "dev", "review", "ci", "merge", "notify",
-  ]);
-  // 上线后才出现测试列
-  assert.deepEqual(visibleLaneKeys([single]).includes("test"), false);
-  assert.deepEqual(visibleLaneKeys([{ ...single, status: "online" }]).includes("test"), true);
-  // deploy_on 的列即使未上线也保留
-  const deployable = makeReq([], { deploy_on: true, review_on: false, merge_on: false });
-  assert.deepEqual(visibleLaneKeys([deployable]), [
-    "doc", "plan", "plan_review", "dev", "deploy", "notify",
-  ]);
-  // 只有 Bug 时隐藏定稿列；有普通需求时保留
-  const bugOnly = makeReq([], { req_type: "bug", deploy_on: false });
-  assert.equal(visibleLaneKeys([bugOnly]).includes("doc"), false);
-  assert.equal(visibleLaneKeys([bugOnly, base]).includes("doc"), true);
-  // 多仓取可见仓的并集
-  const s1 = makeSys(1, { merge_on: false, deploy_on: false, scope: "change" });
-  const s2 = makeSys(2, { review_on: true, merge_on: true, deploy_on: false, scope: "change" });
-  const multi = makeReq([], { systems: [s1, s2], deploy_on: false });
-  const keys = visibleLaneKeys([multi]);
-  assert.ok(keys.includes("merge"));
-  assert.equal(keys.includes("deploy"), false);
-});
-
-test("单仓单元格分类：到达真实卡、未到达未开始、不可用明确占位，不留空白", () => {
-  // 方案讨论中的普通需求：定稿/方案/方案评审已到，后面都是未开始；部署未启用、测试未上线
-  const r = makeReq([], { plan_final: false, deploy_on: false, status: "claimed" });
-  const stages = reqStages(r);
-  const keys = stages.map((s) => s.key);
-  const cut = stageCut(r, r.tasks, stages);
-  const reason = (key: NodeKey) => stageCellReason(r, key, { keys, cut });
-  assert.equal(reason("doc"), "reached");
-  assert.equal(reason("plan"), "reached");
-  assert.equal(reason("plan_review"), "reached");
-  for (const key of ["dev", "review", "ci", "merge", "notify"] as NodeKey[]) {
-    assert.equal(reason(key), "unreached", key);
-  }
-  assert.equal(reason("deploy"), "disabled");
-  assert.equal(reason("test"), "not_online");
-  // 可见列每一个都有明确分类（不会落回空白）
-  for (const key of visibleLaneKeys([r])) {
-    assert.ok(
-      ["reached", "unreached", "not_applicable", "disabled", "not_online", "superseded", "rework"].includes(
-        reason(key),
-      ),
-      key,
-    );
-  }
-
-  // 已上线、部署+测试+通知都完成：所有可见列都是真实阶段卡
-  const done = makeReq([mergedTask(1)], {
-    status: "online",
-    deploy_on: true,
-    deploy: { environment: "test", sha: "abc12345", at: "2026-12-23T08:00:00Z" },
-    test: { status: "completed", pass_rate: 1 },
-    notify: { at: "2026-12-23T09:00:00Z", ok: true, reason: null, channel: "octo" },
-  });
-  const doneStages = reqStages(done);
-  const doneKeys = doneStages.map((s) => s.key);
-  const doneCut = stageCut(done, done.tasks, doneStages);
-  assert.ok(visibleLaneKeys([done]).includes("test"));
-  for (const key of visibleLaneKeys([done])) {
-    assert.equal(stageCellReason(done, key, { keys: doneKeys, cut: doneCut }), "reached", key);
-  }
-});
-
-test("未启用评审/合并/部署时给出明确未启用占位原因", () => {
-  const r = makeReq(
-    [makeTask(1, { status: "running", mr_iid: null, mr: null })],
-    { review_on: false, merge_on: false, deploy_on: false, plan_final: true },
-  );
-  const keys = nodeKeys(r);
-  const stages = reqStages(r);
-  const cut = stageCut(r, r.tasks, stages);
-  for (const key of ["review", "ci", "merge", "deploy"] as NodeKey[]) {
-    assert.equal(stageCellReason(r, key, { keys, cut }), "disabled", key);
-  }
-  assert.equal(stageCellReason(r, "dev", { keys, cut }), "reached");
-  assert.equal(stageCellReason(r, "notify", { keys, cut }), "unreached");
-
-  // 评审开启但自动合并关闭：评审/CI 可达，自动合并是未启用
-  const r2 = makeReq([makeTask(1, { mr: makeMr({ verdict: "approve" }) })], {
-    review_on: true,
-    merge_on: false,
-    deploy_on: false,
-  });
-  const keys2 = nodeKeys(r2);
-  const stages2 = reqStages(r2);
-  const cut2 = stageCut(r2, r2.tasks, stages2);
-  assert.equal(stageCellReason(r2, "review", { keys: keys2, cut: cut2 }), "reached");
-  assert.equal(stageCellReason(r2, "ci", { keys: keys2, cut: cut2 }), "reached");
-  assert.equal(stageCellReason(r2, "merge", { keys: keys2, cut: cut2 }), "disabled");
-});
-
-test("Bug 无定稿阶段给出不适用占位，多仓分叉列按仓区分未启用/未开始", () => {
-  const bug = makeReq([], { req_type: "bug", plan_final: false, deploy_on: false });
-  const bugStages = reqStages(bug);
-  const bugKeys = bugStages.map((s) => s.key);
-  const bugCut = stageCut(bug, bug.tasks, bugStages);
-  assert.equal(stageCellReason(bug, "doc", { keys: bugKeys, cut: bugCut }), "not_applicable");
-  assert.equal(stageCellReason(bug, "plan", { keys: bugKeys, cut: bugCut }), "reached");
-  assert.equal(stageCellReason(bug, "plan_review", { keys: bugKeys, cut: bugCut }), "reached");
-  assert.equal(stageCellReason(bug, "dev", { keys: bugKeys, cut: bugCut }), "unreached");
-  assert.equal(stageCellReason(bug, "deploy", { keys: bugKeys, cut: bugCut }), "disabled");
-  assert.equal(stageCellReason(bug, "test", { keys: bugKeys, cut: bugCut }), "not_online");
-
-  const s1 = makeSys(1, { deploy_on: false });
-  const s2 = makeSys(2, { review_on: false, merge_on: false, deploy_on: false, scope: "change" });
-  const t1 = makeTask(1, {
-    system_id: 1,
-    status: "mr_created",
-    mr: makeMr({ verdict: "approve", gate: "ci:failed" }),
-  });
-  const r = makeReq([t1], { systems: [s1, s2], plan_final: true, deploy_on: false });
-  const keys = nodeKeys(r);
-  const stages = multiStages(r, [t1]);
-  const cut = multiStageCut(r, [t1], stages);
-  assert.equal(stageCellReason(r, "doc", { keys, cut }), "reached");
-  assert.equal(stageCellReason(r, "deploy", { keys, cut }), "disabled");
-  assert.equal(stageCellReason(r, "test", { keys, cut }), "not_online");
-
-  const c1 = rowSysStageCards([t1], r, s1, 0, 0);
-  const st1 = sysStages(r, s1, [t1]);
-  const state1 = (key: NodeKey) => st1.find((s) => s.key === key)?.state || "idle";
-  assert.equal(laneCellReason(s1, "dev", state1("dev"), c1.dev || []), "reached");
-  assert.equal(laneCellReason(s1, "review", state1("review"), c1.review || []), "reached");
-  assert.equal(laneCellReason(s1, "ci", state1("ci"), c1.ci || []), "reached");
-  assert.equal(laneCellReason(s1, "merge", state1("merge"), c1.merge || []), "unreached");
-  assert.equal(laneCellReason(s2, "dev", "idle", []), "unreached");
-  for (const key of ["review", "ci", "merge", "deploy"] as NodeKey[]) {
-    assert.equal(laneCellReason(s2, key, "idle", []), "disabled", key);
-  }
-});
-
-test("旧轮次行后续阶段标为归最新轮次，返工行定稿/方案评审列有明确占位原因", () => {
-  const oldTask = mergedTask(1, { rework_round: 0 });
-  const newTask = mergedTask(2, { rework_round: 1 });
-  const r = makeReq([oldTask, newTask], {
-    rework: { round: 1, state: null },
-    status: "online",
-    deploy_on: true,
-    deploy: { environment: "test", sha: "abc12345", at: "2026-12-23T08:00:00Z" },
-    test: { status: "completed", pass_rate: 1 },
-    notify: { at: "2026-12-23T09:00:00Z", ok: true, reason: null, channel: "octo" },
-  });
-  const keys = nodeKeys(r);
-  const cut = keys.length - 1;
-  for (const key of ["ci", "merge", "deploy", "test", "notify"] as NodeKey[]) {
-    assert.equal(
-      stageCellReason(r, key, { keys, cut, rowRound: 0, latestRound: 1, reworkRound: null }),
-      "superseded",
-      key,
-    );
-  }
-  for (const key of ["doc", "plan", "plan_review", "dev", "review"] as NodeKey[]) {
-    assert.equal(
-      stageCellReason(r, key, { keys, cut, rowRound: 0, latestRound: 1, reworkRound: null }),
-      "reached",
-      key,
-    );
-  }
-  // 返工行：定稿不重做、方案评审由返工卡承载，其余阶段按最新轮次正常展示
-  assert.equal(
-    stageCellReason(r, "doc", { keys, cut, rowRound: 1, latestRound: 1, reworkRound: 1 }),
-    "rework",
-  );
-  assert.equal(
-    stageCellReason(r, "plan_review", { keys, cut, rowRound: 1, latestRound: 1, reworkRound: 1 }),
-    "rework",
-  );
-  for (const key of ["plan", "dev", "review", "ci", "merge", "deploy", "test", "notify"] as NodeKey[]) {
-    assert.equal(
-      stageCellReason(r, key, { keys, cut, rowRound: 1, latestRound: 1, reworkRound: 1 }),
-      "reached",
-      key,
-    );
-  }
-});
-
