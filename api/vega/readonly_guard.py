@@ -1620,6 +1620,49 @@ def _git_check_common_args(combo: list[_Arg]) -> None:
             )
 
 
+def _git_grep_check(args: list[_Arg]) -> None:
+    """git grep 的 -O/--open-files-in-pager 可执行任意命令；组合短选项如 -nO 也要拦。"""
+    i = 0
+    end_opts = False
+    value_short = set("efABCm")  # 这些短选项带参数，紧跟的剩余字符是参数不是选项
+    while i < len(args):
+        a = args[i]
+        if a.val is None:
+            if a.prefix.startswith("-"):
+                raise _Deny("git grep 选项含未解析变量/命令替换，无法确认是否只读")
+            i += 1
+            continue
+        v = a.val
+        if end_opts or not v.startswith("-") or v == "-":
+            i += 1
+            continue
+        if v == "--":
+            end_opts = True
+            i += 1
+            continue
+        if v.startswith("--"):
+            if v in ("--textconv", "--filters", "--open-files-in-pager") or v.startswith(
+                "--open-files-in-pager="
+            ):
+                raise _Deny("git grep 的 --open-files-in-pager/--textconv/--filters 会执行外部程序，只读阶段禁止")
+            i += 1
+            continue
+        chars = v[1:]
+        j = 0
+        while j < len(chars):
+            ch = chars[j]
+            if ch in "Oo":
+                raise _Deny(
+                    "git grep -O/--open-files-in-pager 会执行任意命令（-o 写选项也不放行），只读阶段禁止"
+                )
+            if ch in value_short:
+                if j + 1 == len(chars):
+                    i += 1  # 跳过该选项的参数
+                break
+            j += 1
+        i += 1
+
+
 def _validate_git(args: list[Word], loop_vars: dict[str, list[str]]) -> None:
     combos = _expand_argv(args, loop_vars)
     for combo in combos:
@@ -1683,7 +1726,9 @@ def _validate_git(args: list[Word], loop_vars: dict[str, list[str]]) -> None:
             _git_stash(rest)
         elif sub == "remote":
             _git_remote(rest)
-        # 其它只读子命令（log/show/diff/grep/...）通用参数已校验
+        elif sub == "grep":
+            _git_grep_check(rest)
+        # 其它只读子命令（log/show/diff/...）通用参数已校验
 
 
 def _git_cat_file(args: list[_Arg]) -> None:

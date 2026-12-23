@@ -32,6 +32,7 @@ ALLOWED = [
     # req33：git grep | head、git grep -A
     "git -C /root/vega-workspace/app-1 grep -n -E 'report|导出' HEAD -- '*.yml' '*.yaml' | head -80",
     "git -C /root/vega-workspace/app-1 grep -n -A 120 'getReportFields' HEAD -- src",
+    "git -C /root/vega-workspace/app-1 grep -n -e getReportFields HEAD -- src",
     # req33：show + echo 拼接
     "git -C /root/vega-workspace/app-1 show nightly_test:vitest.config.ts; echo '===vite==='; git -C /root/vega-workspace/app-1 show nightly_test:vite.config.ts",
     # EGM 评审：cd 后跑 git / ls
@@ -234,6 +235,9 @@ DENIED = [
     # git grep 执行型参数（-O/--open-files-in-pager/--textconv/--filters）
     "git grep -O vim foo",
     "git grep -Ovim foo",
+    "git grep -nO cat hello HEAD -- a.txt",
+    "git grep -nOcat hello HEAD -- a.txt",
+    "git grep -no hello HEAD -- a.txt",
     "git grep --open-files-in-pager=vim foo",
     "git grep --open-files-in-pager vim foo",
     "git grep --textconv foo",
