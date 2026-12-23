@@ -185,6 +185,7 @@ DOCKER_DEFAULT_PLATFORM=linux/amd64 docker compose build
 - runner 构建需 `download.eclipse.org`（jdtls，48MB）。claude 官方插件市场三个 LSP 插件已内置 `api/vendor/claude-plugins`（市场名 `vega-plugins`），不依赖 GitHub。
 - 默认国内镜像作为 build args 透传：`PIP_INDEX_URL`（清华）、`NPM_REGISTRY`（npmmirror）、`APT_MIRROR`（清华）。
 - 慢网 jdtls 可本地起 HTTP 服务覆盖：`JDTLS_URL=http://<host>:18099/jdtls.tar.gz docker compose --profile runner build runner`。
+- rtk 默认从 GitHub Releases 下载，超时/被墙可覆盖为镜像前缀（保留路径）：`RTK_BASE_URL=https://gh-proxy.com/https://github.com/rtk-ai/rtk/releases/download docker compose --profile runner build runner`（写进 `.env` 亦可）。
 - 代理坑：宿主 `http_proxy=http://127.0.0.1:…`（mihomo）与 `~/.docker/config.json` 的 `proxies` 会被注入构建容器，`127.0.0.1` 指向容器自身导致 pip/npm 连不上。清掉 `proxies` 段或换可达地址，并：
 
 ```bash

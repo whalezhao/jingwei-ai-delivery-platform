@@ -290,6 +290,8 @@ services:
         GIT_SHA: ${GIT_SHA:-}
         # eclipse 直连很慢（国内实测几十 KB/s），可用局域网缓存地址覆盖
         JDTLS_URL: ${JDTLS_URL:-https://download.eclipse.org/jdtls/snapshots/jdt-language-server-latest.tar.gz}
+        # rtk release 默认 GitHub 官方，可覆盖为镜像前缀（保留原路径）
+        RTK_BASE_URL: ${RTK_BASE_URL:-https://github.com/rtk-ai/rtk/releases/download}
         # apt 默认官方源（国内实测 14 KB/s），传到镜像站
         APT_MIRROR: ${APT_MIRROR:-deb.debian.org}
     restart: unless-stopped

@@ -33,7 +33,7 @@ application code lives under [`./vega/README.md`](./vega/README.md).
 
 ## Side Effects
 
-- Container build reaches the network for PyPI (`PIP_INDEX_URL`), npm (`NPM_REGISTRY`), apt (`APT_MIRROR`) and the jdtls snapshot (`JDTLS_URL`); these are build args, not runtime config [`Dockerfile:5`], [`Dockerfile:26-28`].
+- Container build reaches the network for PyPI (`PIP_INDEX_URL`), npm (`NPM_REGISTRY`), apt (`APT_MIRROR`), the jdtls snapshot (`JDTLS_URL`) and rtk releases (`RTK_BASE_URL`); these are build args, not runtime config [`Dockerfile:5`], [`Dockerfile:26-28`].
 - Database drivers `aiosqlite` and `asyncpg` are both bundled, so one image can target SQLite or PostgreSQL [`pyproject.toml:dependencies`].
 - The `runner` stage runs as root with `IS_SANDBOX=1` and `CLAUDE_CONFIG_DIR=/root/.claude-vega`, executing `python -m vega.runner` [`Dockerfile:54-58`], [`Dockerfile:CMD`].
 - `.env` is a local-only file: it is git-ignored and docker-ignored, so it never ships [`.gitignore:*.env`], [`.dockerignore`].
