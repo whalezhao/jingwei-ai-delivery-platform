@@ -313,6 +313,15 @@ async def update_project(
         if data.get(k) is not None:
             setattr(project, k, data[k])
     await db.commit()
+    if data.get("auto_deploy") is False:
+        # 立刻补历史已合入任务的虚拟部署，让工作台卡片与需求终态尽快恢复（幂等）
+        from ..deploy import backfill_virtual_deploys
+
+        try:
+            await backfill_virtual_deploys(db, system_ids={project.id})
+        except Exception:  # noqa: BLE001 兜底失败不能让开关保存失败，deploy_poll 还会重试
+            await db.rollback()
+            log.exception("系统 %s 关闭自动部署后补虚拟部署失败", project.id)
     return system_to_out(
         project,
         await person_ids(db, SystemPM, system_id=project.id),

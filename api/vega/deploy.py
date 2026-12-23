@@ -22,6 +22,7 @@ from .models import (
     DeployEvent,
     DevGroup,
     DevTask,
+    GitlabEvent,
     NotifyLog,
     Requirement,
     RequirementSystem,
@@ -100,6 +101,111 @@ async def create_virtual_deploy(
     db.add(ev)
     await db.flush()
     return ev.id
+
+
+async def _merge_sha_from_events(
+    db: AsyncSession, system: System, task: DevTask
+) -> str | None:
+    """历史任务没存 merge_commit_sha：从 webhook 留存的 Merge Request Hook 里找回真实 sha。"""
+    if not task.mr_iid or task.merged_at is None:
+        return None
+    rows = (
+        await db.scalars(
+            select(GitlabEvent.payload)
+            .where(
+                GitlabEvent.group_id == system.group_id,
+                GitlabEvent.event_type == "Merge Request Hook",
+            )
+            .order_by(GitlabEvent.id.desc())
+            .limit(100)
+        )
+    ).all()
+    for payload in rows:
+        attrs = payload.get("object_attributes") if isinstance(payload, dict) else None
+        proj = payload.get("project") if isinstance(payload, dict) else None
+        if not isinstance(attrs, dict) or not isinstance(proj, dict):
+            continue
+        if str(attrs.get("iid")) != str(task.mr_iid):
+            continue
+        if proj.get("id") != system.gitlab_project_id:
+            continue
+        sha = attrs.get("merge_commit_sha") or attrs.get("squash_commit_sha")
+        if sha:
+            return str(sha)
+    return None
+
+
+async def backfill_virtual_deploys(
+    db: AsyncSession, *, system_ids: set[int] | None = None
+) -> dict:
+    """给 auto_deploy=False 系统补建历史已合入任务的虚拟部署（幂等）。
+
+    覆盖开关生效/上线之前就合并的任务：逐条建事件、提交后交 handle_deploy_event
+    触发测试 / 无测试终态；多仓未齐由 deployment_blockers 拦截，后续事件补齐再触发。
+    """
+    stmt = (
+        select(DevTask, System)
+        .join(Requirement, Requirement.id == DevTask.requirement_id)
+        .join(System, System.id == func.coalesce(DevTask.system_id, Requirement.system_id))
+        .where(
+            DevTask.status == "done",
+            DevTask.merged_at.is_not(None),
+            System.auto_deploy.is_(False),
+        )
+        .order_by(DevTask.id)
+    )
+    if system_ids is not None:
+        if not system_ids:
+            return {"created": 0, "handled": 0}
+        stmt = stmt.where(System.id.in_(system_ids))
+    candidates = [
+        (task.id, system.id)
+        for task, system in (await db.execute(stmt)).all()
+        if task_state(task) == "merged"
+    ]
+    if not candidates:
+        return {"created": 0, "handled": 0}
+    existing = (
+        await db.scalars(
+            select(DeployEvent).where(
+                DeployEvent.system_id.in_({sid for _, sid in candidates}),
+                DeployEvent.environment == VIRTUAL_ENVIRONMENT,
+            )
+        )
+    ).all()
+    covered_tasks = {
+        ev.payload.get("task_id")
+        for ev in existing
+        if isinstance(ev.payload, dict) and ev.payload.get("task_id") is not None
+    }
+    covered_sha = {(ev.system_id, ev.sha) for ev in existing}
+    created = handled = 0
+    for task_id, system_id in candidates:
+        if task_id in covered_tasks:
+            continue
+        task = await db.get(DevTask, task_id)
+        system = await db.get(System, system_id)
+        if task is None or system is None:
+            continue
+        merge_sha = await _merge_sha_from_events(db, system, task)
+        if (system_id, merge_sha or f"virtual-{task_id}") in covered_sha:
+            continue
+        event_id = await create_virtual_deploy(
+            db, task, system, merged_at=task.merged_at, merge_sha=merge_sha
+        )
+        if event_id is None:
+            continue
+        covered_tasks.add(task_id)
+        covered_sha.add((system_id, merge_sha or f"virtual-{task_id}"))
+        created += 1
+        await db.commit()
+        try:
+            await handle_deploy_event(db, event_id)
+            handled += 1
+        except Exception:  # noqa: BLE001 处理失败留待 deploy_poll 重试
+            await db.rollback()
+            log.exception("backfill virtual deploy handling failed: event=%s", event_id)
+    return {"created": created, "handled": handled}
 
 
 async def last_merge_at(db: AsyncSession, requirement_id: int) -> datetime | None:

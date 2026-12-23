@@ -12,10 +12,11 @@ from test_p5_autoflow import SHA as AF_SHA, FakeGL
 from vega import deploy
 from vega.autoflow import try_autoflow
 from vega.gitlab import GitlabClient
-from vega.jobs import merge_poll
+from vega.jobs import deploy_poll, merge_poll
 from vega.models import (
     DeployEvent,
     DevTask,
+    GitlabEvent,
     MrReview,
     RequirementDoc,
     NotifyLog,
@@ -25,6 +26,7 @@ from vega.models import (
     utcnow,
 )
 from vega.routers.webhooks import _mark_task_final
+from vega.terminal import as_utc, requirement_gate
 
 
 def _uid() -> str:
@@ -466,3 +468,246 @@ async def test_workbench_shows_virtual_deploy_for_unmapped_system(client, db, se
     assert row["deploy"]["status"] == "success"
     assert row["systems"][0]["deploy_on"] is True
     assert row["systems"][0]["deploy"]["virtual"] is True
+
+
+async def test_backfill_history_task_creates_virtual_deploy_and_terminal(
+    client, db, seeded, monkeypatch
+):
+    project = seeded["project"]
+    project.auto_deploy = False
+    await db.commit()
+    merged_at = utcnow() - timedelta(minutes=10)
+    req, task = await _seed_req(
+        db, project, seeded["person"], task_status="done", merged_at=merged_at
+    )
+    notified = []
+
+    async def fake_qa(requirement_id, environment, deploy_event_id):
+        return "skip", "no_cases"
+
+    async def fake_notify(db, group, content, *, reason, mention=None):
+        notified.append(reason)
+        return True
+
+    monkeypatch.setattr(deploy, "call_qa_run", fake_qa)
+    monkeypatch.setattr(deploy, "notify", fake_notify)
+
+    res = await deploy.backfill_virtual_deploys(db, system_ids={project.id})
+    assert res == {"created": 1, "handled": 1}
+    events = (
+        await db.scalars(select(DeployEvent).where(DeployEvent.system_id == project.id))
+    ).all()
+    assert len(events) == 1
+    ev = events[0]
+    assert ev.is_virtual is True and ev.environment == "virtual" and ev.status == "success"
+    assert ev.sha == f"virtual-{task.id}"
+    assert as_utc(ev.deployed_at) == merged_at
+    assert ev.handled_at is not None
+    await db.refresh(req)
+    assert req.status == "online"
+    assert deploy.NO_QA_TASK_REASON in notified
+    gate = await requirement_gate(db, req)
+    assert gate.ready is True and gate.reasons == []
+
+    # 幂等：再跑不新建事件、不重复触发/通知
+    again = await deploy.backfill_virtual_deploys(db, system_ids={project.id})
+    assert again == {"created": 0, "handled": 0}
+    assert len(
+        (await db.scalars(select(DeployEvent).where(DeployEvent.system_id == project.id))).all()
+    ) == 1
+    assert notified.count(deploy.NO_QA_TASK_REASON) == 1
+
+
+async def test_backfill_skips_existing_virtual_event_for_task(client, db, seeded, captured):
+    project = seeded["project"]
+    project.auto_deploy = False
+    await db.commit()
+    _, task = await _seed_req(
+        db,
+        project,
+        seeded["person"],
+        task_status="done",
+        merged_at=utcnow() - timedelta(minutes=4),
+        mr_iid=605,
+    )
+    existing = await deploy.create_virtual_deploy(
+        db, task, project, merged_at=task.merged_at, merge_sha="8" * 40
+    )
+    await db.commit()
+
+    res = await deploy.backfill_virtual_deploys(db, system_ids={project.id})
+    assert res == {"created": 0, "handled": 0}
+    events = (
+        await db.scalars(select(DeployEvent).where(DeployEvent.system_id == project.id))
+    ).all()
+    assert [e.id for e in events] == [existing]
+    assert captured["qa"] == []
+
+
+async def test_backfill_skips_auto_deploy_enabled_system(client, db, seeded, captured):
+    project = seeded["project"]
+    req, task = await _seed_req(
+        db,
+        project,
+        seeded["person"],
+        task_status="done",
+        merged_at=utcnow() - timedelta(minutes=3),
+    )
+    res = await deploy.backfill_virtual_deploys(db, system_ids={project.id})
+    assert res == {"created": 0, "handled": 0}
+    assert (
+        await db.scalars(select(DeployEvent).where(DeployEvent.system_id == project.id))
+    ).all() == []
+    assert captured["qa"] == []
+
+
+async def test_backfill_multi_system_waits_for_all_deploys(client, db, seeded, captured):
+    project = seeded["project"]
+    project.auto_deploy = False
+    svc = System(
+        group_id=seeded["group"].id,
+        gitlab_project_id=880002,
+        path="team/auto-deploy-svc",
+        name="ad-svc",
+        code_prefix="ADSVC",
+        default_branch="master",
+        auto_deploy=False,
+    )
+    db.add(svc)
+    await db.commit()
+    await db.refresh(svc)
+
+    now = utcnow()
+    req, _t1 = await _seed_req(
+        db, project, seeded["person"], task_status="done", merged_at=now - timedelta(minutes=5)
+    )
+    t2 = DevTask(
+        requirement_id=req.id,
+        code=f"TASK-AD-{_uid()}",
+        status="done",
+        creator_id=seeded["person"].id,
+        system_id=svc.id,
+        merged_at=now - timedelta(minutes=2),
+    )
+    db.add(t2)
+    db.add(RequirementSystem(requirement_id=req.id, system_id=svc.id, role="related"))
+    await db.commit()
+
+    res = await deploy.backfill_virtual_deploys(db, system_ids={project.id, svc.id})
+    assert res == {"created": 2, "handled": 2}
+    events = (
+        await db.scalars(
+            select(DeployEvent)
+            .where(DeployEvent.system_id.in_([project.id, svc.id]))
+            .order_by(DeployEvent.id)
+        )
+    ).all()
+    assert len(events) == 2
+    # 第一个仓的虚拟部署先到：另一仓还没部署，按多仓规则跳过
+    assert events[0].result["skipped"].get("deploy_pending") == [req.code]
+    # 第二个仓补齐后才触发一次 QA
+    assert events[1].result["triggered"] == [req.code]
+    assert captured["qa"] == [(req.id, "默认", events[1].id)]
+
+
+async def test_backfill_uses_merge_sha_from_webhook_event(client, db, seeded, captured):
+    project = seeded["project"]
+    project.auto_deploy = False
+    await db.commit()
+    _, task = await _seed_req(
+        db,
+        project,
+        seeded["person"],
+        task_status="done",
+        merged_at=utcnow() - timedelta(minutes=3),
+        mr_iid=777,
+    )
+    ge = GitlabEvent(
+        group_id=seeded["group"].id,
+        event_type="Merge Request Hook",
+        payload={
+            "object_attributes": {"iid": 777, "merge_commit_sha": "9" * 40},
+            "project": {"id": project.gitlab_project_id},
+        },
+    )
+    db.add(ge)
+    await db.commit()
+    try:
+        res = await deploy.backfill_virtual_deploys(db, system_ids={project.id})
+        assert res["created"] == 1
+        events = (
+            await db.scalars(select(DeployEvent).where(DeployEvent.system_id == project.id))
+        ).all()
+        assert len(events) == 1 and events[0].sha == "9" * 40
+    finally:
+        await db.delete(ge)
+        await db.commit()
+
+
+async def test_put_auto_deploy_false_backfills_history_and_workbench(
+    client, admin_client, db, seeded, captured
+):
+    project = seeded["project"]
+    assert project.auto_deploy is True
+    merged_at = utcnow() - timedelta(minutes=3)
+    req, task = await _seed_req(
+        db, project, seeded["person"], task_status="done", merged_at=merged_at
+    )
+    db.add(
+        RequirementDoc(
+            requirement_id=req.id,
+            filename="需求.md",
+            version=1,
+            is_final=True,
+            content=b"x",
+        )
+    )
+    await db.commit()
+
+    r = await admin_client.put(f"/api/systems/{project.id}", json={"auto_deploy": False})
+    assert r.status_code == 200, r.text
+    events = (
+        await db.scalars(select(DeployEvent).where(DeployEvent.system_id == project.id))
+    ).all()
+    assert len(events) == 1
+    ev = events[0]
+    assert ev.is_virtual is True and ev.sha == f"virtual-{task.id}"
+    assert ev.handled_at is not None
+    assert captured["qa"] == [(req.id, "默认", ev.id)]
+
+    gate = await requirement_gate(db, req)
+    assert not any(x.startswith("deploy") for x in gate.reasons), gate.reasons
+
+    token, _ = await login_as(client, db, seeded["person"].gitlab_username)
+    client.headers["Authorization"] = f"Bearer {token}"
+    rows = {
+        row["id"]: row
+        for row in (await client.get("/api/workbench", params={"system_id": project.id})).json()[
+            "requirements"
+        ]
+    }
+    row = rows[req.id]
+    assert row["deploy_on"] is True
+    assert row["deploy"]["virtual"] is True and row["deploy"]["mapped"] is True
+    assert row["deploy"]["status"] == "success"
+    assert row["systems"][0]["deploy"]["virtual"] is True
+
+
+async def test_deploy_poll_runs_backfill_each_round(client, db, seeded, captured):
+    project = seeded["project"]
+    project.auto_deploy = False
+    await db.commit()
+    req, _task = await _seed_req(
+        db,
+        project,
+        seeded["person"],
+        task_status="done",
+        merged_at=utcnow() - timedelta(minutes=2),
+    )
+    res = await deploy_poll(db)
+    assert res["backfilled"] == 1
+    events = (
+        await db.scalars(select(DeployEvent).where(DeployEvent.system_id == project.id))
+    ).all()
+    assert len(events) == 1 and events[0].handled_at is not None
+    assert captured["qa"] == [(req.id, "默认", events[0].id)]
