@@ -814,8 +814,10 @@ export function reworkPhase(r: Req, round: number): ReworkPhase {
   if (state === "planning" || state === "reviewing") return state;
   const tasks = asArray<Task>(r?.tasks).filter((t) => (t.rework_round ?? 0) === round);
   if (!tasks.length) return "stopped";
-  if (tasks.some((t) => !t.outcome && t.status !== "failed")) return "developing";
-  return tasks.every((t) => t.outcome === "failed" || t.status === "failed") ? "stopped" : "done";
+  // 人工停止（cancelled）与失败同样算已结束，不能一直显示开发中
+  const ended = (t: Task) => t.status === "failed" || t.status === "cancelled";
+  if (tasks.some((t) => !t.outcome && !ended(t))) return "developing";
+  return tasks.every((t) => t.outcome === "failed" || ended(t)) ? "stopped" : "done";
 }
 
 export interface StageLink {

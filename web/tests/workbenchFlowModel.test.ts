@@ -344,6 +344,30 @@ test("返工轮次展示阶段：state 为空时按本轮任务区分开发中/�
     ),
     "done",
   );
+  // 人工停止（cancelled）的本轮任务不算开发中：无其他进行中任务时返工轮显示已结束
+  assert.equal(
+    reworkPhase(
+      {
+        ...base,
+        rework: { round: 1, state: null },
+        tasks: [rwTask({ status: "cancelled" })],
+      },
+      1,
+    ),
+    "stopped",
+  );
+  // 同轮既有 cancelled 又有仍在跑的任务 → 仍算开发中
+  assert.equal(
+    reworkPhase(
+      {
+        ...base,
+        rework: { round: 1, state: null },
+        tasks: [rwTask({ id: 9, status: "cancelled" }), rwTask({ id: 11, status: "running" })],
+      },
+      1,
+    ),
+    "developing",
+  );
 });
 
 test("定稿后 4 系统只保留有任务或方案标明改动的仓，无改动仓不参与列布局", () => {
