@@ -1,5 +1,5 @@
-"""只读问答：跑在常驻基线目录（不占 worktree）、仓库不可达退到需求文档目录、
-基线 HEAD 只钉默认分支、工具白名单不再整体放行 Bash。"""
+"""只读问答：跑在各仓 base_ref 对应的基线（缺失回落默认分支）、仓库不可达退到需求文档目录、
+工具白名单不再整体放行 Bash。"""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from vega import runner as runner_mod
 from vega.claude import plan_args
 from vega.config import get_settings
 from vega.crypto import decrypt
-from vega.models import RunnerTask
+from vega.models import Requirement, RunnerTask
 from vega.runner import Runner
 
 
@@ -24,8 +24,17 @@ def _rev(cwd: Path, ref: str) -> str:
     return subprocess.run(["git", "rev-parse", ref], cwd=str(cwd), capture_output=True, text=True).stdout.strip()
 
 
+def _bare_rev(bare: Path, ref: str) -> str:
+    return subprocess.run(
+        ["git", "--git-dir", str(bare), "rev-parse", ref], capture_output=True, text=True
+    ).stdout.strip()
+
+
 def _seed_bare(root: Path) -> tuple[Path, str]:
-    """裸仓的 HEAD 故意停在 feature/x：默认分支 master 只能靠 fetch 补出来。"""
+    """裸仓的 HEAD 故意停在 feature/x：默认分支 master 只能靠 fetch 补出来。
+
+    另有 tag v1.0 指向独立的 tag 提交（内容与 master / feature/x 都不同）。
+    """
     seed = root / "seed"
     seed.mkdir(parents=True)
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
@@ -37,9 +46,36 @@ def _seed_bare(root: Path) -> tuple[Path, str]:
     subprocess.run(["git", "checkout", "-qb", "feature/x"], cwd=seed, check=True)
     (seed / "README.md").write_text("# repo\nfeature\n", encoding="utf-8")
     subprocess.run([*git, "commit", "-qam", "feat"], cwd=seed, check=True)
+    feature = _rev(seed, "HEAD")
+    (seed / "README.md").write_text("# repo\ntag\n", encoding="utf-8")
+    subprocess.run([*git, "commit", "-qam", "tag"], cwd=seed, check=True)
+    subprocess.run(["git", "tag", "v1.0"], cwd=seed, check=True)
+    subprocess.run(["git", "reset", "-q", "--hard", feature], cwd=seed, check=True)
     bare = root / "repo.git"
     subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(bare)], check=True)
     return bare, master
+
+
+def _repo_entry(
+    name: str,
+    path: str,
+    url: str,
+    *,
+    role: str = "primary",
+    base_ref: str | None = None,
+    default_branch: str = "master",
+) -> dict:
+    item = {
+        "system_id": 1,
+        "name": name,
+        "path": path,
+        "role": role,
+        "git_http_url": url,
+        "default_branch": default_branch,
+    }
+    if base_ref is not None:
+        item["base_ref"] = base_ref
+    return item
 
 
 def _payload(req_id: int, url: str | None = None) -> dict:
@@ -351,6 +387,256 @@ async def test_plan_turn_runs_in_baseline(tmp_path, monkeypatch):
     assert not (tmp_path / "home" / "worktrees").exists()
 
 
+async def test_plan_turn_uses_branch_base_ref(tmp_path, monkeypatch):
+    """方案讨论按每仓 base_ref 检出分支基线，且不移动共享常驻仓 HEAD。"""
+    bare, master = _seed_bare(tmp_path)
+    feature = _bare_rev(bare, "refs/heads/feature/x")
+    url = f"file://{bare}"
+    monkeypatch.setattr(Runner, "_crg_sync_bg", lambda self, repo: None)
+    monkeypatch.setattr(Runner, "_daemon_register", lambda self, repo: None)
+
+    runner = Runner(workdir=tmp_path / "home")
+    payload = _payload(9101, url)
+    payload["repos"] = [_repo_entry("repo", "team/repo", url, base_ref="feature/x")]
+    seen = await _run_turn(monkeypatch, runner, payload)
+
+    assert seen["result"][0] == "done"
+    cwd = Path(seen["cwd"])
+    shared = runner._repo_dir(url)
+    assert cwd != shared
+    assert _rev(cwd, "HEAD") == feature
+    assert (cwd / "README.md").read_text(encoding="utf-8") == "# repo\nfeature\n"
+    assert _rev(shared, "HEAD") == master
+    assert (shared / "README.md").read_text(encoding="utf-8") == "# repo\n"
+    add_dirs = [seen["args"][i + 1] for i, a in enumerate(seen["args"]) if a == "--add-dir"]
+    assert str(cwd) in add_dirs
+
+
+async def test_plan_turn_uses_tag_base_ref(tmp_path, monkeypatch):
+    """base_ref 可以是 tag：正确解析 refs/tags 并检出 tag 指向的 commit。"""
+    bare, master = _seed_bare(tmp_path)
+    tag = _bare_rev(bare, "refs/tags/v1.0")
+    feature = _bare_rev(bare, "refs/heads/feature/x")
+    assert tag not in (master, feature)
+    url = f"file://{bare}"
+    monkeypatch.setattr(Runner, "_crg_sync_bg", lambda self, repo: None)
+    monkeypatch.setattr(Runner, "_daemon_register", lambda self, repo: None)
+
+    runner = Runner(workdir=tmp_path / "home")
+    payload = _payload(9102, url)
+    payload["repos"] = [_repo_entry("repo", "team/repo", url, base_ref="v1.0")]
+    seen = await _run_turn(monkeypatch, runner, payload)
+
+    assert seen["result"][0] == "done"
+    cwd = Path(seen["cwd"])
+    assert _rev(cwd, "HEAD") == tag
+    assert (cwd / "README.md").read_text(encoding="utf-8") == "# repo\ntag\n"
+    assert _rev(runner._repo_dir(url), "HEAD") == master
+
+
+async def test_plan_turn_branch_wins_over_same_name_tag(tmp_path, monkeypatch):
+    """同名分支与 tag 同时存在时分支优先（与开发任务的 _resolve_base_ref 一致）。"""
+    bare, master = _seed_bare(tmp_path)
+    feature = _bare_rev(bare, "refs/heads/feature/x")
+    subprocess.run(
+        ["git", "--git-dir", str(bare), "tag", "feature/x", master], check=True
+    )
+    url = f"file://{bare}"
+    monkeypatch.setattr(Runner, "_crg_sync_bg", lambda self, repo: None)
+    monkeypatch.setattr(Runner, "_daemon_register", lambda self, repo: None)
+
+    runner = Runner(workdir=tmp_path / "home")
+    payload = _payload(9103, url)
+    payload["repos"] = [_repo_entry("repo", "team/repo", url, base_ref="feature/x")]
+    seen = await _run_turn(monkeypatch, runner, payload)
+
+    assert seen["result"][0] == "done"
+    assert _rev(Path(seen["cwd"]), "HEAD") == feature
+
+
+async def test_plan_turn_missing_base_ref_falls_back_to_default_branch(tmp_path, monkeypatch):
+    """旧 payload/缺 base_ref 的仓沿用常驻仓并钉 default_branch。"""
+    bare, master = _seed_bare(tmp_path)
+    url = f"file://{bare}"
+    monkeypatch.setattr(Runner, "_crg_sync_bg", lambda self, repo: None)
+    monkeypatch.setattr(Runner, "_daemon_register", lambda self, repo: None)
+
+    runner = Runner(workdir=tmp_path / "home")
+    payload = _payload(9104, url)
+    payload["repos"] = [_repo_entry("repo", "team/repo", url, base_ref="")]
+    seen = await _run_turn(monkeypatch, runner, payload)
+
+    assert seen["result"][0] == "done"
+    cwd = Path(seen["cwd"])
+    assert cwd == runner._repo_dir(url)
+    assert _rev(cwd, "HEAD") == master
+    assert (cwd / "README.md").read_text(encoding="utf-8") == "# repo\n"
+
+
+async def test_plan_turn_multi_repo_each_base_ref(tmp_path, monkeypatch):
+    """多仓各自 base_ref 独立生效（主仓分支 + 关联仓 tag），cwd/提示/--add-dir 指向各自基线。"""
+    bare_a, master_a = _seed_bare(tmp_path / "a")
+    bare_b, master_b = _seed_bare(tmp_path / "b")
+    feature_a = _bare_rev(bare_a, "refs/heads/feature/x")
+    tag_b = _bare_rev(bare_b, "refs/tags/v1.0")
+    url_a, url_b = f"file://{bare_a}", f"file://{bare_b}"
+    monkeypatch.setattr(Runner, "_crg_sync_bg", lambda self, repo: None)
+    monkeypatch.setattr(Runner, "_daemon_register", lambda self, repo: None)
+
+    runner = Runner(workdir=tmp_path / "home")
+    payload = _payload(9105, url_a)
+    payload["repos"] = [
+        _repo_entry("repo", "team/app", url_a, base_ref="feature/x"),
+        _repo_entry("repo", "team/web", url_b, role="related", base_ref="v1.0"),
+    ]
+    seen = await _run_turn(monkeypatch, runner, payload)
+
+    assert seen["result"][0] == "done"
+    cwd = Path(seen["cwd"])
+    assert _rev(cwd, "HEAD") == feature_a
+    assert (cwd / "README.md").read_text(encoding="utf-8") == "# repo\nfeature\n"
+    prompt = seen["prompt"]
+    assert "涉及 2 个仓库" in prompt
+    related_line = next(
+        line for line in prompt.splitlines() if line.startswith("- team/web（关联仓）：基线 ")
+    )
+    related = Path(related_line.split("：基线 ", 1)[1])
+    assert related != cwd
+    assert _rev(related, "HEAD") == tag_b
+    assert (related / "README.md").read_text(encoding="utf-8") == "# repo\ntag\n"
+    assert str(cwd) in prompt and str(related) in prompt
+    assert "repo_root" in prompt
+    add_dirs = [seen["args"][i + 1] for i, a in enumerate(seen["args"]) if a == "--add-dir"]
+    assert str(cwd) in add_dirs and str(related) in add_dirs
+    assert _rev(runner._repo_dir(url_a), "HEAD") == master_a
+    assert _rev(runner._repo_dir(url_b), "HEAD") == master_b
+
+
+async def test_plan_turn_concurrent_different_base_refs_isolated(tmp_path, monkeypatch):
+    """同一仓两个并发方案轮用不同 base_ref：各自目录/内容不变，共享仓 HEAD 仍为默认分支。"""
+    bare, master = _seed_bare(tmp_path)
+    url = f"file://{bare}"
+    monkeypatch.setattr(Runner, "_crg_sync_bg", lambda self, repo: None)
+    monkeypatch.setattr(Runner, "_daemon_register", lambda self, repo: None)
+    runner = Runner(workdir=tmp_path / "home")
+    both = asyncio.Event()
+    entered = 0
+    seen: dict[str, dict] = {}
+    lock = asyncio.Lock()
+
+    async def fake_run_claude(args, env, *, cwd=None, prompt=None, partial=False):
+        nonlocal entered
+        async with lock:
+            path = Path(cwd)
+            seen[prompt] = {
+                "cwd": path,
+                "head": _rev(path, "HEAD"),
+                "before": (path / "README.md").read_text(encoding="utf-8"),
+            }
+            entered += 1
+            if entered == 2:
+                both.set()
+        await asyncio.wait_for(both.wait(), 5)
+        seen[prompt]["after"] = (path / "README.md").read_text(encoding="utf-8")
+        yield {"kind": "result", "text": "答"}
+
+    async def noop_emit(*_a, **_k):
+        return None
+
+    async def fake_result(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(runner_mod, "run_claude", fake_run_claude)
+    monkeypatch.setattr(runner, "_emit", noop_emit)
+    monkeypatch.setattr(runner, "_result", fake_result)
+
+    payloads = []
+    for req_id, base_ref in ((9111, "feature/x"), (9112, "v1.0")):
+        p = _payload(req_id, url)
+        p["prompt"] = f"q{req_id}"
+        p["repos"] = [_repo_entry("repo", "team/repo", url, base_ref=base_ref)]
+        payloads.append(p)
+    await asyncio.wait_for(
+        asyncio.gather(*(runner._exec_plan_turn(i + 1, p) for i, p in enumerate(payloads))),
+        15,
+    )
+
+    assert entered == 2
+    a, b = seen["q9111"], seen["q9112"]
+    assert a["cwd"] != b["cwd"]
+    assert a["head"] == _bare_rev(bare, "refs/heads/feature/x")
+    assert b["head"] == _bare_rev(bare, "refs/tags/v1.0")
+    assert a["before"] == a["after"] == "# repo\nfeature\n"
+    assert b["before"] == b["after"] == "# repo\ntag\n"
+    shared = runner._repo_dir(url)
+    assert _rev(shared, "HEAD") == master
+    assert (shared / "README.md").read_text(encoding="utf-8") == "# repo\n"
+
+
+async def test_plan_turn_branch_base_ref_moves_updates_baseline_and_crg(tmp_path, monkeypatch):
+    """分支 base_ref 远端前进后：复用同一基线目录、强制检出到新 sha，并触发 CRG 同步。"""
+    bare, master = _seed_bare(tmp_path)
+    url = f"file://{bare}"
+    syncs: list[str] = []
+    monkeypatch.setattr(Runner, "_crg_sync_bg", lambda self, repo: syncs.append(str(repo)))
+    monkeypatch.setattr(Runner, "_daemon_register", lambda self, repo: None)
+    runner = Runner(workdir=tmp_path / "home")
+    payload = _payload(9120, url)
+    payload["repos"] = [_repo_entry("repo", "team/repo", url, base_ref="feature/x")]
+
+    first = await runner._prepare_repos(payload)
+    baseline = Path(first[0]["repo"])
+    old = _bare_rev(bare, "refs/heads/feature/x")
+    assert _rev(baseline, "HEAD") == old
+    assert syncs.count(str(baseline)) == 1
+
+    seed = tmp_path / "seed"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    (seed / "README.md").write_text("# repo\nfeature v2\n", encoding="utf-8")
+    subprocess.run([*git, "commit", "-qam", "feat2"], cwd=seed, check=True)
+    new = _rev(seed, "HEAD")
+    subprocess.run(["git", "push", "-q", str(bare), "feature/x"], cwd=seed, check=True)
+
+    runner._repo_synced[url] = time.monotonic() - 3600  # 过期后重新 fetch
+    second = await runner._prepare_repos(payload)
+    assert second[0]["error"] == ""
+    assert second[0]["repo"] == str(baseline)
+    assert _rev(baseline, "HEAD") == new and new != old
+    assert (baseline / "README.md").read_text(encoding="utf-8") == "# repo\nfeature v2\n"
+    assert syncs.count(str(baseline)) == 2
+    assert _rev(runner._repo_dir(url), "HEAD") == master
+
+
+async def test_plan_turn_base_ref_fetches_when_ttl_skips_sync(tmp_path, monkeypatch):
+    """TTL 内新出现在远端的分支：首次解析不到时强制 fetch 再试，而不是误报不存在。"""
+    bare, master = _seed_bare(tmp_path)
+    url = f"file://{bare}"
+    monkeypatch.setattr(Runner, "_crg_sync_bg", lambda self, repo: None)
+    monkeypatch.setattr(Runner, "_daemon_register", lambda self, repo: None)
+    runner = Runner(workdir=tmp_path / "home")
+    warm = _payload(9130, url)
+    warm["repos"] = [_repo_entry("repo", "team/repo", url)]
+    await runner._prepare_repos(warm)
+    assert url in runner._repo_synced
+
+    seed = tmp_path / "seed"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(["git", "checkout", "-qb", "release/z", "master"], cwd=seed, check=True)
+    (seed / "README.md").write_text("# repo\nrelease\n", encoding="utf-8")
+    subprocess.run([*git, "commit", "-qam", "release"], cwd=seed, check=True)
+    release = _rev(seed, "HEAD")
+    subprocess.run(["git", "push", "-q", str(bare), "release/z"], cwd=seed, check=True)
+
+    payload = _payload(9131, url)
+    payload["repos"] = [_repo_entry("repo", "team/repo", url, base_ref="release/z")]
+    prepared = await runner._prepare_repos(payload)
+    assert prepared[0]["error"] == ""
+    cwd = Path(prepared[0]["repo"])
+    assert _rev(cwd, "HEAD") == release
+    assert (cwd / "README.md").read_text(encoding="utf-8") == "# repo\nrelease\n"
+    assert _rev(runner._repo_dir(url), "HEAD") == master
+
+
 async def test_plan_turn_falls_back_when_repo_unreachable(tmp_path, monkeypatch):
     monkeypatch.setattr(Runner, "_crg_sync_bg", lambda self, repo: None)
     monkeypatch.setattr(Runner, "_daemon_register", lambda self, repo: None)
@@ -484,6 +770,8 @@ async def test_plan_payload_carries_repo(client, db, seeded):
 
     token, _ = await login_as(client, db, seeded["person"].gitlab_username)
     client.headers["Authorization"] = f"Bearer {token}"
+    seeded["project"].dev_base_branch = "dev/1.7.8"
+    await db.commit()
 
     r = await client.post("/api/requirements", json={"system_id": seeded["project"].id, "title": "问答基线"})
     assert r.status_code == 200, r.text
@@ -499,12 +787,29 @@ async def test_plan_payload_carries_repo(client, db, seeded):
     assert task is not None
     assert task.payload["git_http_url"] == "http://gitlab.test/team/repo.git"
     assert task.payload["default_branch"] == "master"
+    assert task.payload["repos"][0]["base_ref"] == "dev/1.7.8"
+    assert task.payload["repos"][0]["default_branch"] == "master"
     raw = decrypt(get_settings().secret_key, task.secrets)
     assert raw is not None
     assert json.loads(raw)["git_token"] == "gl-token"
+    task.status = "done"
+    await db.commit()
+
+    # 迭代分支快照优先于系统 dev_base_branch
+    req = await db.get(Requirement, req_id)
+    req.iteration_branches = {str(seeded["project"].id): "feature/iter"}
+    await db.commit()
+    r = await client.post(f"/api/requirements/{req_id}/plan/messages", json={"content": "再看一次"})
+    assert r.status_code == 200, r.text
+    await db.commit()
+    task2 = await db.scalar(
+        select(RunnerTask).where(RunnerTask.requirement_id == req_id).order_by(RunnerTask.id.desc()).limit(1)
+    )
+    assert task2 is not None and task2.id != task.id
+    assert task2.payload["repos"][0]["base_ref"] == "feature/iter"
 
     # 收尾：别把排队任务留给后面的 /runner/next 用例
-    task.status = "done"
+    task2.status = "done"
     await db.commit()
 
 

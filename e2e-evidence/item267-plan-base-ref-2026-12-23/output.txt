@@ -1,0 +1,20 @@
+== prepared baselines ==
+[app-a] base_ref=dev-base baseline=/var/folders/_j/kz0dttrx729bd9v9bvgn_rdh0000gn/T/vega-item267-e2e-ul4bhgp0/home/vega-workspace/.baselines/app-a-65d79cb73f head=df715471c8c11d549b45130d76805d0194e2edef
+  shared=/var/folders/_j/kz0dttrx729bd9v9bvgn_rdh0000gn/T/vega-item267-e2e-ul4bhgp0/home/vega-workspace/app-a shared_HEAD=db1059f7647f1d4bdb1f18f86c6822266b8c0c61 shared_README=master
+  README='dev-base' mod.version()='dev-base'
+  CRG built_at_commit=df715471c8c11d549b45130d76805d0194e2edef current_sha=df715471c8c11d549b45130d76805d0194e2edef build_incomplete=False
+  CRG graph metadata repo_root=/private/var/folders/_j/kz0dttrx729bd9v9bvgn_rdh0000gn/T/vega-item267-e2e-ul4bhgp0/home/vega-workspace/.baselines/app-a-65d79cb73f git_head_sha=df715471c8c11d549b45130d76805d0194e2edef
+  git status --porcelain=''
+[srch] base_ref=release/2.0 baseline=/var/folders/_j/kz0dttrx729bd9v9bvgn_rdh0000gn/T/vega-item267-e2e-ul4bhgp0/home/vega-workspace/.baselines/srch-bb97c2b68d head=a2ef21410bcbe7eeabf7ffb8837d544a8dc3e427
+  shared=/var/folders/_j/kz0dttrx729bd9v9bvgn_rdh0000gn/T/vega-item267-e2e-ul4bhgp0/home/vega-workspace/srch shared_HEAD=ec9698c2bd6a8908eed96fb3ad3ef19335e9667b shared_README=master
+  README='release/2.0' mod.version()='release/2.0'
+  CRG built_at_commit=a2ef21410bcbe7eeabf7ffb8837d544a8dc3e427 current_sha=a2ef21410bcbe7eeabf7ffb8837d544a8dc3e427 build_incomplete=False
+  CRG graph metadata repo_root=/private/var/folders/_j/kz0dttrx729bd9v9bvgn_rdh0000gn/T/vega-item267-e2e-ul4bhgp0/home/vega-workspace/.baselines/srch-bb97c2b68d git_head_sha=a2ef21410bcbe7eeabf7ffb8837d544a8dc3e427
+  git status --porcelain=''
+== prompt repo lines ==
+- team/app-a（主仓）：基线 /var/folders/_j/kz0dttrx729bd9v9bvgn_rdh0000gn/T/vega-item267-e2e-ul4bhgp0/home/vega-workspace/.baselines/app-a-65d79cb73f
+- team/srch（关联仓）：基线 /var/folders/_j/kz0dttrx729bd9v9bvgn_rdh0000gn/T/vega-item267-e2e-ul4bhgp0/home/vega-workspace/.baselines/srch-bb97c2b68d
+调用 code-review-graph 工具时：各仓基线绝对路径既是代码检出目录也是该仓的 CRG repo_root，直接传给 repo_root（不要传其他 worktree 路径）；查关联仓必须把该仓基线绝对路径传给 repo_root；每个关联仓都要实际检索，不能只看主仓就下结论。
+== branch base_ref moves ==
+[app-a] new_head=453137b60806aba7871ef9dee3903643ff39507c built_at_commit=453137b60806aba7871ef9dee3903643ff39507c current_sha=453137b60806aba7871ef9dee3903643ff39507c repo_root=/private/var/folders/_j/kz0dttrx729bd9v9bvgn_rdh0000gn/T/vega-item267-e2e-ul4bhgp0/home/vega-workspace/.baselines/app-a-65d79cb73f
+== ALL ASSERTIONS PASSED ==

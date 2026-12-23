@@ -607,19 +607,64 @@ class Runner:
         ]
 
     async def _prepare_repos(self, payload: dict) -> list[dict]:
-        """逐仓检出常驻基线；单仓拉不到只记下来，不拖垮整轮问答。"""
+        """逐仓按 base_ref（缺失回落 default_branch）检出基线；单仓失败不拖垮整轮问答。"""
         prepared: list[dict] = []
         for r in self._repos(payload):
             try:
-                async with self._repo_lock(r["git_http_url"]):
+                default_branch = (
+                    r.get("default_branch") or payload.get("default_branch") or ""
+                ).strip()
+                base_ref = (r.get("base_ref") or "").strip() or default_branch
+                if not base_ref:
+                    raise RuntimeError("仓库缺少基准分支")
+                repo_payload = {**payload, **r, "default_branch": default_branch or base_ref}
+                url = r["git_http_url"]
+                async with self._repo_lock(url):
+                    before = self._repo_synced.get(url, 0.0)
                     repo = await self._ensure_project_repo(
-                        {**payload, **r}, max_age=get_settings().plan_repo_fetch_ttl
+                        repo_payload, max_age=get_settings().plan_repo_fetch_ttl
                     )
-                prepared.append({**r, "repo": str(repo), "error": ""})
+                    fetched = self._repo_synced.get(url, 0.0) != before
+                    if not default_branch or base_ref == default_branch:
+                        baseline = repo
+                    else:
+                        try:
+                            baseline = self._ensure_baseline_worktree(repo, base_ref)
+                        except RuntimeError:
+                            # TTL 内跳过了 fetch，新分支/tag 可能还没拉到本地；强制同步后再解析一次
+                            if fetched:
+                                raise
+                            repo = await self._ensure_project_repo(repo_payload)
+                            baseline = self._ensure_baseline_worktree(repo, base_ref)
+                    if baseline != repo:
+                        self._crg_sync_bg(baseline)
+                prepared.append({**r, "repo": str(baseline), "error": ""})
             except Exception as e:  # noqa: BLE001 单个仓不可达不该拖垮整轮问答
                 log.warning("仓库不可用：%s", r.get("path"), exc_info=True)
                 prepared.append({**r, "repo": "", "error": str(e) or "拉取失败"})
         return prepared
+
+    def _ensure_baseline_worktree(self, repo: Path, base_ref: str) -> Path:
+        """把共享常驻仓里某个分支/tag 固定到按 base_ref 复用的独立 worktree。
+
+        不移动共享仓 HEAD：不同 base_ref 的并发任务各自落在不同目录；同一 base_ref 复用目录以共享 CRG 图缓存。
+        tag 不可变，分支移动时下一次问答按新 sha 强制检出，_crg_sync 再按 HEAD 差异增量更新图。
+        """
+        git_dir = str(repo / ".git")
+        ref, _is_tag = _resolve_base_ref(git_dir, base_ref)
+        sha = _git("--git-dir", git_dir, "rev-parse", f"{ref}^{{commit}}").strip()
+        slug = hashlib.sha1(base_ref.encode("utf-8")).hexdigest()[:10]
+        wt = repo.parent / ".baselines" / f"{repo.name}-{slug}"
+        if wt.exists() and not (wt / ".git").exists():
+            shutil.rmtree(wt, ignore_errors=True)
+        if not wt.exists():
+            wt.parent.mkdir(parents=True, exist_ok=True)
+            _git("--git-dir", git_dir, "worktree", "prune", check=False)
+            _git("--git-dir", git_dir, "worktree", "add", "--detach", str(wt), sha)
+        else:
+            _git("--git-dir", git_dir, "worktree", "prune", check=False)
+            _git("checkout", "-q", "--detach", "-f", sha, cwd=wt)
+        return wt
 
     def _docs_dir(self, payload: dict) -> str:
         """一个仓都拉不到时的兜底工作目录：需求文档目录——绝不继承 runner 启动目录（那里有 .env）。"""
