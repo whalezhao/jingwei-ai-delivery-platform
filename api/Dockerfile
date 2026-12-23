@@ -98,7 +98,10 @@ ENV JAVA_HOME=/opt/java/openjdk \
 # anthropics 市场名是官方保留名，本地副本改名 vega-plugins。已有 claude-config 卷会遮住这里装的
 # 插件，runner 启动时由 vega.runner._sync_context_mode_plugin 按卷状态幂等补装/启用。
 COPY vendor/claude-plugins /opt/claude-plugins
-RUN mkdir -p "$CLAUDE_CONFIG_DIR" \
+# context-mode 以 tar.gz vendor（避免把第三方打包 JS 落进 git 与代码扫描），构建期解压后装进本地市场
+RUN tar -xzf /opt/claude-plugins/plugins/context-mode.tar.gz -C /opt/claude-plugins/plugins \
+ && rm /opt/claude-plugins/plugins/context-mode.tar.gz \
+ && mkdir -p "$CLAUDE_CONFIG_DIR" \
  && claude plugin marketplace add /opt/claude-plugins \
  && claude plugin install pyright-lsp@vega-plugins \
  && claude plugin install typescript-lsp@vega-plugins \
