@@ -22,6 +22,7 @@ import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 
+from . import bili
 from .config import context_window_for, get_settings
 
 log = logging.getLogger(__name__)
@@ -58,6 +59,54 @@ _CRG_PROMPT = (
     "只有 CRG 工具报错或明确不可用时才降级 Grep/Read，并在回答里说明降级原因与未覆盖范围，禁止静默退回关键字搜索。"
     "符号级定位补查可用 LSP（定义/引用/类型）；图谱里的路径是基线仓，按行审阅/修改一律以当前工作区为准。"
 )
+
+# context-mode 插件/严格 MCP 的只读工具：只能读索引与统计，绝不放执行代码的
+# ctx_execute/ctx_batch、建索引的 ctx_index、清理/升级/诊断等会改状态的工具。
+_CONTEXT_MODE_SERVER = "/opt/claude-plugins/plugins/context-mode/server.mjs"
+_CONTEXT_MODE_READ_TOOLS = ",".join(
+    [
+        "mcp__context-mode__ctx_search",
+        "mcp__context-mode__ctx_stats",
+        "mcp__plugin_context-mode_context-mode__ctx_search",
+        "mcp__plugin_context-mode_context-mode__ctx_stats",
+    ]
+)
+_CONTEXT_MODE_PROMPT = (
+    "大输出（长日志、网页、超大文件）会被 context-mode 自动索引；需要回查时用 "
+    "mcp__context-mode__ctx_search（严格 MCP 模式）或 mcp__plugin_context-mode_context-mode__ctx_search，"
+    "状态用对应 ctx_stats 工具；只读任务未授权 ctx_execute/ctx_batch/ctx_index 等执行或写入工具，不要调用。"
+)
+
+
+def _context_mode_enabled() -> bool:
+    return (os.environ.get("VEGA_CONTEXT_MODE_DISABLED") or "").strip().lower() not in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _context_mode_tools() -> list[str]:
+    return [_CONTEXT_MODE_READ_TOOLS] if _context_mode_enabled() else []
+
+
+def _context_mode_prompt() -> str:
+    return f"\n{_CONTEXT_MODE_PROMPT}" if _context_mode_enabled() else ""
+
+
+def _context_mode_server_path() -> str:
+    explicit = (os.environ.get("VEGA_CONTEXT_MODE_SERVER") or "").strip()
+    if explicit:
+        return explicit
+    if Path(_CONTEXT_MODE_SERVER).is_file():
+        return _CONTEXT_MODE_SERVER
+    cfg = Path(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude").expanduser()
+    for candidate in sorted((cfg / "plugins" / "cache").glob("*/context-mode/*/server.mjs")):
+        if candidate.is_file():
+            return str(candidate)
+    return _CONTEXT_MODE_SERVER
+
 
 # 方案轮查历史/跨分支只能靠 git。只放只读子命令与只读形式：
 # 不放 checkout/switch/fetch/pull/push/commit/reset/clean 等会写的命令；
@@ -448,6 +497,13 @@ async def run_claude(
     env.update(env_extra)
     # 子 agent 的文本/思考也进流（默认只转发其工具事件），完整转录不必落节点盘
     env.setdefault("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1")
+    # RTK 重写后的命令会重新过 --allowedTools：只读白名单不含 rtk，所以仅开发任务
+    # （--dangerously-skip-permissions）启用 hook，只读/方案/评审阶段保持 no-op
+    env.pop("VEGA_RTK_ACTIVE", None)
+    if "--dangerously-skip-permissions" in args:
+        env["VEGA_RTK_ACTIVE"] = "1"
+    # 所有 claude 调用统一经本地 bili 代理压缩上下文；关闭或不可用时 fail-safe 直连
+    bili.rewrite_env(env)
     # 每轮都重开进程：这些时间点用来分清「CLI 冷启动」和「模型首字」各占多少，
     # 调优前先量，别凭感觉改（timing 事件由调用方汇总成一行日志）
     t0 = time.monotonic()
@@ -645,29 +701,40 @@ async def run_claude(
         raise ClaudeError(f"claude -p 退出码 {rc}: {terminal or '(无 result 事件)'} | {stderr[-300:]}")
 
 
+def _context_mode_mcp_server() -> dict:
+    return {
+        "type": "stdio",
+        "command": "node",
+        "args": [_context_mode_server_path(), "--agent", "claude-code"],
+    }
+
+
 def _crg_only_mcp_config(url: str | None = None) -> str | None:
-    """只带 code-review-graph 的 --mcp-config（配 --strict-mcp-config 用）。
+    """严格 MCP 配置：只带 code-review-graph（可选并入 context-mode 只读插件 MCP）。
 
     url 是 runner 维护的常驻 HTTP server（见 crg_http.py）：stdio 每次都要重新导入
     fastmcp（~4.4s），HTTP 复用已加载的进程，工具定义与 stdio 完全一致。
     没有可用的 URL 时退回 CLAUDE_CONFIG_DIR/.claude.json 里的 stdio 定义（runner
     启动时按 .env 合并好的，不在代码里复制一份，免得两处配置漂移）；取不到返回
     None → 调用方退回全量 MCP。
+    context-mode 的 MCP 由插件提供，--strict-mcp-config 会把插件自带 server 排除，
+    所以显式并入同一份配置，保证 CRG 与 context-mode 都在。
     """
     if url:
-        return json.dumps(
-            {"mcpServers": {"code-review-graph": {"type": "http", "url": url}}},
-            ensure_ascii=False,
-        )
-    cfg = Path(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude").expanduser() / ".claude.json"
-    try:
-        data = json.loads(cfg.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    server = (data.get("mcpServers") or {}).get("code-review-graph")
-    if not server:
-        return None
-    return json.dumps({"mcpServers": {"code-review-graph": server}}, ensure_ascii=False)
+        servers: dict = {"code-review-graph": {"type": "http", "url": url}}
+    else:
+        cfg = Path(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude").expanduser() / ".claude.json"
+        try:
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        server = (data.get("mcpServers") or {}).get("code-review-graph")
+        if not server:
+            return None
+        servers = {"code-review-graph": server}
+    if _context_mode_enabled():
+        servers["context-mode"] = _context_mode_mcp_server()
+    return json.dumps({"mcpServers": servers}, ensure_ascii=False)
 
 
 def _am_curl_rules(am_url: str | None = None) -> list[str]:
@@ -714,6 +781,7 @@ def plan_args(
                 "LSP",
                 "Skill",
                 _CRG_READ_TOOLS,
+                *_context_mode_tools(),
                 _GIT_READ,
                 _OFFICE_READ,
                 *_am_curl_rules(am_url),
@@ -724,8 +792,8 @@ def plan_args(
     for d in extra_dirs or []:
         argv += ["--add-dir", d]
     argv += [flag, session_id]
-    # 白名单里只有 code-review-graph 一个 MCP：其余 server（serena 等）每轮都要连一次，
-    # 连上也不可用。--strict-mcp-config 只保留它，配置取不到则退回全量。
+    # 白名单里只有 code-review-graph 与 context-mode 两个 MCP：其余 server（serena 等）
+    # 每轮都要连一次，连上也不可用。--strict-mcp-config 只保留这两个，配置取不到则退回全量。
     # 必须写成 --mcp-config=<json> 单 token：该参数可变长，空格形式会把后面的位置参数
     # （prompt）当成第二个配置值吃掉，CLI 报 "was read as a value of --mcp-config"。
     if get_settings().plan_strict_mcp:
@@ -741,7 +809,7 @@ def plan_args(
         f"{_PLAN_MODE_PROMPT}\n{_DIALOG_TOOLS_PROMPT}"
         if permission_mode == "plan"
         else _DIALOG_TOOLS_PROMPT
-    )
+    ) + _context_mode_prompt()
     argv += ["--append-system-prompt", sys_prompt]
     if permission_mode and permission_mode not in ("default", "plan"):
         argv += ["--permission-mode", permission_mode]
@@ -796,6 +864,7 @@ def egm_plan_args(
                 "LSP",
                 "Agent",
                 _CRG_READ_TOOLS,
+                *_context_mode_tools(),
                 _READONLY_BASH,
                 f"Write({art}/**)",
                 f"Edit({art}/**)",
@@ -807,7 +876,7 @@ def egm_plan_args(
         # EGM 支持用 CLAUDE.md 里的 `EGM artifact directory:` 指定产物目录，
         # 无头运行没有项目 CLAUDE.md，改成同一句话走 system prompt
         "--append-system-prompt",
-        f"EGM artifact directory: {artifact_dir.rstrip('/')}",
+        f"EGM artifact directory: {artifact_dir.rstrip('/')}{_context_mode_prompt()}",
         # 产物目录在 cwd（基线仓库）之外：不加 --add-dir，白名单写了也进不去
         "--add-dir",
         artifact_dir.rstrip("/"),
@@ -848,6 +917,7 @@ def egm_review_args(
                 "Agent",
                 "Skill",
                 _CRG_READ_TOOLS,
+                *_context_mode_tools(),
                 _READONLY_BASH,
                 _OFFICE_READ,
                 f"Write({art}/**)",
@@ -857,7 +927,7 @@ def egm_review_args(
         ),
         *_SETTING_SOURCES,
         "--append-system-prompt",
-        f"EGM artifact directory: {artifact_dir.rstrip('/')}\n{_CRG_PROMPT}",
+        f"EGM artifact directory: {artifact_dir.rstrip('/')}\n{_CRG_PROMPT}{_context_mode_prompt()}",
         "--add-dir",
         artifact_dir.rstrip("/"),
         "--add-dir",
@@ -894,6 +964,7 @@ def light_review_args(
                 "LSP",
                 "Skill",
                 _CRG_READ_TOOLS,
+                *_context_mode_tools(),
                 _READONLY_BASH,
                 _OFFICE_READ,
                 f"Write({art}/**)",
@@ -903,7 +974,7 @@ def light_review_args(
         ),
         *_SETTING_SOURCES,
         "--append-system-prompt",
-        f"EGM artifact directory: {artifact_dir.rstrip('/')}\n{_CRG_PROMPT}",
+        f"EGM artifact directory: {artifact_dir.rstrip('/')}\n{_CRG_PROMPT}{_context_mode_prompt()}",
         "--add-dir",
         artifact_dir.rstrip("/"),
         *[x for d in (extra_dirs or []) for x in ("--add-dir", d)],

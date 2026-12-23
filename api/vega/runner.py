@@ -38,7 +38,7 @@ from .claude import (
     review_args,
     run_claude,
 )
-from . import crg_review
+from . import bili, crg_review
 from .config import get_settings
 from .crg_http import CrgHttpPool
 from .numbering import gen_session_id
@@ -2034,6 +2034,230 @@ def _sync_runner_prompt(report: dict[str, list[str]], src: str | Path | None = N
         report["failed"].append("runner-prompt")
 
 
+RTK_HOOK_SRC = "/opt/runner-rtk-hook"
+PLUGIN_MARKETPLACE = "vega-plugins"
+CONTEXT_MODE_PLUGIN = "context-mode@vega-plugins"
+
+
+def _env_truthy(name: str) -> bool:
+    return (os.environ.get(name) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _read_settings(path: Path) -> dict | None:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        log.warning("settings.json 解析失败，跳过更新: %s", path)
+        return None
+    if not isinstance(data, dict):
+        log.warning("settings.json 不是 JSON 对象，跳过更新: %s", path)
+        return None
+    return data
+
+
+def _write_settings(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp-{uuid.uuid4().hex[:8]}")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+def _is_rtk_hook_cmd(cmd: str) -> bool:
+    return cmd == RTK_HOOK_SRC or Path(cmd).name == "runner-rtk-hook"
+
+
+def _sync_rtk_hook(report: dict[str, list[str]], src: str | Path | None = None) -> None:
+    """把 RTK PreToolUse hook 幂等合并进 CLAUDE_CONFIG_DIR/settings.json。
+
+    卷里的 settings.json 可能还有插件/主题等其他字段，只增删我们自己的 hook；
+    内容无变化不重写（mtime 不变）。VEGA_RTK_DISABLED=1 时移除自己的 hook。
+    """
+    hook_src = Path(src or os.environ.get("VEGA_RTK_HOOK") or RTK_HOOK_SRC)
+    enabled = not _env_truthy("VEGA_RTK_DISABLED")
+    if enabled and not hook_src.is_file():
+        return
+    command = str(hook_src)
+    path = Path(_claude_config_dir()) / "settings.json"
+    data = _read_settings(path)
+    if data is None:
+        report["failed"].append("rtk-hook")
+        return
+    original = json.dumps(data, sort_keys=True, ensure_ascii=False)
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        hooks = {}
+    pre = hooks.get("PreToolUse")
+    pre_list = pre if isinstance(pre, list) else []
+    had_ours = False
+    kept_entries: list = []
+    for entry in pre_list:
+        if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+            kept_entries.append(entry)
+            continue
+        kept_hooks = []
+        removed = False
+        for hook in entry["hooks"]:
+            cmd = hook.get("command") if isinstance(hook, dict) else None
+            if isinstance(cmd, str) and _is_rtk_hook_cmd(cmd):
+                had_ours = True
+                removed = True
+            else:
+                kept_hooks.append(hook)
+        if removed and not kept_hooks:
+            continue
+        new_entry = dict(entry)
+        new_entry["hooks"] = kept_hooks
+        kept_entries.append(new_entry)
+    if enabled:
+        kept_entries.append(
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+        )
+    hooks = dict(hooks)
+    if kept_entries:
+        hooks["PreToolUse"] = kept_entries
+    else:
+        hooks.pop("PreToolUse", None)
+    data = dict(data)
+    if hooks:
+        data["hooks"] = hooks
+    else:
+        data.pop("hooks", None)
+    after = json.dumps(data, sort_keys=True, ensure_ascii=False)
+    if after == original:
+        report["skipped"].append("rtk-hook")
+        return
+    try:
+        _write_settings(path, data)
+    except OSError as exc:
+        log.warning("同步 RTK hook 失败: %s", exc)
+        report["failed"].append("rtk-hook")
+        return
+    if enabled:
+        report["updated" if had_ours else "installed"].append("rtk-hook")
+    else:
+        report["updated"].append("rtk-hook")
+
+
+def _context_mode_installed(config_dir: Path) -> bool:
+    path = config_dir / "plugins" / "installed_plugins.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    entries = ((data.get("plugins") or {}).get(CONTEXT_MODE_PLUGIN)) or []
+    if isinstance(entries, dict):
+        entries = [entries]
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        install_path = entry.get("installPath")
+        if install_path and (Path(install_path) / "server.mjs").is_file():
+            return True
+    return False
+
+
+def _sync_context_mode_plugin(report: dict[str, list[str]], src: str | Path | None = None) -> None:
+    """确保 context-mode 插件装进卷内 CLAUDE_CONFIG_DIR 且 enabledPlugins 为 true。
+
+    镜像构建时已装过一份，但已有 claude-config 卷会遮住镜像目录，所以启动时按卷状态
+    幂等补装/启用；VEGA_CONTEXT_MODE_DISABLED=1 时把 enabledPlugins 置 false。
+    宿主机没有 /opt/claude-plugins 时仅在已安装的情况下同步开关，不调用 claude CLI。
+    """
+    cfg = Path(_claude_config_dir())
+    settings_path = cfg / "settings.json"
+    if _env_truthy("VEGA_CONTEXT_MODE_DISABLED"):
+        if not settings_path.exists():
+            return
+        data = _read_settings(settings_path)
+        if data is None:
+            report["failed"].append("context-mode-plugin")
+            return
+        enabled_map = data.get("enabledPlugins")
+        if isinstance(enabled_map, dict) and enabled_map.get(CONTEXT_MODE_PLUGIN):
+            enabled_map = dict(enabled_map)
+            enabled_map[CONTEXT_MODE_PLUGIN] = False
+            data = dict(data)
+            data["enabledPlugins"] = enabled_map
+            try:
+                _write_settings(settings_path, data)
+            except OSError as exc:
+                log.warning("关闭 context-mode 插件失败: %s", exc)
+                report["failed"].append("context-mode-plugin")
+                return
+            report["updated"].append("context-mode-plugin")
+        else:
+            report["skipped"].append("context-mode-plugin")
+        return
+    installed = _context_mode_installed(cfg)
+    source = Path(src or os.environ.get("VEGA_CLAUDE_PLUGINS_DIR") or "/opt/claude-plugins")
+    has_source = (source / ".claude-plugin" / "marketplace.json").is_file()
+    if not installed and not has_source:
+        return
+    report_status: str | None = None
+    if not installed:
+        env = {**os.environ, "CLAUDE_CONFIG_DIR": str(cfg)}
+
+        def run(cmd: list[str]) -> subprocess.CompletedProcess:
+            return subprocess.run(cmd, capture_output=True, text=True, env=env)
+
+        try:
+            listed = run(["claude", "plugin", "marketplace", "list"])
+            out = (listed.stdout or "") + (listed.stderr or "")
+            if PLUGIN_MARKETPLACE not in out:
+                r = run(["claude", "plugin", "marketplace", "add", str(source)])
+                if r.returncode != 0:
+                    log.warning("注册本地插件市场失败: %s", (r.stderr or r.stdout).strip()[:300])
+                    report["failed"].append("context-mode-plugin")
+                    return
+            r = run(["claude", "plugin", "install", CONTEXT_MODE_PLUGIN])
+            out = ((r.stdout or "") + (r.stderr or "")).lower()
+            if r.returncode != 0 and "already installed" not in out:
+                log.warning("安装 context-mode 插件失败: %s", out.strip()[:300])
+                report["failed"].append("context-mode-plugin")
+                return
+            report_status = "skipped" if "already installed" in out else "installed"
+            if not _context_mode_installed(cfg):
+                log.warning("context-mode 插件安装后未在卷内找到 server.mjs")
+                report["failed"].append("context-mode-plugin")
+                return
+        except FileNotFoundError:
+            log.warning("未找到 claude CLI，无法安装 context-mode 插件")
+            report["failed"].append("context-mode-plugin")
+            return
+    data = _read_settings(settings_path)
+    if data is None:
+        report["failed"].append("context-mode-plugin")
+        return
+    enabled_map = data.get("enabledPlugins")
+    if enabled_map is not None and not isinstance(enabled_map, dict):
+        log.warning("settings.json enabledPlugins 不是对象，跳过启用 context-mode")
+        report["failed"].append("context-mode-plugin")
+        return
+    settings_changed = False
+    if not (isinstance(enabled_map, dict) and enabled_map.get(CONTEXT_MODE_PLUGIN) is True):
+        enabled_map = dict(enabled_map or {})
+        enabled_map[CONTEXT_MODE_PLUGIN] = True
+        data = dict(data)
+        data["enabledPlugins"] = enabled_map
+        try:
+            _write_settings(settings_path, data)
+        except OSError as exc:
+            log.warning("启用 context-mode 插件失败: %s", exc)
+            report["failed"].append("context-mode-plugin")
+            return
+        settings_changed = True
+    if report_status is None:
+        report_status = "updated" if settings_changed else "skipped"
+    report[report_status].append("context-mode-plugin")
+
+
 def _bootstrap_plugins(report: dict[str, list[str]]) -> None:
     """LSP 插件装进 CLAUDE_CONFIG_DIR（claude CLI 幂等：重复 install rc=0 输出 already installed）。"""
     env = {**os.environ, "CLAUDE_CONFIG_DIR": _claude_config_dir()}
@@ -2112,6 +2336,8 @@ def _startup_sync() -> None:
         report: dict[str, list[str]] = {"installed": [], "updated": [], "skipped": [], "failed": []}
         _sync_document_skills(report)
         _sync_runner_prompt(report)
+        _sync_rtk_hook(report)
+        _sync_context_mode_plugin(report)
         if report["installed"] or report["updated"] or report["failed"]:
             log.info("启动同步: %s", report)
     except OSError:
@@ -2130,6 +2356,10 @@ async def _worker_main() -> None:
         _merge_mcp_servers(_claude_config_dir())
     except OSError:
         log.warning("MCP 配置合并失败，claude 将没有 code-review-graph/serena", exc_info=True)
+    try:
+        bili.start(_claude_config_dir())
+    except Exception:  # noqa: BLE001 - fail-safe：bili 起不来也要让 runner 继续跑，后续直连
+        log.warning("bili 代理初始化异常，claude 将直连原上游", exc_info=True)
     runner = Runner()
     log.info("runner %s 启动，api=%s", name, s.api_url)
     loop = asyncio.get_running_loop()
@@ -2159,6 +2389,7 @@ async def _worker_main() -> None:
     heartbeat.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await heartbeat
+    bili.stop()
     log.info("runner drained and stopped")
 
 

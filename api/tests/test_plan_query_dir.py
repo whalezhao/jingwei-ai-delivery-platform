@@ -155,7 +155,7 @@ def test_plan_args_plan_mode_is_platform_prompt():
     # 默认/其他模式也带工具边界提示：模型不能拿 Bash 探索仓库，否则会被权限审批拦下
     for perm in (None, "default", "acceptEdits"):
         got = plan_args("sid", False, permission_mode=perm)
-        assert got[got.index("--append-system-prompt") + 1] == _DIALOG_TOOLS_PROMPT
+        assert got[got.index("--append-system-prompt") + 1].startswith(_DIALOG_TOOLS_PROMPT)
 
     # 默认与计划模式都必须点名 CRG 图谱/向量工具，并说明多仓 repo_root 与降级约束
     for perm in (None, "default", "plan"):
@@ -171,18 +171,22 @@ def test_plan_args_plan_mode_is_platform_prompt():
 
 
 def test_plan_args_strict_mcp_only_crg(tmp_path, monkeypatch):
-    """每轮只加载 CRG 这一个 MCP（省 serena 冷启动），定义仍来自 runner 的 .claude.json。"""
+    """每轮只加载 CRG + context-mode 两个 MCP（省 serena 冷启动），CRG 定义来自 .claude.json。"""
     crg = {"command": "code-review-graph", "args": ["mcp"], "env": {"CRG_OPENAI_MODEL": "m"}}
     (tmp_path / ".claude.json").write_text(
         json.dumps({"mcpServers": {"code-review-graph": crg, "serena": {"command": "serena"}}}),
         encoding="utf-8",
     )
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("VEGA_CONTEXT_MODE_SERVER", "/opt/cm/server.mjs")
+    cm = {"type": "stdio", "command": "node", "args": ["/opt/cm/server.mjs", "--agent", "claude-code"]}
     args = plan_args("sid", False)
     assert "--strict-mcp-config" in args
     # 单 token 形式：可变长的 --mcp-config 用空格形式会吃掉后面的 prompt
     cfg = next(a for a in args if a.startswith("--mcp-config="))
-    assert json.loads(cfg.split("=", 1)[1]) == {"mcpServers": {"code-review-graph": crg}}
+    assert json.loads(cfg.split("=", 1)[1]) == {
+        "mcpServers": {"code-review-graph": crg, "context-mode": cm}
+    }
     assert "--mcp-config" not in args
 
     # 常驻 HTTP server 的 URL 优先于 .claude.json 里的 stdio 定义（同一份工具表）
@@ -190,8 +194,21 @@ def test_plan_args_strict_mcp_only_crg(tmp_path, monkeypatch):
     args = plan_args("sid", False, crg_url=url)
     cfg = next(a for a in args if a.startswith("--mcp-config="))
     assert json.loads(cfg.split("=", 1)[1]) == {
+        "mcpServers": {
+            "code-review-graph": {"type": "http", "url": url},
+            "context-mode": cm,
+        }
+    }
+
+    # 关闭 context-mode 开关：严格配置只剩 CRG，白名单与提示词也不含 ctx 工具
+    monkeypatch.setenv("VEGA_CONTEXT_MODE_DISABLED", "1")
+    args = plan_args("sid", False, crg_url=url)
+    cfg = next(a for a in args if a.startswith("--mcp-config="))
+    assert json.loads(cfg.split("=", 1)[1]) == {
         "mcpServers": {"code-review-graph": {"type": "http", "url": url}}
     }
+    assert "ctx_search" not in args[args.index("--allowedTools") + 1]
+    monkeypatch.delenv("VEGA_CONTEXT_MODE_DISABLED")
 
     # 关掉开关 / 读不到定义（自定义 CLAUDE_CONFIG_DIR 没这文件）时退回 CLI 默认加载
     monkeypatch.setattr(get_settings(), "plan_strict_mcp", False)

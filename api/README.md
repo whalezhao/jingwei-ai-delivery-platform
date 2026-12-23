@@ -14,7 +14,7 @@ application code lives under [`./vega/README.md`](./vega/README.md).
 - Runtime dependencies: FastAPI, uvicorn, async SQLAlchemy 2 (`aiosqlite` + `asyncpg`), httpx, APScheduler `<4`, cryptography, pydantic-settings, python-multipart [`pyproject.toml:dependencies`].
 - Dev dependencies: pytest, pytest-asyncio, respx; pytest runs with `asyncio_mode="auto"`, `testpaths=["tests"]`, `pythonpath=["."]` [`pyproject.toml:dependency-groups.dev`], [`pyproject.toml:tool.pytest.ini_options`].
 - API image: build target `api`, exposes port 8000, runs `uvicorn vega.main:app --timeout-graceful-shutdown 3` [`Dockerfile:FROM base AS api`], [`Dockerfile:CMD`].
-- Runner image: build target `runner`, runs `python -m vega.runner`; baking git, node 22, JRE 25, claude-code 2.1.351, ast-grep, pyright, typescript-language-server, jdtls, code-review-graph, serena-agent, pre-commit [`Dockerfile:FROM base AS runner`], [`Dockerfile:CMD`].
+- Runner image: build target `runner`, runs `python -m vega.runner`; baking git, node 24, JRE 25, claude-code 2.1.351, ast-grep, pyright, typescript-language-server, jdtls, code-review-graph, serena-agent, pre-commit, billion-context, rtk, and the vendored context-mode plugin [`Dockerfile:FROM base AS runner`], [`Dockerfile:CMD`].
 - Runner global prompt: `runner-claude.md` is baked into the image at `/opt/runner-claude.md` and synced idempotently to `$CLAUDE_CONFIG_DIR/CLAUDE.md` on runner startup (the claude-config volume is not overwritten on image updates).
 - Child contract: [`./vega/README.md`](./vega/README.md) — package layout, state machines and internal modules.
 - Local dev env: `.env` is read by pydantic-settings from the working directory; currently only sets `VEGA_OCTO_API_URL` [`.env:VEGA_OCTO_API_URL`].

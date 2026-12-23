@@ -93,6 +93,18 @@
           }
         }
       }
+    },
+    {
+      "name": "context-mode",
+      "description": "Context window saver: sandboxed code execution, FTS5 search, session continuity",
+      "version": "2.2.23",
+      "author": {
+        "name": "Mert Koseoglu",
+        "url": "https://github.com/mksglu/context-mode#readme"
+      },
+      "source": "./plugins/context-mode",
+      "category": "development",
+      "strict": false
     }
   ]
 }
