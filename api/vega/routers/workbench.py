@@ -5,12 +5,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
+import weakref
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import bindparam, func, or_, select, text, tuple_
+from sqlalchemy import bindparam, case, func, or_, select, text, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from ..auth import current_person
 from ..bug_feedback import iteration_branch
@@ -29,6 +32,7 @@ from ..models import (
     PlanMessage,
     PlanReview,
     PlanVersion,
+    RunnerNode,
     RunnerTask,
     System,
     SystemOwner,
@@ -38,7 +42,6 @@ from ..models import (
 )
 from ..plan_scope import UNKNOWN, parse_plan_scope
 from .requirements import _can_open
-from .tasks import _runner_names
 
 router = APIRouter(prefix="/api/workbench", tags=["workbench"])
 
@@ -85,6 +88,283 @@ def _event_project_id(payload: dict) -> int | None:
         return int(pid) if pid is not None else None
     except (TypeError, ValueError):
         return None
+
+
+_GITLAB_EVENT_TYPES = ("Pipeline Hook", "Merge Request Hook")
+_WORKBENCH_EVENT_WINDOW = 2000
+_NOTIFY_LOG_WINDOW = 4000
+_DEV_TASK_FIELDS = (
+    DevTask.id,
+    DevTask.requirement_id,
+    DevTask.system_id,
+    DevTask.code,
+    DevTask.status,
+    DevTask.am_agent_id,
+    DevTask.title,
+    DevTask.branch,
+    DevTask.mr_iid,
+    DevTask.mr_url,
+    DevTask.error,
+    DevTask.created_at,
+    DevTask.updated_at,
+    DevTask.merged_at,
+    DevTask.rework_round,
+)
+
+
+def _compact_gitlab_event(event_type: str, payload) -> dict | None:
+    """把 webhook payload 压成工作台需要的精简记录；畸形行返回 None（仍占窗口名额）。"""
+    if not isinstance(payload, dict):
+        return None
+    gl_pid = _event_project_id(payload)
+    attrs = payload.get("object_attributes") or {}
+    if gl_pid is None or not isinstance(attrs, dict):
+        return None
+    if event_type == "Pipeline Hook":
+        failed_jobs = []
+        for job in payload.get("builds") or []:
+            if (
+                isinstance(job, dict)
+                and job.get("status") == "failed"
+                and not job.get("allow_failure")
+            ):
+                failed_jobs.append({"name": job.get("name"), "stage": job.get("stage")})
+        duration = attrs.get("duration")
+        try:
+            duration = float(duration) if duration is not None else None
+        except (TypeError, ValueError):
+            duration = None
+        return {
+            "kind": "pipeline",
+            "project_id": gl_pid,
+            "pipeline": {
+                "id": attrs.get("id"),
+                "sha": str(attrs.get("sha") or ""),
+                "status": attrs.get("status"),
+                "name": attrs.get("name"),
+                "url": attrs.get("url") or attrs.get("web_url"),
+                "duration": duration,
+                "updated_at": _webhook_iso(attrs.get("updated_at") or attrs.get("finished_at")),
+                "failed_jobs": failed_jobs,
+            },
+        }
+    iid = attrs.get("iid")
+    sha = attrs.get("merge_commit_sha") or attrs.get("squash_commit_sha")
+    if iid is not None and sha:
+        try:
+            return {"kind": "merge", "project_id": gl_pid, "iid": int(iid), "sha": str(sha)}
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+# gitlab_event / notify_log 都是只追加的落库表；工作台每 5s 轮询，原实现每次都要
+# 拉 2000 条大 payload + 4000 条通知全文反序列化（生产实测仅这两项就 ~2s）。
+# 这里在进程内缓存按组划分的最近 N 行窗口：
+#   1. 首次访问某组时拉该组最近 N 行建立窗口（含畸形行占位，保持 limit 语义一致）；
+#   2. 之后每次请求只用 MAX(id) 探测新行，仅增量补拉新增行；
+#   3. 多个组组合查询时在内存中合并取最新 N 行（每组各保留最近 N 行即可覆盖任意组合）。
+_gl_cache_max_id: int | None = None
+_gl_group_rows: dict[int, dict[int, dict | None]] = {}
+_nl_cache_max_id: int | None = None
+_nl_group_rows: dict[int, dict[int, tuple]] = {}
+_workbench_cache_locks: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def _workbench_cache_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _workbench_cache_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _workbench_cache_locks[loop] = lock
+    return lock
+
+
+def _trim_group_rows(bucket: dict, window: int) -> None:
+    overflow = len(bucket) - window
+    if overflow > 0:
+        for row_id in sorted(bucket)[:overflow]:
+            bucket.pop(row_id, None)
+
+
+async def _workbench_cache_max_ids(db: AsyncSession) -> tuple[int, int]:
+    """一次往返取两张只追加表的最新 id，供两个缓存共用（比分别 MAX/ORDER BY 少一次查询）。"""
+    row = (
+        await db.execute(
+            select(
+                select(GitlabEvent.id)
+                .order_by(GitlabEvent.id.desc())
+                .limit(1)
+                .scalar_subquery(),
+                select(NotifyLog.id)
+                .order_by(NotifyLog.id.desc())
+                .limit(1)
+                .scalar_subquery(),
+            )
+        )
+    ).first()
+    return int((row[0] if row else None) or 0), int((row[1] if row else None) or 0)
+
+
+async def _gitlab_event_records(
+    db: AsyncSession, group_ids: set[int], cur_max: int | None = None
+) -> list[dict]:
+    """返回 group_ids 窗口内（最新 2000 行）的有效事件精简记录，按事件 id 倒序。"""
+    global _gl_cache_max_id
+    async with _workbench_cache_lock():
+        if cur_max is None:
+            cur_max = int(
+                await db.scalar(
+                    select(GitlabEvent.id).order_by(GitlabEvent.id.desc()).limit(1)
+                )
+                or 0
+            )
+        loaded = list(_gl_group_rows)
+        if _gl_cache_max_id is None:
+            _gl_cache_max_id = cur_max
+        elif cur_max > _gl_cache_max_id and loaded:
+            rows = (
+                await db.execute(
+                    select(
+                        GitlabEvent.id,
+                        GitlabEvent.group_id,
+                        GitlabEvent.event_type,
+                        GitlabEvent.payload,
+                    )
+                    .where(
+                        GitlabEvent.id > _gl_cache_max_id,
+                        GitlabEvent.id <= cur_max,
+                        GitlabEvent.group_id.in_(loaded),
+                        GitlabEvent.event_type.in_(_GITLAB_EVENT_TYPES),
+                    )
+                    .order_by(GitlabEvent.id)
+                )
+            ).all()
+            touched: set[int] = set()
+            for eid, gid, etype, payload in rows:
+                bucket = _gl_group_rows.get(gid)
+                if bucket is None:
+                    continue
+                bucket[eid] = _compact_gitlab_event(etype, payload)
+                touched.add(gid)
+            for gid in touched:
+                _trim_group_rows(_gl_group_rows[gid], _WORKBENCH_EVENT_WINDOW)
+        if _gl_cache_max_id is not None and cur_max > _gl_cache_max_id:
+            _gl_cache_max_id = cur_max
+        for gid in sorted(group_ids):
+            if gid in _gl_group_rows:
+                continue
+            rows = (
+                await db.execute(
+                    select(GitlabEvent.id, GitlabEvent.event_type, GitlabEvent.payload)
+                    .where(
+                        GitlabEvent.group_id == gid,
+                        GitlabEvent.event_type.in_(_GITLAB_EVENT_TYPES),
+                    )
+                    .order_by(GitlabEvent.id.desc())
+                    .limit(_WORKBENCH_EVENT_WINDOW)
+                )
+            ).all()
+            _gl_group_rows[gid] = {
+                eid: _compact_gitlab_event(etype, payload) for eid, etype, payload in rows
+            }
+    merged: list[tuple[int, dict | None]] = []
+    for gid in group_ids:
+        merged.extend(_gl_group_rows.get(gid, {}).items())
+    merged.sort(key=lambda item: item[0], reverse=True)
+    return [rec for _eid, rec in merged[:_WORKBENCH_EVENT_WINDOW] if rec is not None]
+
+
+async def _notify_log_rows(
+    db: AsyncSession, group_ids: set[int], cur_max: int | None = None
+) -> list[tuple]:
+    """返回 group_ids 窗口内（最新 4000 行）的通知日志，按 id 倒序。"""
+    global _nl_cache_max_id
+    async with _workbench_cache_lock():
+        if cur_max is None:
+            cur_max = int(
+                await db.scalar(select(NotifyLog.id).order_by(NotifyLog.id.desc()).limit(1)) or 0
+            )
+        loaded = list(_nl_group_rows)
+        if _nl_cache_max_id is None:
+            _nl_cache_max_id = cur_max
+        elif cur_max > _nl_cache_max_id and loaded:
+            rows = (
+                await db.execute(
+                    select(
+                        NotifyLog.id,
+                        NotifyLog.group_id,
+                        NotifyLog.content,
+                        NotifyLog.reason,
+                        NotifyLog.ok,
+                        NotifyLog.created_at,
+                    )
+                    .where(
+                        NotifyLog.id > _nl_cache_max_id,
+                        NotifyLog.id <= cur_max,
+                        NotifyLog.group_id.in_(loaded),
+                    )
+                    .order_by(NotifyLog.id)
+                )
+            ).all()
+            touched: set[int] = set()
+            for eid, gid, content, reason, ok, created_at in rows:
+                bucket = _nl_group_rows.get(gid)
+                if bucket is None:
+                    continue
+                bucket[eid] = (content, reason, ok, created_at)
+                touched.add(gid)
+            for gid in touched:
+                _trim_group_rows(_nl_group_rows[gid], _NOTIFY_LOG_WINDOW)
+        if _nl_cache_max_id is not None and cur_max > _nl_cache_max_id:
+            _nl_cache_max_id = cur_max
+        for gid in sorted(group_ids):
+            if gid in _nl_group_rows:
+                continue
+            rows = (
+                await db.execute(
+                    select(
+                        NotifyLog.id,
+                        NotifyLog.content,
+                        NotifyLog.reason,
+                        NotifyLog.ok,
+                        NotifyLog.created_at,
+                    )
+                    .where(NotifyLog.group_id == gid)
+                    .order_by(NotifyLog.id.desc())
+                    .limit(_NOTIFY_LOG_WINDOW)
+                )
+            ).all()
+            _nl_group_rows[gid] = {
+                eid: (content, reason, ok, created_at)
+                for eid, content, reason, ok, created_at in rows
+            }
+    merged: list[tuple[int, tuple]] = []
+    for gid in group_ids:
+        merged.extend(_nl_group_rows.get(gid, {}).items())
+    merged.sort(key=lambda item: item[0], reverse=True)
+    return [row for _eid, row in merged[:_NOTIFY_LOG_WINDOW]]
+
+
+async def _prewarm_workbench_cache() -> None:
+    """进程启动时预热工作台事件缓存并跑一遍默认查询（同时预热 SQLAlchemy 语句编译缓存），
+    避免重启后的首个 /api/workbench 冷扫描/冷编译。"""
+    from ..db import sessionmaker
+
+    try:
+        async with sessionmaker()() as db:
+            group_ids = set(
+                (await db.scalars(select(System.group_id).distinct())).all()
+            )
+            if group_ids:
+                gl_max, nl_max = await _workbench_cache_max_ids(db)
+                await _gitlab_event_records(db, group_ids, gl_max)
+                await _notify_log_rows(db, group_ids, nl_max)
+            me = await db.scalar(select(Person).order_by(Person.id).limit(1))
+            if me is not None:
+                await workbench(db=db, _me=me)
+    except Exception:  # noqa: BLE001 预热失败不影响服务，首个请求会按需加载
+        return
 
 
 def _issue_blocker(issue) -> bool:
@@ -285,25 +565,44 @@ async def workbench(
         .order_by(DevGroup.id)
     )
 
-    proj_q = select(System.id)
+    system_scope = select(System.id)
     if group_id:
-        proj_q = proj_q.where(System.group_id == group_id)
+        system_scope = system_scope.where(System.group_id == group_id)
     if system_id:
-        proj_q = proj_q.where(System.id == system_id)
-    pids = list((await db.scalars(proj_q)).all())
-    if not pids:
-        return {"requirements": [], "default_group_id": default_group_id}
+        system_scope = system_scope.where(System.id == system_id)
 
     # 跟踪初态是「需求定稿」；Bug 没有需求文档，建单即进入跟踪
     final_req_ids = select(RequirementDoc.requirement_id).where(RequirementDoc.is_final.is_(True))
     linked_req_ids = select(RequirementSystem.requirement_id).where(
-        RequirementSystem.system_id.in_(pids)
+        RequirementSystem.system_id.in_(system_scope)
     )
     reqs = (
         await db.scalars(
             select(Requirement)
+            .options(
+                load_only(
+                    Requirement.id,
+                    Requirement.system_id,
+                    Requirement.code,
+                    Requirement.title,
+                    Requirement.description,
+                    Requirement.req_type,
+                    Requirement.status,
+                    Requirement.claimant_id,
+                    Requirement.plan_md,
+                    Requirement.rework_round,
+                    Requirement.rework_state,
+                    Requirement.parent_requirement_id,
+                    Requirement.bug_round,
+                    Requirement.iteration_branches,
+                    Requirement.created_at,
+                )
+            )
             .where(
-                or_(Requirement.system_id.in_(pids), Requirement.id.in_(linked_req_ids)),
+                or_(
+                    Requirement.system_id.in_(system_scope),
+                    Requirement.id.in_(linked_req_ids),
+                ),
                 or_(Requirement.id.in_(final_req_ids), Requirement.req_type == "bug"),
             )
             .order_by(Requirement.id.desc())
@@ -312,11 +611,14 @@ async def workbench(
     # Bug 反馈轮次的父需求可能已上线毕业退场：把仍在流程中的 Bug 子需求祖先保留下来，
     # 前端才能从父需求的 deploy 节点拉线到子需求的 plan 节点。
     ancestor_ids: set[int] = set()
+    initial_req_ids = {r.id for r in reqs}
+    maybe_tasks: list[DevTask] = []
     if reqs:
         maybe_tasks = (
             await db.scalars(
                 select(DevTask)
-                .where(DevTask.requirement_id.in_([r.id for r in reqs]))
+                .options(load_only(*_DEV_TASK_FIELDS))
+                .where(DevTask.requirement_id.in_(initial_req_ids))
                 .order_by(DevTask.id)
             )
         ).all()
@@ -369,31 +671,58 @@ async def workbench(
         for p in (await db.scalars(select(System).where(System.id.in_(all_system_ids)))).all()
     }
     group_ids = {p.group_id for p in projects.values()}
-    groups = {g.id: g for g in (await db.scalars(select(DevGroup).where(DevGroup.id.in_(group_ids)))).all()}
-    claimant_ids = {r.claimant_id for r in reqs if r.claimant_id}
-    claimants = {
-        p.id: p.name
-        for p in (await db.scalars(select(Person).where(Person.id.in_(claimant_ids)))).all()
-    } if claimant_ids else {}
+    # 负责人只按需求/关联仓系统配置取（与旧实现口径一致：在补齐任务仓之前查询）
+    owner_system_ids = list(projects)
 
-    # 项目负责人（octo 通知对象）：前端「通知项目负责人」卡片直接展示名单
-    owners: dict[int, list[str]] = {}
-    if projects:
-        rows = (
-            await db.execute(
-                select(SystemOwner.system_id, Person.name)
-                .join(Person, SystemOwner.person_id == Person.id)
-                .where(SystemOwner.system_id.in_(list(projects)))
-                .order_by(SystemOwner.id)
+    # 复用定稿筛选阶段已取的 DevTask；仅补查新纳入的祖先需求（Bug 父需求）的任务
+    final_req_ids = {r.id for r in reqs}
+    tasks = [t for t in maybe_tasks if t.requirement_id in final_req_ids]
+    extra_task_req_ids = sorted(ancestor_ids - initial_req_ids)
+    if extra_task_req_ids:
+        extra_tasks = (
+            await db.scalars(
+                select(DevTask)
+                .options(load_only(*_DEV_TASK_FIELDS))
+                .where(DevTask.requirement_id.in_(extra_task_req_ids))
+                .order_by(DevTask.id)
             )
         ).all()
-        for pid, name in rows:
-            owners.setdefault(pid, []).append(name)
+        tasks.extend(extra_tasks)
+        tasks.sort(key=lambda t: t.id)
+    # 多仓任务可能落在关联仓：补齐任务归属系统，MR 才能按 (任务仓, iid) 对上评审记录
+    extra_system_ids = {t.system_id for t in tasks if t.system_id} - set(projects)
+    if extra_system_ids:
+        projects.update(
+            {
+                p.id: p
+                for p in (
+                    await db.scalars(select(System).where(System.id.in_(extra_system_ids)))
+                ).all()
+            }
+        )
+    by_req: dict[int, list[DevTask]] = {}
+    for t in tasks:
+        by_req.setdefault(t.requirement_id, []).append(t)
+    task_ids = [t.id for t in tasks]
+    live_ids = [t.id for t in tasks if t.status in ("queued", "running", "pushed")]
+    # MR 初审/放行：取每个 (project, iid) 最新一条（同 MR 多 sha 重推时旧结论作废）
+    mr_keys = {
+        (t.system_id or r.system_id, t.mr_iid)
+        for r in reqs
+        for t in by_req.get(r.id, [])
+        if t.mr_iid
+    }
+    deploy_systems = {p.id for p in projects.values() if p.deploy_env_map}
+    claimant_ids = {r.claimant_id for r in reqs if r.claimant_id}
 
-    # 定稿文档版本 + 定稿方案版本 + 定稿时间：阶段卡片的必要信息（不读 content 大字段）
+    # 定稿文档版本 + 定稿时间；方案讨论 EGM 参与标记 + 两条讨论的专家选择（一次查询元数据）
     docs: dict[int, dict] = {}
-    plan_versions: dict[int, dict] = {}
     egm_reqs: set[int] = set()
+    # 专家归属：两条讨论各取最后一条用户消息的显式选择；未选就是没有，
+    # 不回退项目/成员默认（与 requirements.post_plan_message 口径一致）。
+    latest_pick: dict[tuple[int, str], str | None] = {}
+    plan_versions: dict[int, dict] = {}
+    plan_version_numbers: dict[int, int] = {}
     if reqs:
         rid_list = [r.id for r in reqs]
         rows = (
@@ -410,78 +739,89 @@ async def workbench(
         ).all()
         for rid, version, filename, created in rows:
             docs[rid] = {"version": version, "filename": filename, "time": _iso(created)}
+        # 定稿方案版本 + 定稿时间 + 字数（阶段卡片必要信息，不读 content 大字段）；
+        # 顺带缓存本需求下全部版本号，供方案评审版本回填
         rows = (
             await db.execute(
                 select(
+                    PlanVersion.id,
                     PlanVersion.requirement_id,
                     PlanVersion.version,
                     PlanVersion.created_at,
-                    func.length(PlanVersion.content),
+                    PlanVersion.is_final,
+                    case(
+                        (PlanVersion.is_final.is_(True), func.length(PlanVersion.content)),
+                        else_=0,
+                    ),
                 )
-                .where(PlanVersion.requirement_id.in_(rid_list), PlanVersion.is_final.is_(True))
+                .where(PlanVersion.requirement_id.in_(rid_list))
                 .order_by(PlanVersion.id)
             )
         ).all()
-        for rid, version, created, chars in rows:
-            plan_versions[rid] = {
-                "version": version,
-                "time": _iso(created),
-                "chars": int(chars or 0),
-            }
+        for version_id, rid, version, created, is_final, chars in rows:
+            plan_version_numbers[version_id] = version
+            if is_final:
+                plan_versions[rid] = {
+                    "version": version,
+                    "time": _iso(created),
+                    "chars": int(chars or 0),
+                }
         rows = (
             await db.execute(
-                select(PlanMessage.requirement_id)
-                .where(
-                    PlanMessage.requirement_id.in_(rid_list),
-                    PlanMessage.mode == "plan",
-                    PlanMessage.egm.is_(True),
+                select(
+                    PlanMessage.requirement_id,
+                    PlanMessage.role,
+                    PlanMessage.mode,
+                    PlanMessage.egm,
+                    PlanMessage.agent_id,
                 )
-                .distinct()
+                .where(PlanMessage.requirement_id.in_(rid_list))
+                .order_by(PlanMessage.id)
             )
-        ).scalars().all()
-        egm_reqs = set(rows)
+        ).all()
+        for rid, role, mode, egm, aid in rows:
+            if mode == "plan" and egm:
+                egm_reqs.add(rid)
+            if role == "user" and mode in ("requirement", "plan"):
+                latest_pick[(rid, mode)] = aid
 
-    # 方案评审里程碑：每个需求返回全部评审（id desc）；批量补任务 mode 与方案版本号，避免 N+1
+    # 方案评审里程碑：每个需求返回全部评审（id desc）；任务 mode 随查询带出，避免 N+1；
+    # 只取工作台用到的列，report_md（评审全文）很大且不展示
     plan_reviews: dict[int, list[dict]] = {}
     if reqs:
-        rid_list = [r.id for r in reqs]
         review_rows = (
-            await db.scalars(
-                select(PlanReview)
-                .where(PlanReview.requirement_id.in_(rid_list))
+            await db.execute(
+                select(
+                    PlanReview.id,
+                    PlanReview.requirement_id,
+                    PlanReview.plan_version_id,
+                    PlanReview.runner_task_id,
+                    PlanReview.status,
+                    PlanReview.findings,
+                    PlanReview.created_at,
+                    PlanReview.updated_at,
+                    RunnerTask.payload["review_mode"].label("review_mode"),
+                )
+                .select_from(PlanReview)
+                .outerjoin(RunnerTask, RunnerTask.id == PlanReview.runner_task_id)
+                .where(PlanReview.requirement_id.in_([r.id for r in reqs]))
                 .order_by(PlanReview.id.desc())
             )
         ).all()
-        picked_reviews: dict[int, list[PlanReview]] = {}
+        picked_reviews: dict[int, list] = {}
         for review in review_rows:
             picked_reviews.setdefault(review.requirement_id, []).append(review)
-        runner_ids = {
-            review.runner_task_id
-            for bucket in picked_reviews.values()
-            for review in bucket
-            if review.runner_task_id
-        }
-        plan_version_ids = {
+        missing_version_ids = {
             review.plan_version_id
             for bucket in picked_reviews.values()
             for review in bucket
-            if review.plan_version_id
+            if review.plan_version_id and review.plan_version_id not in plan_version_numbers
         }
-        review_modes: dict[int, str] = {}
-        if runner_ids:
-            mode_rows = (
-                await db.execute(
-                    select(RunnerTask.id, RunnerTask.payload).where(RunnerTask.id.in_(runner_ids))
-                )
-            ).all()
-            for task_id, payload in mode_rows:
-                review_modes[task_id] = (payload or {}).get("review_mode") or "light"
-        plan_version_numbers: dict[int, int] = {}
-        if plan_version_ids:
+        if missing_version_ids:
             version_rows = (
                 await db.execute(
                     select(PlanVersion.id, PlanVersion.version).where(
-                        PlanVersion.id.in_(plan_version_ids)
+                        PlanVersion.id.in_(missing_version_ids)
                     )
                 )
             ).all()
@@ -498,9 +838,13 @@ async def workbench(
                         else None
                     ),
                     "status": review.status,
-                    "blockers": review.blocker_count,
+                    "blockers": sum(
+                        1
+                        for finding in (review.findings or [])
+                        if str((finding or {}).get("severity") or "").lower() == "blocker"
+                    ),
                     "mode": (
-                        review_modes.get(review.runner_task_id, "light")
+                        review.review_mode or "light"
                         if review.runner_task_id
                         else "light"
                     ),
@@ -510,50 +854,139 @@ async def workbench(
                 for review in bucket
             ]
 
-    tasks = (
-        await db.scalars(
-            select(DevTask)
-            .where(DevTask.requirement_id.in_([r.id for r in reqs]))
-            .order_by(DevTask.id)
-        )
-    ).all()
-    # 多仓任务可能落在关联仓：补齐任务归属系统，MR 才能按 (任务仓, iid) 对上评审记录
-    extra_system_ids = {t.system_id for t in tasks if t.system_id} - set(projects)
-    if extra_system_ids:
-        projects.update(
-            {
-                p.id: p
-                for p in (
-                    await db.scalars(select(System).where(System.id.in_(extra_system_ids)))
-                ).all()
-            }
-        )
-    by_req: dict[int, list[DevTask]] = {}
-    for t in tasks:
-        by_req.setdefault(t.requirement_id, []).append(t)
-    runners = await _runner_names(db, [t.id for t in tasks])
-
-    # 专家归属：两条讨论各取最后一条用户消息的显式选择；未选就是没有，
-    # 不回退项目/成员默认（与 requirements.post_plan_message 口径一致）。
-    latest_pick: dict[tuple[int, str], str | None] = {}
-    if reqs:
+    # 多 agent 协作统计：活跃任务的事件里按 parent 分泳道 → 子 agent 个数（去重）/ 事件数
+    # 只取事件数 + parent 字段，不传工具调用等大 payload
+    agents: dict[int, dict] = {}
+    if live_ids:
         rows = (
             await db.execute(
-                select(PlanMessage.requirement_id, PlanMessage.mode, PlanMessage.agent_id)
-                .where(
-                    PlanMessage.requirement_id.in_([r.id for r in reqs]),
-                    PlanMessage.role == "user",
-                    PlanMessage.mode.in_(("requirement", "plan")),
-                )
-                .order_by(PlanMessage.id)
+                select(
+                    DevTaskEvent.dev_task_id,
+                    DevTaskEvent.payload["parent"].label("parent"),
+                ).where(DevTaskEvent.dev_task_id.in_(live_ids))
             )
         ).all()
-        for rid, mode, aid in rows:
-            latest_pick[(rid, mode)] = aid
+        subs: dict[int, set[str]] = {}
+        for tid, parent in rows:
+            a = agents.setdefault(tid, {"sub": 0, "events": 0})
+            a["events"] += 1
+            if parent:
+                subs.setdefault(tid, set()).add(parent)
+        for tid, ids in subs.items():
+            agents[tid]["sub"] = len(ids)
 
+    mrs: dict[tuple[int, int], MrReview] = {}
+    if mr_keys:
+        rows = (
+            await db.scalars(
+                select(MrReview)
+                .options(
+                    load_only(
+                        MrReview.id,
+                        MrReview.system_id,
+                        MrReview.mr_iid,
+                        MrReview.head_sha,
+                        MrReview.verdict,
+                        MrReview.gate,
+                        MrReview.pipeline_url,
+                        MrReview.flow_state,
+                        MrReview.target_branch,
+                        MrReview.title,
+                        MrReview.summary,
+                        MrReview.issues,
+                        MrReview.error,
+                        MrReview.created_at,
+                        MrReview.updated_at,
+                    )
+                )
+                .where(tuple_(MrReview.system_id, MrReview.mr_iid).in_(mr_keys))
+                .order_by(MrReview.id)
+            )
+        ).all()
+        for m in rows:
+            mrs[(m.system_id, m.mr_iid)] = m
+
+    # 任务耗时 + 抢单节点名：RunnerTask 只取轻量列（不拉 payload/secrets），左连节点名一次取完
+    runner_times: dict[int, dict] = {}
+    latest_runner_name: dict[int, str | None] = {}
+    if task_ids:
+        rows = (
+            await db.execute(
+                select(
+                    RunnerTask.dev_task_id,
+                    RunnerTask.runner_id,
+                    RunnerTask.claimed_at,
+                    RunnerTask.finished_at,
+                    RunnerNode.name,
+                )
+                .select_from(RunnerTask)
+                .outerjoin(RunnerNode, RunnerNode.id == RunnerTask.runner_id)
+                .where(RunnerTask.dev_task_id.in_(task_ids))
+                .order_by(RunnerTask.id)
+            )
+        ).all()
+        for tid, rid, claimed, finished, node_name in rows:
+            if tid and rid:
+                latest_runner_name[tid] = node_name
+            rt = runner_times.setdefault(tid, {"started": None, "finished": None})
+            if claimed is not None and (rt["started"] is None or claimed < rt["started"]):
+                rt["started"] = claimed
+            if finished is not None and (rt["finished"] is None or finished > rt["finished"]):
+                rt["finished"] = finished
+    runners = {
+        tid: name for tid, name in latest_runner_name.items() if name is not None
+    }
+
+    # CI 流水线明细 & 合并 commit：从已落库的 GitLab webhook 事件按 project/sha/iid 匹配
+    # shortcut: 只回溯最近 2000 条相关 webhook 事件，更早的流水线明细视为没有（不编造）；
+    # 事件按组做进程内增量缓存（_gitlab_event_records），不再每次请求拉 2000 条大 payload
+    pipelines_by_project: dict[int, list[dict]] = {}
+    merge_commits: dict[tuple[int, int], str] = {}
+    task_notifies: dict[str, dict] = {}
+    req_notifies: dict[str, dict] = {}
     agent_name: dict[tuple[int, str], str] = {}  # (组, agent) → 人名
     agent_name_any: dict[str, str] = {}
     if group_ids:
+        gl_max, nl_max = await _workbench_cache_max_ids(db)
+        for rec in await _gitlab_event_records(db, group_ids, gl_max):
+            if rec["kind"] == "pipeline":
+                pipelines_by_project.setdefault(rec["project_id"], []).append(rec["pipeline"])
+            else:
+                merge_commits.setdefault((rec["project_id"], rec["iid"]), rec["sha"])
+
+        # 通知记录：NotifyLog 没有任务/需求外键，按 group 取近期日志，用 code 边界匹配文案
+        # shortcut: 只回溯最近 4000 条通知日志；更早的通知按未通知处理
+        task_codes = {t.code for t in tasks if t.code}
+        req_codes = {r.code for r in reqs if r.code}
+        codes = task_codes | req_codes
+        if codes:
+            codes_sorted = sorted(codes, key=len, reverse=True)
+            code_re = re.compile(
+                "(?<![A-Za-z0-9])("
+                + "|".join(re.escape(c) for c in codes_sorted)
+                + ")(?![A-Za-z0-9])"
+            )
+            # 先用无边界粗匹配跳过不含任何 code 的日志，再对命中日志跑边界精确正则
+            coarse_re = re.compile("|".join(re.escape(c) for c in codes_sorted))
+            logs = await _notify_log_rows(db, group_ids, nl_max)
+            for content, reason, ok, created_at in logs:
+                if not content or not coarse_re.search(content):
+                    continue
+                matched = code_re.findall(content)
+                if not matched:
+                    continue
+                info = {
+                    "at": _iso(created_at),
+                    "ok": bool(ok),
+                    "reason": reason,
+                    "channel": "octo",
+                }
+                for code in matched:
+                    if code in task_codes and code not in task_notifies:
+                        task_notifies[code] = info
+                    if code in req_codes and code not in req_notifies:
+                        req_notifies[code] = info
+
         rows = (
             await db.execute(
                 select(GroupMember.group_id, GroupMember.am_agent_id, Person.name)
@@ -574,167 +1007,47 @@ async def workbench(
             return None  # 未显式选择专家 → 不显示归属
         return {"id": aid, "name": agent_name.get((p.group_id, aid)) or agent_name_any.get(aid) or aid}
 
-
-    # 多 agent 协作统计：活跃任务的事件里按 parent 分泳道 → 子 agent 个数（去重）/ 事件数
-    live_ids = [t.id for t in tasks if t.status in ("queued", "running", "pushed")]
-    agents: dict[int, dict] = {}
-    if live_ids:
-        rows = (
-            await db.execute(
-                select(DevTaskEvent.dev_task_id, DevTaskEvent.payload).where(DevTaskEvent.dev_task_id.in_(live_ids))
-            )
-        ).all()
-        subs: dict[int, set[str]] = {}
-        for tid, payload in rows:
-            a = agents.setdefault(tid, {"sub": 0, "events": 0})
-            a["events"] += 1
-            parent = (payload or {}).get("parent")
-            if parent:
-                subs.setdefault(tid, set()).add(parent)
-        for tid, ids in subs.items():
-            agents[tid]["sub"] = len(ids)
-
-    # MR 初审/放行：取每个 (project, iid) 最新一条（同 MR 多 sha 重推时旧结论作废）
-    mr_keys = {
-        (t.system_id or r.system_id, t.mr_iid)
-        for r in reqs
-        for t in by_req.get(r.id, [])
-        if t.mr_iid
-    }
-    mrs: dict[tuple[int, int], MrReview] = {}
-    if mr_keys:
-        rows = (
-            await db.scalars(
-                select(MrReview)
-                .where(tuple_(MrReview.system_id, MrReview.mr_iid).in_(mr_keys))
-                .order_by(MrReview.id)
-            )
-        ).all()
-        for m in rows:
-            mrs[(m.system_id, m.mr_iid)] = m
-
-    # 任务耗时：RunnerTask 的认领/结束时间；缺就留空，前端不显示
-    runner_times: dict[int, dict] = {}
-    task_ids = [t.id for t in tasks]
-    if task_ids:
-        rows = (
-            await db.execute(
-                select(RunnerTask.dev_task_id, RunnerTask.claimed_at, RunnerTask.finished_at)
-                .where(RunnerTask.dev_task_id.in_(task_ids))
-                .order_by(RunnerTask.id)
-            )
-        ).all()
-        for tid, claimed, finished in rows:
-            rt = runner_times.setdefault(tid, {"started": None, "finished": None})
-            if claimed is not None and (rt["started"] is None or claimed < rt["started"]):
-                rt["started"] = claimed
-            if finished is not None and (rt["finished"] is None or finished > rt["finished"]):
-                rt["finished"] = finished
-
-    # CI 流水线明细 & 合并 commit：从已落库的 GitLab webhook 事件按 project/sha/iid 匹配
-    # shortcut: 只回溯最近 2000 条相关 webhook 事件，更早的流水线明细视为没有（不编造）
-    pipelines_by_project: dict[int, list[dict]] = {}
-    merge_commits: dict[tuple[int, int], str] = {}
-    if group_ids:
-        rows = (
-            await db.execute(
-                select(GitlabEvent.event_type, GitlabEvent.payload)
-                .where(
-                    GitlabEvent.group_id.in_(group_ids),
-                    GitlabEvent.event_type.in_(("Pipeline Hook", "Merge Request Hook")),
-                )
-                .order_by(GitlabEvent.id.desc())
-                .limit(2000)
-            )
-        ).all()
-        for etype, payload in rows:
-            if not isinstance(payload, dict):
-                continue
-            gl_pid = _event_project_id(payload)
-            attrs = payload.get("object_attributes") or {}
-            if gl_pid is None or not isinstance(attrs, dict):
-                continue
-            if etype == "Pipeline Hook":
-                failed_jobs = []
-                for job in payload.get("builds") or []:
-                    if (
-                        isinstance(job, dict)
-                        and job.get("status") == "failed"
-                        and not job.get("allow_failure")
-                    ):
-                        failed_jobs.append({"name": job.get("name"), "stage": job.get("stage")})
-                duration = attrs.get("duration")
-                try:
-                    duration = float(duration) if duration is not None else None
-                except (TypeError, ValueError):
-                    duration = None
-                pipelines_by_project.setdefault(gl_pid, []).append(
-                    {
-                        "id": attrs.get("id"),
-                        "sha": str(attrs.get("sha") or ""),
-                        "status": attrs.get("status"),
-                        "name": attrs.get("name"),
-                        "url": attrs.get("url") or attrs.get("web_url"),
-                        "duration": duration,
-                        "updated_at": _webhook_iso(
-                            attrs.get("updated_at") or attrs.get("finished_at")
-                        ),
-                        "failed_jobs": failed_jobs,
-                    }
-                )
-            else:
-                iid = attrs.get("iid")
-                sha = attrs.get("merge_commit_sha") or attrs.get("squash_commit_sha")
-                if iid is not None and sha:
-                    try:
-                        merge_commits.setdefault((gl_pid, int(iid)), str(sha))
-                    except (TypeError, ValueError):
-                        pass
-
-    # 通知记录：NotifyLog 没有任务/需求外键，按 group 取近期日志，用 code 边界匹配文案
-    # shortcut: 只回溯最近 4000 条通知日志；更早的通知按未通知处理
-    task_notifies: dict[str, dict] = {}
-    req_notifies: dict[str, dict] = {}
-    if group_ids:
-        task_codes = {t.code for t in tasks if t.code}
-        req_codes = {r.code for r in reqs if r.code}
-        codes = task_codes | req_codes
-        if codes:
-            code_re = re.compile(
-                "(?<![A-Za-z0-9])("
-                + "|".join(re.escape(c) for c in sorted(codes, key=len, reverse=True))
-                + ")(?![A-Za-z0-9])"
-            )
-            logs = (
-                await db.scalars(
-                    select(NotifyLog)
-                    .where(NotifyLog.group_id.in_(group_ids))
-                    .order_by(NotifyLog.id.desc())
-                    .limit(4000)
+    claimants = (
+        {
+            pid: name
+            for pid, name in (
+                await db.execute(
+                    select(Person.id, Person.name).where(Person.id.in_(claimant_ids))
                 )
             ).all()
-            for log in logs:
-                for code in code_re.findall(log.content or ""):
-                    info = {
-                        "at": _iso(log.created_at),
-                        "ok": bool(log.ok),
-                        "reason": log.reason,
-                        "channel": "octo",
-                    }
-                    if code in task_codes and code not in task_notifies:
-                        task_notifies[code] = info
-                    if code in req_codes and code not in req_notifies:
-                        req_notifies[code] = info
+        }
+        if claimant_ids
+        else {}
+    )
+    # 项目负责人（octo 通知对象）：前端「通知项目负责人」卡片直接展示名单
+    owners: dict[int, list[str]] = {}
+    if owner_system_ids:
+        rows = (
+            await db.execute(
+                select(SystemOwner.system_id, Person.name)
+                .join(Person, SystemOwner.person_id == Person.id)
+                .where(SystemOwner.system_id.in_(owner_system_ids))
+                .order_by(SystemOwner.id)
+            )
+        ).all()
+        for pid, name in rows:
+            owners.setdefault(pid, []).append(name)
 
     test_summaries = await _qa_test_summaries(db, [r.id for r in reqs])
 
     # 部署触发测试：按需求作用域取部署事件（不能拿系统最近一次部署污染同系统其它需求）
-    deploy_systems = {p.id for p in projects.values() if p.deploy_env_map}
-    deploys: dict[int, list[DeployEvent]] = {}
+    deploys = {}
     if deploy_systems:
         rows = (
-            await db.scalars(
-                select(DeployEvent)
+            await db.execute(
+                select(
+                    DeployEvent.system_id,
+                    DeployEvent.environment,
+                    DeployEvent.ref,
+                    DeployEvent.sha,
+                    DeployEvent.status,
+                    DeployEvent.deployed_at,
+                )
                 .where(
                     DeployEvent.system_id.in_(deploy_systems),
                     DeployEvent.status == "success",
@@ -783,7 +1096,6 @@ async def workbench(
     out = []
     for r in reqs:
         p = projects[r.system_id]
-        group = groups[p.group_id]
         req_open = _can_open(r, _me)
         task_items = []
         outcomes = []

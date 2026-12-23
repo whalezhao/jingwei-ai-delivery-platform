@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -82,6 +83,15 @@ async def lifespan(app: FastAPI):
         # 集成中心录入的 agent-memory proxy 地址：装进进程内 settings
         await am.apply_proxy_url(db)
 
+    # 预热工作台内存缓存（gitlab_event / notify_log 最近窗口）：首次构建要扫最近 2000 条
+    # webhook payload，等它完成再就绪，保证部署后首个 /api/workbench 也命中缓存；
+    # 超时则转后台继续，期间请求会等同一把锁按需构建，结果一致
+    warm = asyncio.create_task(workbench._prewarm_workbench_cache())
+    app.state.workbench_warm_task = warm
+    try:
+        await asyncio.wait_for(asyncio.shield(warm), timeout=15)
+    except TimeoutError:
+        logging.getLogger(__name__).warning("工作台缓存预热超时，转后台继续")
     sched = None
     if not get_settings().database_url.startswith("sqlite") or _scheduler_wanted():
         from .scheduler import start_scheduler
@@ -89,6 +99,11 @@ async def lifespan(app: FastAPI):
         start_scheduler()
         sched = True
     yield
+    warm = getattr(app.state, "workbench_warm_task", None)
+    if warm is not None and not warm.done():
+        warm.cancel()
+        with suppress(asyncio.CancelledError):
+            await warm
     if sched:
         from .scheduler import stop_scheduler
 

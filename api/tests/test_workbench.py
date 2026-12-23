@@ -10,6 +10,7 @@ from conftest import login_as
 from vega.jobs import MR_CLOSED_MARK
 from vega.models import (
     DeployEvent,
+    DevGroup,
     DevTask,
     GitlabEvent,
     MrReview,
@@ -931,3 +932,388 @@ async def test_workbench_stage_card_fields(client, db, seeded):
     assert bug_row["parent_code"] == parent.code and bug_row["parent_title"] == "父需求"
     assert bug_row["source_deploy"]["environment"] == "test"
     assert bug_row["source_deploy"]["sha"] == "e" * 40
+
+
+def _reset_workbench_caches():
+    from vega.routers import workbench as wb
+
+    wb._gl_group_rows.clear()
+    wb._nl_group_rows.clear()
+    wb._gl_cache_max_id = None
+    wb._nl_cache_max_id = None
+
+
+def _legacy_parse_event(event_type: str, payload):
+    """旧实现（workbench 每次拉 2000 条 payload 后循环体）的逐事件解析口径。"""
+    from vega.routers.workbench import _event_project_id, _webhook_iso
+
+    if not isinstance(payload, dict):
+        return None
+    gl_pid = _event_project_id(payload)
+    attrs = payload.get("object_attributes") or {}
+    if gl_pid is None or not isinstance(attrs, dict):
+        return None
+    if event_type == "Pipeline Hook":
+        failed_jobs = []
+        for job in payload.get("builds") or []:
+            if (
+                isinstance(job, dict)
+                and job.get("status") == "failed"
+                and not job.get("allow_failure")
+            ):
+                failed_jobs.append({"name": job.get("name"), "stage": job.get("stage")})
+        duration = attrs.get("duration")
+        try:
+            duration = float(duration) if duration is not None else None
+        except (TypeError, ValueError):
+            duration = None
+        return {
+            "kind": "pipeline",
+            "project_id": gl_pid,
+            "pipeline": {
+                "id": attrs.get("id"),
+                "sha": str(attrs.get("sha") or ""),
+                "status": attrs.get("status"),
+                "name": attrs.get("name"),
+                "url": attrs.get("url") or attrs.get("web_url"),
+                "duration": duration,
+                "updated_at": _webhook_iso(attrs.get("updated_at") or attrs.get("finished_at")),
+                "failed_jobs": failed_jobs,
+            },
+        }
+    iid = attrs.get("iid")
+    sha = attrs.get("merge_commit_sha") or attrs.get("squash_commit_sha")
+    if iid is not None and sha:
+        try:
+            return {"kind": "merge", "project_id": gl_pid, "iid": int(iid), "sha": str(sha)}
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def test_compact_gitlab_event_matches_legacy_parsing():
+    """同输入下精简事件缓存与旧循环体解析结果逐字段一致（含畸形/边界 payload）。"""
+    from vega.routers import workbench as wb
+
+    now_ts = 1797990000
+    cases = [
+        (
+            "Pipeline Hook",
+            {
+                "project": {"id": 7},
+                "object_attributes": {
+                    "id": 1,
+                    "sha": "a" * 40,
+                    "status": "failed",
+                    "name": "verify",
+                    "web_url": "http://gl/p/1",
+                    "duration": "12.5",
+                    "finished_at": now_ts,
+                },
+                "builds": [
+                    {"name": "unit", "stage": "test", "status": "failed", "allow_failure": False},
+                    {"name": "lint", "stage": "lint", "status": "failed", "allow_failure": True},
+                    {"name": "opt", "stage": "opt", "status": "success"},
+                    "not-a-dict",
+                ],
+            },
+        ),
+        (
+            "Pipeline Hook",
+            {
+                "project_id": "9",
+                "object_attributes": {
+                    "id": 2,
+                    "sha": None,
+                    "status": "success",
+                    "url": "http://gl/p/2",
+                    "duration": "not-a-number",
+                    "updated_at": "2026-12-23T01:02:03Z",
+                    "finished_at": "should-be-ignored",
+                },
+                "builds": None,
+            },
+        ),
+        (
+            "Pipeline Hook",
+            {"project": {"id": 7}, "object_attributes": []},
+        ),
+        (
+            "Pipeline Hook",
+            {"project": {"id": None}, "object_attributes": {"id": 3, "sha": "x"}},
+        ),
+        ("Pipeline Hook", "not-a-dict"),
+        (
+            "Merge Request Hook",
+            {
+                "project_id": 7,
+                "object_attributes": {"iid": 41, "merge_commit_sha": "c" * 40},
+            },
+        ),
+        (
+            "Merge Request Hook",
+            {
+                "project": {"id": 9},
+                "object_attributes": {
+                    "iid": "42",
+                    "merge_commit_sha": "",
+                    "squash_commit_sha": "d" * 40,
+                },
+            },
+        ),
+        ("Merge Request Hook", {"project": {"id": 9}, "object_attributes": {"iid": 43}}),
+        ("Merge Request Hook", {"project": {"id": 9}, "object_attributes": {"iid": "bad", "merge_commit_sha": "x"}}),
+    ]
+    for etype, payload in cases:
+        assert wb._compact_gitlab_event(etype, payload) == _legacy_parse_event(etype, payload)
+
+
+async def test_workbench_event_and_notify_cache_refresh_incrementally(client, db, seeded):
+    """缓存按 MAX(id) 增量刷新：新增事件/通知立即生效；窗口内最新事件优先，非法边界不算通知。"""
+    from vega.routers import workbench as wb
+
+    _reset_workbench_caches()
+    token, _ = await login_as(client, db, seeded["person"].gitlab_username)
+    client.headers["Authorization"] = f"Bearer {token}"
+    proj, group, person = seeded["project"], seeded["group"], seeded["person"]
+    uid = uuid.uuid4().hex[:8]
+    req_code, task_code = f"REQ-WBC-{uid}", f"TASK-WBC-{uid}"
+    req = Requirement(
+        system_id=proj.id,
+        code=req_code,
+        title="缓存增量刷新",
+        status="claimed",
+        req_type="requirement",
+        claimant_id=person.id,
+    )
+    db.add(req)
+    await db.flush()
+    db.add(RequirementDoc(requirement_id=req.id, filename="需求.md", version=1, is_final=True, content=b"x"))
+    task = DevTask(
+        requirement_id=req.id,
+        system_id=proj.id,
+        code=task_code,
+        status="mr_created",
+        creator_id=person.id,
+        mr_iid=77,
+    )
+    db.add(task)
+    db.add(
+        MrReview(
+            system_id=proj.id,
+            group_id=group.id,
+            mr_iid=77,
+            head_sha="a" * 40,
+            title="缓存 MR",
+            verdict="approve",
+            gate="",
+            pipeline_url="http://gl/p/old",
+        )
+    )
+    db.add(
+        GitlabEvent(
+            group_id=group.id,
+            event_type="Pipeline Hook",
+            payload={
+                "project": {"id": proj.gitlab_project_id},
+                "object_attributes": {
+                    "id": 701,
+                    "sha": "a" * 40,
+                    "status": "failed",
+                    "url": "http://gl/p/701",
+                    "duration": "8.5",
+                    "updated_at": "2026-12-23T01:00:00Z",
+                },
+                "builds": [
+                    {"name": "unit", "stage": "test", "status": "failed", "allow_failure": False},
+                    {"name": "lint", "stage": "lint", "status": "failed", "allow_failure": True},
+                ],
+            },
+        )
+    )
+    db.add(
+        GitlabEvent(
+            group_id=group.id,
+            event_type="Merge Request Hook",
+            payload={
+                "project_id": proj.gitlab_project_id,
+                "object_attributes": {"iid": 77, "merge_commit_sha": "b" * 40},
+            },
+        )
+    )
+    db.add(
+        NotifyLog(
+            group_id=group.id,
+            content=f"需求 {req_code} 通知已发送",
+            reason="old_notify",
+            ok=True,
+        )
+    )
+    await db.commit()
+
+    async def fetch_row():
+        data = (await client.get("/api/workbench", params={"system_id": proj.id})).json()
+        return next(r for r in data["requirements"] if r["id"] == req.id), next(
+            t for t in next(r for r in data["requirements"] if r["id"] == req.id)["tasks"]
+            if t["id"] == task.id
+        )
+
+    row, item = await fetch_row()
+    assert item["ci"]["pipeline_id"] == 701 and item["ci"]["status"] == "failed"
+    assert item["ci"]["duration"] == 8.5
+    assert item["ci"]["failed_jobs"] == [{"name": "unit", "stage": "test"}]
+    assert item["mr"]["merge_commit_sha"] == "b" * 40
+    assert row["notify"]["reason"] == "old_notify"
+
+    # 新增事件后二次请求：缓存增量补拉，最新流水线/合并 commit 生效
+    db.add(
+        GitlabEvent(
+            group_id=group.id,
+            event_type="Pipeline Hook",
+            payload={
+                "project": {"id": proj.gitlab_project_id},
+                "object_attributes": {
+                    "id": 702,
+                    "sha": "a" * 40,
+                    "status": "success",
+                    "url": "http://gl/p/702",
+                    "duration": 3,
+                    "updated_at": "2026-12-23T02:00:00Z",
+                },
+                "builds": [],
+            },
+        )
+    )
+    db.add(
+        GitlabEvent(
+            group_id=group.id,
+            event_type="Merge Request Hook",
+            payload={
+                "project": {"id": proj.gitlab_project_id},
+                "object_attributes": {"iid": 77, "squash_commit_sha": "c" * 40},
+            },
+        )
+    )
+    # code 嵌在字母数字中间，边界正则不应命中
+    db.add(
+        NotifyLog(
+            group_id=group.id,
+            content=f"X{task_code}Y",
+            reason="bad_boundary_notify",
+            ok=False,
+        )
+    )
+    await db.commit()
+    row, item = await fetch_row()
+    assert item["ci"]["pipeline_id"] == 702 and item["ci"]["status"] == "success"
+    assert item["ci"]["duration"] == 3.0 and item["ci"]["failed_jobs"] == []
+    assert item["mr"]["merge_commit_sha"] == "c" * 40
+    assert item["notify"] is None  # 旧通知只提需求 code，任务 code 的边界不匹配日志不算
+    assert row["notify"]["reason"] == "old_notify"  # 非法边界日志未覆盖合法通知
+
+    db.add(
+        NotifyLog(
+            group_id=group.id,
+            content=f"任务 {task_code} 状态更新",
+            reason="new_notify",
+            ok=False,
+        )
+    )
+    await db.commit()
+    row, item = await fetch_row()
+    assert item["notify"]["reason"] == "new_notify" and item["notify"]["ok"] is False
+
+
+async def test_gitlab_event_cache_window_and_multi_group_merge(db, monkeypatch):
+    """缓存精确复刻旧 LIMIT 语义：单组最近 N 行（畸形行也占位）、多组合并再取最新 N 行。"""
+    from vega.routers import workbench as wb
+
+    _reset_workbench_caches()
+    monkeypatch.setattr(wb, "_WORKBENCH_EVENT_WINDOW", 3)
+    g1 = DevGroup(name=f"wb-win1-{uuid.uuid4().hex[:8]}")
+    g2 = DevGroup(name=f"wb-win2-{uuid.uuid4().hex[:8]}")
+    db.add_all([g1, g2])
+    await db.flush()
+
+    def pipe(pid: int, sha: str):
+        return GitlabEvent(
+            group_id=pid,
+            event_type="Pipeline Hook",
+            payload={
+                "project": {"id": 100},
+                "object_attributes": {"id": int(sha[:2]), "sha": sha, "status": "failed"},
+                "builds": [],
+            },
+        )
+
+    def merge(pid: int, iid: int, sha: str):
+        return GitlabEvent(
+            group_id=pid,
+            event_type="Merge Request Hook",
+            payload={
+                "project": {"id": 100},
+                "object_attributes": {"iid": iid, "merge_commit_sha": sha},
+            },
+        )
+
+    e1 = pipe(g1.id, "11" + "a" * 38)
+    e2 = GitlabEvent(group_id=g1.id, event_type="Pipeline Hook", payload={})  # 畸形占位行
+    e3 = merge(g1.id, 1, "aa" * 20)
+    e4 = merge(g2.id, 2, "bb" * 20)
+    e5 = pipe(g1.id, "55" + "a" * 38)
+    db.add_all([e1, e2, e3, e4, e5])
+    await db.commit()
+    assert e1.id < e2.id < e3.id < e4.id < e5.id
+
+    # 单组：g1 窗口是 e5、e3、e2（畸形行占掉一个名额，e1 被挤出）
+    g1_records = await wb._gitlab_event_records(db, {g1.id})
+    assert [r["kind"] for r in g1_records] == ["pipeline", "merge"]
+    assert g1_records[0]["pipeline"]["sha"].startswith("55")
+    assert all(not r["pipeline"]["sha"].startswith("11") for r in g1_records if r["kind"] == "pipeline")
+
+    # 多组：每组各保留最近 3 行，合并后按事件 id 取最新 3 行 = e5、e4、e3
+    both = await wb._gitlab_event_records(db, {g1.id, g2.id})
+    assert [(r["kind"], r.get("iid")) for r in both] == [
+        ("pipeline", None),
+        ("merge", 2),
+        ("merge", 1),
+    ]
+
+    # 增量新增 e6：g1 窗口滚动为 e6、e5、e3
+    e6 = pipe(g1.id, "66" + "a" * 38)
+    db.add(e6)
+    await db.commit()
+    both = await wb._gitlab_event_records(db, {g1.id, g2.id})
+    assert [r["kind"] for r in both] == ["pipeline", "pipeline", "merge"]
+    shas = [r["pipeline"]["sha"][:2] for r in both if r["kind"] == "pipeline"]
+    assert shas == ["66", "55"] and both[2]["iid"] == 2
+
+    _reset_workbench_caches()
+
+
+async def test_notify_log_cache_window_semantics(db, monkeypatch):
+    """通知缓存同样按组保留最新 N 行并增量刷新（旧 ORDER BY id DESC LIMIT 4000）。"""
+    from vega.routers import workbench as wb
+
+    _reset_workbench_caches()
+    monkeypatch.setattr(wb, "_NOTIFY_LOG_WINDOW", 2)
+    g = DevGroup(name=f"wb-nl-{uuid.uuid4().hex[:8]}")
+    db.add(g)
+    await db.flush()
+    db.add_all(
+        [
+            NotifyLog(group_id=g.id, content="c1", reason="r1", ok=True),
+            NotifyLog(group_id=g.id, content="c2", reason="r2", ok=True),
+            NotifyLog(group_id=g.id, content="c3", reason="r3", ok=False),
+        ]
+    )
+    await db.commit()
+    rows = await wb._notify_log_rows(db, {g.id})
+    assert [r[0] for r in rows] == ["c3", "c2"]
+
+    db.add(NotifyLog(group_id=g.id, content="c4", reason="r4", ok=True))
+    await db.commit()
+    rows = await wb._notify_log_rows(db, {g.id})
+    assert [r[0] for r in rows] == ["c4", "c3"]
+
+    _reset_workbench_caches()

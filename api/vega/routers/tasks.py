@@ -89,11 +89,13 @@ async def _runner_names(db: AsyncSession, task_ids: list[int]) -> dict[int, str]
     from ..models import RunnerNode, RunnerTask
 
     rows = (
-        await db.scalars(
-            select(RunnerTask).where(RunnerTask.dev_task_id.in_(task_ids)).order_by(RunnerTask.id)
+        await db.execute(
+            select(RunnerTask.dev_task_id, RunnerTask.runner_id)
+            .where(RunnerTask.dev_task_id.in_(task_ids))
+            .order_by(RunnerTask.id)
         )
     ).all()
-    latest = {r.dev_task_id: r.runner_id for r in rows if r.dev_task_id and r.runner_id}
+    latest = {tid: rid for tid, rid in rows if tid and rid}
     names = {
         n.id: n.name
         for n in (
