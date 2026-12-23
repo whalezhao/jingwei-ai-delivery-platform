@@ -20,6 +20,7 @@ from vega.models import (
 )
 from vega.terminal import (
     MR_CLOSED_MARK,
+    NO_QA_TASK_REASON,
     mark_requirement_terminal,
     poll_requirements,
     repair_online_requirements,
@@ -275,3 +276,51 @@ async def test_workbench_keeps_merged_ui_until_terminal(client, db, seeded):
     # 置 online 后真正终态 → 退场
     assert await mark_requirement_terminal(db, req.id, notify_online=False) is True
     assert req.id not in ids(await client.get("/api/workbench", params=params))
+
+
+async def _mark_no_qa_task(db, seeded, req) -> None:
+    db.add(
+        NotifyLog(
+            group_id=seeded["group"].id,
+            content=f"⚠️ 需求 {req.code}《{req.title}》没有对应的测试任务",
+            reason=NO_QA_TASK_REASON,
+            ok=True,
+        )
+    )
+    await db.commit()
+
+
+async def test_no_qa_task_marker_allows_terminal_gate_and_repair_consistency(db, seeded):
+    req = await _req(db, seeded)
+    await _deploy(db, seeded)
+    gate = await requirement_gate(db, req)
+    assert not gate.ready and "qa:missing" in gate.reasons
+
+    # 无测试任务通知落库后：部署齐全即视为通过 QA 门槛
+    await _mark_no_qa_task(db, seeded, req)
+    gate = await requirement_gate(db, req)
+    assert gate.ready and gate.no_qa_task and gate.reasons == []
+    assert await mark_requirement_terminal(db, req.id) is True
+    await db.refresh(req)
+    assert req.status == "online"
+    online_logs = (
+        await db.scalars(select(NotifyLog).where(NotifyLog.reason == "requirement_online"))
+    ).all()
+    matched = [row for row in online_logs if req.code in row.content]
+    assert matched and "无 QA 测试" in matched[-1].content
+    # 异常 online 修复复用同一门槛：有标记且部署齐全不误回退
+    assert await repair_online_requirements(db, [req.id], apply=True) == []
+
+
+async def test_no_qa_task_marker_still_requires_all_systems_deployed(db, seeded):
+    req = await _req(db, seeded, status="online")
+    await _mark_no_qa_task(db, seeded, req)
+    gate = await requirement_gate(db, req)
+    assert not gate.ready and any(r.startswith("deploy:") for r in gate.reasons)
+    # 未部署时即使有标记也不放行，异常 online 会被回退为 confirmed
+    report = await repair_online_requirements(db, [req.id], apply=True)
+    assert [item["id"] for item in report] == [req.id]
+    assert any(r.startswith("deploy:") for r in report[0]["reasons"])
+    await db.refresh(req)
+    assert req.status == "confirmed"
+    assert await mark_requirement_terminal(db, req.id) is False

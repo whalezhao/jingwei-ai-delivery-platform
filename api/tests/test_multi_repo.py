@@ -401,7 +401,7 @@ async def test_webhook_matches_task_of_its_own_repo(client, db, seeded):
 
 
 async def test_deploy_triggers_requirement_of_related_repo(db, seeded, monkeypatch):
-    """部署的是关联仓，也要反查到「用到这个仓」的在线需求。"""
+    """部署的是关联仓，也要反查到「用到这个仓」的需求；且必须等所有涉及系统都部署齐。"""
     person = seeded["person"]
     svc = await _add_system(db, seeded["group"])
     svc.deploy_env_map = [{"gitlab": "test", "qa": "测试环境"}]
@@ -427,7 +427,25 @@ async def test_deploy_triggers_requirement_of_related_repo(db, seeded, monkeypat
                 creator_id=person.id,
                 merged_at=utcnow() - timedelta(minutes=30),
             ),
+            DevTask(
+                requirement_id=req.id,
+                system_id=svc.id,
+                code="TASK-MULTI-DEPLOY-2",
+                status="done",
+                creator_id=person.id,
+                merged_at=utcnow() - timedelta(minutes=30),
+            ),
         ]
+    )
+    # 主仓先部署成功（事件尚未 handle），关联仓部署事件应能反查到该需求并在此时触发
+    primary_ev = DeployEvent(
+        system_id=seeded["project"].id,
+        gitlab_project_id=seeded["project"].gitlab_project_id,
+        environment="test",
+        ref=seeded["project"].mr_target_branch,
+        sha=uuid.uuid4().hex,
+        status="success",
+        deployed_at=utcnow(),
     )
     ev = DeployEvent(
         system_id=svc.id,
@@ -438,7 +456,7 @@ async def test_deploy_triggers_requirement_of_related_repo(db, seeded, monkeypat
         status="success",
         deployed_at=utcnow(),
     )
-    db.add(ev)
+    db.add_all([primary_ev, ev])
     await db.commit()
     await db.refresh(ev)
 

@@ -1,6 +1,6 @@
 # 部署后自动触发需求测试：方案
 
-> 状态：待评审 · 2026-11-18
+> 状态：已实现；2026-12-23 按 item 312 更新部署后测试触发与终态口径
 > 范围：GitLab CI 部署完成 → 自动按环境发起该系统待测需求的测试用例 → 工作台可见
 
 ## 1. 背景与目标
@@ -70,11 +70,14 @@ GitLab CI deploy job (environment: test)
 POST /webhooks/gitlab                      X-Gitlab-Event: Deployment Hook
   │  校验组 secret → 系统匹配 → 环境映射 → 插入 deploy_event（唯一键去重）
   ▼
-后台任务：match_requirements(system, env, deployed_at)
-  │  过滤：online / 有功能与用例 / 末次合并 ≤ 部署时间 / 本次部署后未测 / 无进行中 run
+后台任务：handle_deploy_event(system, env, deployed_at)
+  │  过滤：confirmed/online / 全部任务已合入 / 所有涉及系统各自部署在最后合入之后 /
+  │        本次部署后未测 / 无进行中 run
+  │  多系统未部署齐 → 记 skipped 并 handled，等后续部署事件 / 轮询补评估
   ▼
 POST {qa}/internal/requirements/{id}/run   X-Vega-Service: <shared secret>
   │  {environment_name, trigger: "deployment", deploy_event_id}
+  │  400 no_cases 且该需求无 QA 测试任务 → 通知 qa_owners「没有对应的测试任务」+ 需求置 online
   ▼
 qa_test_tasks + qa_run_batches(trigger=deployment, deploy_event_id) + qa_runs(queued)
   ▼
@@ -127,25 +130,39 @@ vega 收到结果（轮询或回调）→ deploy_event.result 更新 → 通知 
 
 用于"一条回归用例同时属于多个需求"。需求发起测试时用例集合 = 其功能下启用用例 ∪ 显式挂接用例。
 
-## 5. 待测判定规则
+## 5. 待测判定规则（2026-12-23 修订）
 
 对一次 `(system, env=E, deployed_at=T)`：
 
 ```
-候选 = 系统中 status = 'online' 的需求
-排除：
-  a. 未绑定任何功能，或功能下无启用用例        → reason: no_cases
-  b. M = max(dev_task.merged_at) > T            → reason: merged_after_deploy（下次部署再测）
-  c. 已存在 batch(trigger='deployment', env=E, created_at >= M)
-                                                → reason: already_tested
-  d. 该需求已有进行中的 run                      → reason: running
-  e. 环境 E 未在 deploy_env_map 中               → 整轮不触发（配置层拦截）
+候选 = 需求主仓或关联仓命中该 system，且 status ∈ {confirmed, online}，全部任务已合入
+排除/延后：
+  a. 多系统需求：任一涉及系统不存在 deployed_at >= 该仓最后合入时间的成功部署事件
+     → 本次不触发/不判无任务，reason: deploy_pending；部署早于最后合入 → merged_after_deploy；
+       有活跃部署事件 → deploy_running；部署事件正常 handled，等后续事件或轮询再评估
+  b. 已存在 batch(trigger='deployment', env=E, created_at >= M)
+     → reason: already_tested
+  c. QA 返回 400 no_cases 且 qa_test_tasks 无该 requirement_id 记录
+     → 视为「没有对应的测试任务」：通知该需求涉及系统的 qa_owners（merge_mentions 去重），
+       文案含需求 code/title 与「没有对应的测试任务」；notify_log 记幂等标记，只通知一次；
+       随后需求进入终态 online
+  d. 该需求已有进行中的 run → reason: running
+  e. 环境 E 未在 deploy_env_map 中 → 整轮不触发（配置层拦截）
 ```
 
-命中者逐个发起，结果写进 `deploy_event.result`。
+命中者逐个发起，结果写进 `deploy_event.result`（触发/跳过/错误）。
 
-> 语义即"部署就触发所有待测需求"：测过的不重复，刚合入未部署的必测。
-> 规则 c 用"合入时间"而不用 sha 祖先判定，是因为整系统单分支部署场景下时间序已经足够；多分支并行部署是 P2 的话题。
+判定依据：QA 侧 `qa_test_tasks` 只在真正发起需求测试时创建，部署前无记录是正常态；
+「有没有创建测试任务」的权威信号是 QA 内部接口的 `no_cases` 400（无关联功能或无启用用例），
+`qa_test_tasks.requirement_id` 存在则始终视为已有测试任务、不误入无任务分支。
+
+多系统需求按任务归属系统分别取该仓最后一次合入时间，要求每个涉及系统都有部署事件
+且 `deployed_at >= 该仓最后合入时间`，全部齐备后才触发测试或走无测试任务路径。
+`deploy_poll` / `poll_requirements` 会补评估曾被部署事件因未部署齐跳过、后续部署补齐的需求。
+
+> 语义：测试任务必须在所有涉及系统部署齐后开始，不能在第一个系统部署时就触发；
+> 确实没有 QA 测试任务的需求不再卡在等待测试，通知测试负责人后即进入终态 online。
+> 规则 b 用"合入时间"而不用 sha 祖先判定，是因为整系统单分支部署场景下时间序已经足够；多分支并行部署是 P2 的话题。
 
 ## 6. 配置与界面
 
@@ -223,6 +240,8 @@ deploy:test:
 |---|---|
 | GitLab 重发同一事件 | `deploy_event` 唯一键拦截 |
 | 同一需求被重复触发 | `(deploy_event_id, requirement_id)` 唯一索引拦截 |
+| 无测试任务通知重复 | `notify_log` 记 `requirement_no_qa_task` 标记，重复部署/轮询只通知一次 |
+| 多系统只部署部分 | 记 `reason=deploy_pending`，事件正常 handled，等后续部署事件/轮询再评估 |
 | QA 有进行中的 run | 跳过并记 `reason=running`，不重试 |
 | Worker 离线 | 记 `reason=no_worker`，保留待处理；下一轮部署或 `deploy_poll` 重试 |
 | 匹配阶段异常 | `deploy_event.handled_at` 不写，后台重试；超过 N 次记失败并通知 |
@@ -276,7 +295,7 @@ deploy:test:
 | Worker 容量 | 部署后集中触发，测试排队 | 观察排队时长，必要时加 worker 槽位 |
 | 生产误触发 | 配错映射直接打生产 | 默认排除 prod；映射变更留操作记录 |
 | 事件字段差异 | 不同 GitLab 小版本 payload 略有差异 | P0 以实例测试事件为准，解析容错 |
-| 无用例系统 | 部署了但没用例 → 永远不跑 | 判定里显式记录 `no_cases`，工作台展示原因 |
+| 无用例系统 | 部署了但没用例 → 永远不跑 | 判定里显式记录 `no_cases`；若无任何 QA 测试任务，通知测试负责人后需求进入终态 online |
 
 ## 15. 参照实现位置
 
@@ -288,3 +307,17 @@ deploy:test:
 | 内部发起接口 | `qa/app/api/requirement_tests.py`（复用 `run_requirement_test`） |
 | 迁移 | `deploy/migrations/`、`qa/migrations/versions/` |
 | 泳道 | `web/src/pages/WorkbenchFlow.tsx`、`web/src/pages/Workbench.tsx` |
+
+## 16. 2026-12-23 补充：无测试任务与多系统部署齐备（item 312）
+
+1. **无测试任务即终态**：部署齐备后调用 QA 发起测试，若 QA 返回 `400 no_cases` 且该需求在
+   `qa_test_tasks` 中没有记录，则通过 Octo 通知该需求涉及系统的测试负责人
+   （`qa_owners`，`merge_mentions` 去重），正文包含需求 `code`/`title` 和「没有对应的测试任务」。
+   通知后在 `notify_log` 留 `reason=requirement_no_qa_task` 的标记作为幂等依据，重复部署/轮询
+   不重复通知；需求随即进入终态 `online`。`terminal.py` 的门槛在「部署齐全 + 有该标记 + 没有
+   QA 批次」时豁免测试终态门槛，`repair_online_requirements` 复用同一口径不会误回退。
+2. **多系统必须全部部署齐**：按任务归属系统拆分各仓最后合入时间，每个涉及系统都要有成功部署
+   事件且 `deployed_at >= 该仓最后合入时间`；未齐前不触发、不判无任务、不误报，部署事件仍正常
+   标记 handled，后续部署事件到达或 `deploy_poll` / `poll_requirements` 轮询时再评估。
+3. **有测试任务仍按原语义**：已有 `qa_test_tasks.requirement_id` 记录时不走无任务分支；
+   部署齐备后触发 QA，保留 `already_tested` 去重，测试执行完成（含用例失败）才进入终态。

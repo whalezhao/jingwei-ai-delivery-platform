@@ -1258,7 +1258,7 @@ async def deploy_poll(db: AsyncSession) -> dict:
     只补系统配置了 deploy_env_map 的项目；唯一键 (system, env, sha) 去重。
     另外重试 5 分钟前产生、仍未被处理的事件（上次匹配中途失败）。
     """
-    from .deploy import handle_deploy_event
+    from .deploy import handle_deploy_event, reevaluate_pending_deployments
 
     systems = (await db.scalars(select(System).where(System.deploy_env_map.isnot(None)))).all()
     created = 0
@@ -1328,7 +1328,8 @@ async def deploy_poll(db: AsyncSession) -> dict:
     ).all()
     for ev in stale:
         await handle_deploy_event(db, ev.id)
-    return {"created": created, "retried": len(stale)}
+    reevaluated = await reevaluate_pending_deployments(db)
+    return {"created": created, "retried": len(stale), "reevaluated": reevaluated}
 
 
 # MR_CLOSED_MARK 由 terminal.py 导入（re-export 给旧调用方）

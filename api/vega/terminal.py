@@ -20,6 +20,7 @@ from .models import (
     DeployEvent,
     DevGroup,
     DevTask,
+    NotifyLog,
     Person,
     Requirement,
     RunnerTask,
@@ -31,6 +32,8 @@ log = logging.getLogger(__name__)
 
 # MR 被关闭的哨兵文案；与 jobs/工作台共用同一口径
 MR_CLOSED_MARK = "MR 被关闭"
+# 无 QA 测试任务通知的原因码；notify_log 同时充当「已按无测试任务处理」的幂等标记
+NO_QA_TASK_REASON = "requirement_no_qa_task"
 
 ACTIVE_RUNNER_TASK_STATUSES = ("queued", "claimed", "running")
 ACTIVE_DEPLOY_STATUSES = ("created", "pending", "preparing", "running")
@@ -50,11 +53,11 @@ def task_state(t: DevTask) -> str | None:
     return None
 
 
-def _involved_systems(req: Requirement, tasks: list[DevTask]) -> set[int]:
+def involved_systems(req: Requirement, tasks: list[DevTask]) -> set[int]:
     return {t.system_id or req.system_id for t in tasks}
 
 
-def _merged_by_system(req: Requirement, tasks: list[DevTask]) -> dict[int, datetime]:
+def merged_by_system(req: Requirement, tasks: list[DevTask]) -> dict[int, datetime]:
     out: dict[int, datetime] = {}
     for t in tasks:
         if task_state(t) != "merged":
@@ -140,7 +143,38 @@ async def qa_state_map(
     return out, set(active_rows)
 
 
-async def _deploy_facts(
+async def no_qa_task_noticed_ids(
+    db: AsyncSession, reqs: list[Requirement]
+) -> set[int]:
+    """已发送过「无测试任务」通知的需求 id 集合（notify_log 幂等标记）。
+
+    通知正文固定含 `需求 {code}《`，按该前缀匹配，避免 code 互为前缀时误判。
+    """
+    if not reqs:
+        return set()
+    try:
+        contents = (
+            await db.scalars(
+                select(NotifyLog.content).where(NotifyLog.reason == NO_QA_TASK_REASON)
+            )
+        ).all()
+    except Exception:  # noqa: BLE001 测试库/表缺失
+        return set()
+    by_code = {r.code: r.id for r in reqs}
+    out: set[int] = set()
+    for content in contents:
+        text_value = content or ""
+        for code, rid in by_code.items():
+            if f"需求 {code}《" in text_value:
+                out.add(rid)
+    return out
+
+
+async def no_qa_task_noticed(db: AsyncSession, req: Requirement) -> bool:
+    return req.id in await no_qa_task_noticed_ids(db, [req])
+
+
+async def deploy_facts(
     db: AsyncSession, system_ids: set[int]
 ) -> tuple[set[int], dict[int, datetime]]:
     """返回 (有活跃部署事件的系统集合, 每个系统最近一次成功部署时间)。"""
@@ -173,10 +207,17 @@ async def _deploy_facts(
     return active, last
 
 
+# 兼容旧内部名（供既有调用/测试引用）
+_involved_systems = involved_systems
+_merged_by_system = merged_by_system
+_deploy_facts = deploy_facts
+
+
 @dataclass
 class GateResult:
     ready: bool
     reasons: list[str] = field(default_factory=list)
+    no_qa_task: bool = False
 
 
 def _gate(
@@ -188,6 +229,7 @@ def _gate(
     runner_active: bool,
     active_deploy: set[int],
     last_deploy: dict[int, datetime],
+    no_qa_task: bool = False,
 ) -> GateResult:
     reasons: list[str] = []
     if not tasks:
@@ -200,11 +242,11 @@ def _gate(
     if any(s is None for s in states):
         return GateResult(False, ["not_all_merged"])
 
-    involved = _involved_systems(req, tasks)
-    merged_by_system = _merged_by_system(req, tasks)
-    fallback = max(merged_by_system.values()) if merged_by_system else None
+    involved = involved_systems(req, tasks)
+    merged = merged_by_system(req, tasks)
+    fallback = max(merged.values()) if merged else None
     for sid in sorted(involved):
-        merge_at = merged_by_system.get(sid, fallback)
+        merge_at = merged.get(sid, fallback)
         deployed_at = last_deploy.get(sid)
         if merge_at is None or deployed_at is None or deployed_at < merge_at:
             reasons.append(f"deploy:{sid}")
@@ -214,9 +256,12 @@ def _gate(
         reasons.append("runner_active")
     if qa_active:
         reasons.append("qa_running")
-    if qa_status not in QA_TERMINAL_STATUSES:
-        reasons.append(f"qa:{qa_status or 'missing'}")
-    return GateResult(not reasons, reasons)
+    # 无 QA 测试任务路径：已通知测试负责人（notify_log 有标记）且没有任何 QA 批次时，
+    # 不再要求 qa_status 终态；部署门槛仍需全部满足，避免未部署就误放行。
+    if not (no_qa_task and qa_status is None):
+        if qa_status not in QA_TERMINAL_STATUSES:
+            reasons.append(f"qa:{qa_status or 'missing'}")
+    return GateResult(not reasons, reasons, no_qa_task=no_qa_task)
 
 
 async def requirement_gate(
@@ -244,8 +289,9 @@ async def requirement_gate(
     task_owner = {t.id: req.id for t in tasks}
     qa_map, qa_active_set = await qa_state_map(db, ids)
     active_runner = await _runner_active_reqs(db, ids, task_ids, task_owner)
-    involved = _involved_systems(req, tasks)
-    active_deploy, last_deploy = await _deploy_facts(db, involved)
+    involved = involved_systems(req, tasks)
+    active_deploy, last_deploy = await deploy_facts(db, involved)
+    no_qa_task = req.id in await no_qa_task_noticed_ids(db, [req])
     return _gate(
         req,
         tasks,
@@ -254,6 +300,7 @@ async def requirement_gate(
         runner_active=req.id in active_runner,
         active_deploy=active_deploy,
         last_deploy=last_deploy,
+        no_qa_task=no_qa_task,
     )
 
 
@@ -297,8 +344,9 @@ async def terminal_ready_map(
     active_runner = await _runner_active_reqs(db, ids, task_ids, task_owner)
     involved: set[int] = set()
     for r, tasks in candidates:
-        involved |= _involved_systems(r, tasks)
-    active_deploy, last_deploy = await _deploy_facts(db, involved)
+        involved |= involved_systems(r, tasks)
+    active_deploy, last_deploy = await deploy_facts(db, involved)
+    no_qa_task_ids = await no_qa_task_noticed_ids(db, [r for r, _ in candidates])
     out: dict[int, bool] = {}
     for r, tasks in candidates:
         gate = _gate(
@@ -309,12 +357,15 @@ async def terminal_ready_map(
             runner_active=r.id in active_runner,
             active_deploy=active_deploy,
             last_deploy=last_deploy,
+            no_qa_task=r.id in no_qa_task_ids,
         )
         out[r.id] = gate.ready
     return out
 
 
-async def _notify_online(db: AsyncSession, req: Requirement) -> None:
+async def _notify_online(
+    db: AsyncSession, req: Requirement, *, no_qa_task: bool = False
+) -> None:
     system = await db.get(System, req.system_id)
     group = await db.get(DevGroup, system.group_id) if system else None
     if not system or not group:
@@ -327,10 +378,11 @@ async def _notify_online(db: AsyncSession, req: Requirement) -> None:
             people.append(claimant)
     people.extend(await project_owners(db, system.id))
     people.extend(await qa_owners(db, system.id))
+    tail = "（无 QA 测试）" if no_qa_task else "，部署成功且测试完成"
     await notify(
         db,
         group,
-        f"🎉 需求 {req.code}《{req.title}》已上线：任务全部合入，部署成功且测试完成",
+        f"🎉 需求 {req.code}《{req.title}》已上线：任务全部合入，部署成功{tail}",
         reason="requirement_online",
         mention=merge_mentions(*people),
     )
@@ -359,7 +411,7 @@ async def mark_requirement_terminal(
         return True
     req.status = "online"
     if notify_online:
-        await _notify_online(db, req)
+        await _notify_online(db, req, no_qa_task=gate.no_qa_task)
     else:
         await db.commit()
     log.info("requirement %s promoted to online", req.code)
@@ -388,7 +440,12 @@ async def poll_requirements(db: AsyncSession) -> dict:
         checked += 1
         if await mark_requirement_terminal(db, r.id):
             promoted += 1
-    return {"checked": checked, "promoted": promoted}
+    # 多系统需求在「全部系统部署齐」之前会被部署事件跳过；事件已 handled 后靠轮询补评估，
+    # 以便后续部署/状态恢复后仍能触发测试或无测试任务通知（内部判重保证幂等）。
+    from .deploy import reevaluate_pending_deployments
+
+    reevaluated = await reevaluate_pending_deployments(db)
+    return {"checked": checked, "promoted": promoted, "reevaluated": reevaluated}
 
 
 async def repair_online_requirements(
