@@ -48,6 +48,13 @@ log = logging.getLogger("vega.runner")
 HEARTBEAT_S = 30
 EVENT_FLUSH_S = 0.3
 EVENT_FLUSH_MAX = 20
+# 结果回调：进程内对 TransportError / 5xx 指数退避（1s/2s/4s），仍失败则落盘待发，
+# 由后台 result_retry_loop 持续补发，避免一次瞬时网络/DNS 失败让任务永久卡死
+RESULT_RETRY_ATTEMPTS = 4
+RESULT_RETRY_BASE_S = 1.0
+RESULT_RETRY_MAX_S = 8.0
+RESULT_RETRY_INTERVAL_S = 15.0
+PENDING_RESULT_MAX_BACKOFF_S = 300.0
 # SIGTERM/SIGINT 优雅退出：停止认领新任务后最多等待执行中任务这么久（秒）
 RUNNER_DRAIN_SECONDS_DEFAULT = 30
 _RESUME_PROMPT_NOTE = (
@@ -307,6 +314,12 @@ class Runner:
         )
         self.pending_events: dict[int, list[dict]] = {}
         self.last_flush: dict[int, float] = {}
+        # 已上报结果的任务 → 首次上报的状态（done/failed）：保证同一任务只上报一次，
+        # done 一旦上报，后续异常路径的 failed 一律丢弃，绝不覆盖成功结果
+        self._reported_results: dict[int, str] = {}
+        # 待发结果的连续失败次数与下次可重试时间（monotonic），后台补发退避用
+        self._pending_failures: dict[int, int] = {}
+        self._pending_next_attempt: dict[int, float] = {}
         self.workdir = workdir  # None → 默认 ~/vega-runner；测试注入临时目录
         # 项目常驻仓库根目录：生产 ~/vega-workspace；测试随 workdir 隔离
         self.workspace = workspace or (workdir / "vega-workspace" if workdir else None)
@@ -446,17 +459,158 @@ class Runner:
         )
         await self._flush_events(task_id, force=not tick)
 
-    async def _result(self, task_id: int, status: str, error: str | None = None, data: dict | None = None) -> None:
-        await self._flush_events(task_id, force=True)
-        body = {"status": status, "error": error, "data": data or {}}
-        # 结果上报失败会让任务永远卡在 running（活节点不会被 requeue 兜底），重试一次
-        for attempt in range(2):
+    # ---------- 结果回调：重试 + 本地持久化待发 ----------
+
+    def _pending_dir(self) -> Path:
+        return (self.workdir or _workdir()) / "pending_results"
+
+    def _pending_path(self, task_id: int) -> Path:
+        return self._pending_dir() / f"task-{task_id}.json"
+
+    def _save_pending_result(self, task_id: int, body: dict) -> None:
+        """原子写入待发结果（先写临时文件再 rename），崩溃/断电不丢半截文件。"""
+        d = self._pending_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        rec = {"task_id": task_id, "body": body, "saved_at": time.time()}
+        tmp = d / f".task-{task_id}.{os.getpid()}.tmp"
+        tmp.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, self._pending_path(task_id))
+
+    def _delete_pending_result(self, task_id: int) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            self._pending_path(task_id).unlink()
+
+    def _load_pending_results(self) -> list[dict]:
+        d = self._pending_dir()
+        if not d.is_dir():
+            return []
+        out: list[dict] = []
+        for p in sorted(d.glob("task-*.json")):
             try:
-                await self.client.post(f"/api/runner/tasks/{task_id}/result", json=body)
+                rec = json.loads(p.read_text(encoding="utf-8"))
+                body = rec["body"]
+                if not isinstance(body, dict):
+                    raise ValueError("body 不是对象")
+                out.append({"task_id": int(rec["task_id"]), "body": body})
+            except Exception:  # noqa: BLE001 损坏文件跳过，不阻塞其他待发结果
+                log.warning("skip malformed pending result file %s", p, exc_info=True)
+        return out
+
+    async def _post_result_once(self, task_id: int, body: dict) -> str:
+        """投递一次结果。返回 ok（2xx）/ transient（网络错误、5xx、408、429）/ permanent（其他 4xx）。"""
+        try:
+            r = await self.client.post(f"/api/runner/tasks/{task_id}/result", json=body)
+        except (httpx.HTTPError, OSError) as e:
+            log.warning("result callback for task %s network error: %s", task_id, repr(e))
+            return "transient"
+        except Exception as e:  # noqa: BLE001 非预期异常也算瞬时，不能把结果丢掉
+            log.warning("result callback for task %s unexpected error: %s", task_id, repr(e))
+            return "transient"
+        code = getattr(r, "status_code", 200)
+        if 200 <= code < 300:
+            return "ok"
+        if code >= 500 or code in (408, 429):
+            log.warning("result callback for task %s got HTTP %s", task_id, code)
+            return "transient"
+        log.error(
+            "result callback for task %s rejected: HTTP %s %s",
+            task_id, code, getattr(r, "text", "")[:200],
+        )
+        return "permanent"
+
+    async def _deliver_with_retry(self, task_id: int, body: dict) -> str:
+        delay = RESULT_RETRY_BASE_S
+        for attempt in range(1, RESULT_RETRY_ATTEMPTS + 1):
+            outcome = await self._post_result_once(task_id, body)
+            if outcome != "transient":
+                return outcome
+            if attempt < RESULT_RETRY_ATTEMPTS:
+                log.warning(
+                    "result callback for task %s failed (attempt %d/%d), retry in %.1fs",
+                    task_id, attempt, RESULT_RETRY_ATTEMPTS, delay,
+                )
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, RESULT_RETRY_MAX_S)
+        log.error(
+            "result callback for task %s still failing after %d attempts; kept on disk for background retry",
+            task_id, RESULT_RETRY_ATTEMPTS,
+        )
+        return "transient"
+
+    async def _result(self, task_id: int, status: str, error: str | None = None, data: dict | None = None) -> None:
+        """上报任务结果。绝不抛异常：瞬时失败会重试并落盘，由后台循环继续补发。"""
+        try:
+            await self._flush_events(task_id, force=True)
+            prior = self._reported_results.get(task_id)
+            if prior is not None:
+                # 同一任务只认第一次上报：done 已上报时，异常路径补发的 failed 不得覆盖成功结果
+                log.warning(
+                    "ignore duplicate %s result for task %s (already reported %s)", status, task_id, prior
+                )
                 return
+            if self._pending_path(task_id).exists():
+                # 上次调用/上次进程已把该任务结果写盘待发，同样不再接受另一份结果
+                log.warning("ignore %s result for task %s: pending result already on disk", status, task_id)
+                return
+            if status not in ("done", "failed"):
+                log.warning("unexpected result status %r for task %s; normalized to failed", status, task_id)
+                status = "failed"
+            self._reported_results[task_id] = status
+            body = {"status": status, "error": error, "data": data or {}}
+            try:
+                self._save_pending_result(task_id, body)
+            except OSError:
+                log.exception("failed to persist pending result for task %s; trying direct delivery", task_id)
+            outcome = await self._deliver_with_retry(task_id, body)
+            if outcome == "ok":
+                self._delete_pending_result(task_id)
+                log.info("result reported for task %s (%s)", task_id, status)
+            elif outcome == "permanent":
+                self._delete_pending_result(task_id)
+                log.error("result for task %s discarded (rejected by api with %s)", task_id, status)
+            else:
+                log.warning("result for task %s (%s) left pending on disk for background retry", task_id, status)
+        except Exception:  # noqa: BLE001 上报路径自身异常不能冒泡成 failed 覆盖 done
+            log.exception("result reporting crashed for task %s (status=%s)", task_id, status)
+
+    async def retry_pending_results(self) -> int:
+        """补发本地暂存的待发结果；API 确认（2xx）或永久拒绝（4xx）后删除。返回处理掉的条数。"""
+        now = time.monotonic()
+        handled = 0
+        for rec in self._load_pending_results():
+            tid, body = rec["task_id"], rec["body"]
+            if now < self._pending_next_attempt.get(tid, 0.0):
+                continue
+            outcome = await self._post_result_once(tid, body)
+            if outcome in ("ok", "permanent"):
+                self._delete_pending_result(tid)
+                self._pending_failures.pop(tid, None)
+                self._pending_next_attempt.pop(tid, None)
+                self._reported_results.setdefault(tid, str(body.get("status") or ""))
+                handled += 1
+                if outcome == "ok":
+                    log.info("pending result delivered for task %s (%s)", tid, body.get("status"))
+                else:
+                    log.error("pending result for task %s dropped (rejected by api)", tid)
+                continue
+            n = self._pending_failures.get(tid, 0) + 1
+            self._pending_failures[tid] = n
+            delay = min(RESULT_RETRY_INTERVAL_S * (2 ** (n - 1)), PENDING_RESULT_MAX_BACKOFF_S)
+            self._pending_next_attempt[tid] = now + delay
+            log.warning(
+                "pending result for task %s still undelivered (failure %d); next attempt in %.0fs",
+                tid, n, delay,
+            )
+        return handled
+
+    async def result_retry_loop(self) -> None:
+        """后台循环补发待发结果（进程重启后启动时先补发一次）。"""
+        while True:
+            try:
+                await self.retry_pending_results()
             except Exception:  # noqa: BLE001
-                if attempt:
-                    raise
+                log.exception("pending result retry loop error")
+            await asyncio.sleep(RESULT_RETRY_INTERVAL_S)
 
     # ---------- 任务执行 ----------
 
@@ -2508,9 +2662,10 @@ async def _worker_main() -> None:
             loop.add_signal_handler(sig, _request_stop, sig)
         except (NotImplementedError, RuntimeError):
             signal.signal(sig, lambda *_a, _sig=sig: _request_stop(_sig))
-    # 一个领取循环 + 一条节点心跳；执行不阻塞领取，并发由上游模型决定
+    # 一个领取循环 + 一条节点心跳 + 一条待发结果补发循环；执行不阻塞领取，并发由上游模型决定
     worker = asyncio.create_task(runner.worker_loop())
     heartbeat = asyncio.create_task(runner.heartbeat_loop())
+    result_retry = asyncio.create_task(runner.result_retry_loop())
     await stop.wait()
     try:
         await asyncio.wait_for(asyncio.shield(worker), timeout=2)
@@ -2522,6 +2677,12 @@ async def _worker_main() -> None:
     heartbeat.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await heartbeat
+    result_retry.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await result_retry
+    # 退出前最后再补发一次：排空阶段刚落盘的待发结果如果在停机窗口内网络已恢复就能直接送达
+    with contextlib.suppress(Exception):
+        await runner.retry_pending_results()
     bili.stop()
     log.info("runner drained and stopped")
 

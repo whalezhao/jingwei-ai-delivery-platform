@@ -21,6 +21,9 @@ os.environ.update(
         "VEGA_SECRET_KEY": "test-secret",
         "VEGA_DISABLE_SCHEDULER": "1",
         "VEGA_API_URL": "http://api.test",
+        # runner 本地目录（含待发结果 pending_results）隔离到临时目录，别写进真实 home
+        "VEGA_RUNNER_HOME": f"{TMP}/runner-home",
+        "VEGA_WORKSPACE_HOME": f"{TMP}/workspace-home",
         "VEGA_ADMIN_USERNAME": "admin",
         "VEGA_ADMIN_PASSWORD": "admin-pass",
         # 自动评审/自动漂移默认关：既有用例只验证流程本身，别被自动投递的任务干扰

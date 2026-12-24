@@ -160,6 +160,17 @@ async def _job_requeue_dead() -> None:
         log.exception("requeue_dead_nodes failed")
 
 
+async def _job_stale_task_lease() -> None:
+    from .lease import sweep_stale_tasks
+
+    try:
+        n = await sweep_stale_tasks()
+        if n:
+            log.info("stale task lease sweep finalized %s task(s)", n)
+    except Exception:  # noqa: BLE001
+        log.exception("sweep_stale_tasks failed")
+
+
 async def _job_dispatch_pending() -> None:
     async with sessionmaker()() as s:
         try:
@@ -243,6 +254,9 @@ def start_scheduler() -> None:
     scheduler.add_job(_job_terminal_poll, "interval", minutes=2, id="terminal_poll", max_instances=1)
     scheduler.add_job(_job_mr_autoflow, "interval", minutes=5, id="mr_autoflow", max_instances=1)
     scheduler.add_job(_job_requeue_dead, "interval", minutes=1, id="requeue_dead", max_instances=1)
+    scheduler.add_job(
+        _job_stale_task_lease, "interval", minutes=1, id="stale_task_lease", max_instances=1
+    )
     scheduler.add_job(
         _job_dispatch_pending, "interval", minutes=2, id="dispatch_pending", max_instances=1
     )
