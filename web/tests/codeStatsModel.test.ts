@@ -1,12 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
-  fillDays,
-  iso,
-  normalizeStats,
-  range,
-  type Day,
-} from "../src/pages/codeStatsModel.ts";
+import { fillDays, iso, normalizeStats, range, type Day } from "../src/pages/codeStatsModel.ts";
 
 test("normalizeStats 拒绝非对象响应，避免统计页读到 null/字符串后渲染抛错", () => {
   for (const bad of [null, undefined, "", "oops", 123, [], true]) {
@@ -27,11 +21,7 @@ test("normalizeStats 补齐缺失字段、过滤坏行、未知类型回落为�
     ],
     systems: [null, { system_id: "7", path: null, commits: 4 }, { path: "无 id" }],
     hot_files: [null, { system_id: 3, path: "a.ts", commits: 1, additions: 2 }],
-    daily: [
-      null,
-      { date: "2026-12-01", commits: 5, additions: null },
-      { commits: 1 },
-    ],
+    daily: [null, { date: "2026-12-01", commits: 5, additions: null }, { commits: 1 }],
   });
   assert.ok(stats);
   assert.equal(stats.start, "2026-12-01");

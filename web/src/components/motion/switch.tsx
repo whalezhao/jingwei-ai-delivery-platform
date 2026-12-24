@@ -15,6 +15,10 @@ export interface SwitchProps {
   label?: string;
   ariaLabel?: string;
   className?: string;
+  /** 供外部 label/错误说明关联（Field 注入）。 */
+  id?: string;
+  "aria-describedby"?: string;
+  "aria-invalid"?: boolean | "true" | "false";
 }
 
 export function Switch({
@@ -24,8 +28,12 @@ export function Switch({
   label,
   ariaLabel,
   className,
+  id: idProp,
+  "aria-describedby": ariaDescribedBy,
+  "aria-invalid": ariaInvalid,
 }: SwitchProps) {
-  const id = useId();
+  const autoId = useId();
+  const id = idProp ?? autoId;
   const thumbRef = useRef<HTMLDivElement>(null);
   const reduce = useReducedMotion();
   const [isPressed, setIsPressed] = useState(false);
@@ -54,6 +62,8 @@ export function Switch({
           role="switch"
           aria-checked={checked}
           aria-label={ariaLabel}
+          aria-describedby={ariaDescribedBy}
+          aria-invalid={ariaInvalid}
           disabled={disabled}
           onClick={() => !disabled && onCheckedChange(!checked)}
           onPointerDown={(e) => {
@@ -66,9 +76,11 @@ export function Switch({
           data-state={checked ? "checked" : "unchecked"}
           className={cn(
             "group peer inline-flex h-7 w-12 shrink-0 cursor-pointer items-center px-1 rounded-full outline-none transition-colors duration-200",
-            "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+            "focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
             "disabled:cursor-not-allowed disabled:opacity-60",
-            checked ? "justify-end bg-primary" : "justify-start bg-muted-foreground/60",
+            checked
+              ? "justify-end bg-primary focus-visible:shadow-[inset_0_0_0_4px_var(--card)]"
+              : "justify-start bg-muted-foreground/60",
           )}
         >
           <motion.div

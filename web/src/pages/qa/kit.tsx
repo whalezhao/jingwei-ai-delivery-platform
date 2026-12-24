@@ -12,6 +12,8 @@ import type { MsgKey } from "../../i18n";
 import Badge, { type BadgeTone } from "../../ui/Badge";
 import { Button } from "../../components/motion/button/index";
 import { cn } from "@/lib/utils";
+import { fmtDur as fmtDurLib, fmtTime as fmtTimeLib } from "../../lib/time";
+import { QA_DEFAULT_ENV } from "../../lib/qaEnvs";
 
 /* ------------------------------------------------------------------ 子站导航 */
 
@@ -59,7 +61,7 @@ export function QaNav() {
             key={item.to}
             to={item.to}
             className={cn(
-              "whitespace-nowrap rounded-lg px-3 py-1.5 text-[13px] transition-colors",
+              "whitespace-nowrap rounded-lg px-3 py-1.5 text-[0.8125rem] transition-colors",
               on
                 ? "bg-primary/10 font-medium text-primary"
                 : "text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -83,12 +85,13 @@ export function QaNav() {
 export function useQaData<T>(
   fetcher: () => Promise<T>,
   deps: unknown[],
-  opts: { initial: T; pollMs?: number },
+  opts: { initial: T; pollMs?: number; pollWhen?: (data: T) => boolean },
 ) {
   const [data, setData] = useState<T>(opts.initial);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher;
   const seqRef = useRef(0);
@@ -117,10 +120,12 @@ export function useQaData<T>(
         if (!aliveRef.current || seq !== seqRef.current) return;
         setData(next);
         setError(null);
+        setErrorStatus(null);
       })
       .catch((e: any) => {
         if (!aliveRef.current || seq !== seqRef.current) return;
         setError(e?.message || String(e));
+        setErrorStatus(typeof e?.status === "number" ? e.status : null);
       })
       .finally(() => {
         if (!aliveRef.current || seq !== seqRef.current) return;
@@ -136,12 +141,14 @@ export function useQaData<T>(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [depsKey]);
 
-  useHiddenPolling(() => run("poll"), opts.pollMs ?? 0, !!opts.pollMs);
+  const pollEnabled =
+    !!opts.pollMs && (opts.pollWhen ? opts.pollWhen(data) : true);
+  useHiddenPolling(() => run("poll"), opts.pollMs ?? 0, pollEnabled);
 
   const reload = useCallback(() => {
     void run("manual");
   }, [run]);
-  return { data, setData, loading, refreshing, error, reload };
+  return { data, setData, loading, refreshing, error, errorStatus, reload };
 }
 
 /** 后台轮询：document.hidden 时跳过，上一次未完不重入，重新可见立即补跑。 */
@@ -156,19 +163,27 @@ export function useHiddenPolling(
   const fnRef = useRef(fn);
   fnRef.current = fn;
   const runningRef = useRef(false);
+  const seqRef = useRef(0);
   useEffect(() => {
     if (!enabled || !(ms > 0)) return;
     let cancelled = false;
     let timer: number | undefined;
     const tick = () => {
       if (cancelled || (hiddenPause && document.hidden) || runningRef.current) return;
+      const seq = ++seqRef.current;
+      const guardMs = Math.max(30_000, ms + 5_000);
       runningRef.current = true;
+      const guard = window.setTimeout(() => {
+        if (seq === seqRef.current) runningRef.current = false;
+      }, guardMs);
+      const release = () => {
+        window.clearTimeout(guard);
+        if (seq === seqRef.current) runningRef.current = false;
+      };
       Promise.resolve()
         .then(() => fnRef.current())
         .catch(() => {})
-        .finally(() => {
-          runningRef.current = false;
-        });
+        .finally(release);
     };
     const schedule = () => {
       timer = window.setTimeout(() => {
@@ -186,6 +201,8 @@ export function useHiddenPolling(
     if (hiddenPause) document.addEventListener("visibilitychange", onVisibility);
     return () => {
       cancelled = true;
+      runningRef.current = false;
+      seqRef.current += 1;
       if (timer !== undefined) clearTimeout(timer);
       if (hiddenPause) document.removeEventListener("visibilitychange", onVisibility);
     };
@@ -239,7 +256,7 @@ export function Card({
     <section className={cn("rounded-xl border border-border bg-card", className)}>
       {(title || extra) && (
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-          <div className="text-[13px] font-medium text-foreground">{title}</div>
+          <div className="text-[0.8125rem] font-medium text-foreground">{title}</div>
           {extra}
         </header>
       )}
@@ -268,11 +285,11 @@ export function Kpi({
   };
   return (
     <div className="rounded-xl border border-border bg-card px-4 py-3">
-      <div className="text-[12px] text-muted-foreground">{label}</div>
-      <div className={cn("mt-1 text-[22px] font-semibold tabular-nums", toneCls[tone])}>
+      <div className="text-[0.75rem] text-muted-foreground">{label}</div>
+      <div className={cn("mt-1 text-[1.375rem] font-semibold tabular-nums", toneCls[tone])}>
         {value}
       </div>
-      {hint != null && <div className="mt-1 text-[12px] text-muted-foreground">{hint}</div>}
+      {hint != null && <div className="mt-1 text-[0.75rem] text-muted-foreground">{hint}</div>}
     </div>
   );
 }
@@ -304,6 +321,146 @@ export function BatchStatus({ status }: { status: string }) {
   const { t } = useTranslation();
   const pair = BATCH_STATUS[status];
   return <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : status}</Badge>;
+}
+
+/** 执行（run）状态：与批次状态区分 succeeded/timed_out 的文案；其余复用 BATCH_STATUS。 */
+export const RUN_STATUS: Record<string, [BadgeTone, MsgKey]> = {
+  ...BATCH_STATUS,
+  preparing: ["info", "qa.runStatus.preparing"],
+  parsing: ["info", "qa.runStatus.parsing"],
+  succeeded: ["success", "qa.runStatus.succeeded"],
+  timed_out: ["danger", "qa.runStatus.timed_out"],
+};
+
+export function RunStatusBadge({ status }: { status: string }) {
+  const { t } = useTranslation();
+  const pair = RUN_STATUS[status];
+  return <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : status || "—"}</Badge>;
+}
+
+/** AI 评估结论 / 逐条诊断归属 / 功能分期 / 报告状态 / 调试台状态：全部收口在此，页面不再各留一份 map。 */
+export const VERDICT_META: Record<string, [BadgeTone, MsgKey]> = {
+  healthy: ["success", "qa.exec.vHealthy"],
+  risky: ["warning", "qa.exec.vRisky"],
+  needs_attention: ["danger", "qa.exec.vAttention"],
+};
+
+export function VerdictBadge({ verdict }: { verdict?: string | null }) {
+  const { t } = useTranslation();
+  if (!verdict) return null;
+  const pair = VERDICT_META[verdict];
+  return (
+    <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : verdict}</Badge>
+  );
+}
+
+export const OWNER_META: Record<string, [BadgeTone, MsgKey]> = {
+  case: ["info", "qa.exec.ownerCase"],
+  product: ["danger", "qa.exec.ownerProduct"],
+  env: ["neutral", "qa.exec.ownerEnv"],
+};
+
+export function OwnerBadge({ owner }: { owner?: string | null }) {
+  const { t } = useTranslation();
+  if (!owner) return null;
+  const pair = OWNER_META[owner];
+  return <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : owner}</Badge>;
+}
+
+export const STAGE_META: Record<string, [BadgeTone, MsgKey]> = {
+  in_iteration: ["info", "qa.feature.stageIteration"],
+  released: ["success", "qa.feature.stageReleased"],
+};
+
+export function StageBadge({ stage }: { stage?: string | null }) {
+  const { t } = useTranslation();
+  if (!stage) return <>—</>;
+  const pair = STAGE_META[stage];
+  return (
+    <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : stage}</Badge>
+  );
+}
+
+export const REPORT_STATUS: Record<string, [BadgeTone, MsgKey]> = {
+  passed: ["success", "qa.report.stPassed"],
+  success: ["success", "qa.report.stPassed"],
+  failed: ["danger", "qa.report.stFailed"],
+  warning: ["warning", "qa.report.stWarning"],
+  "not-run": ["neutral", "qa.report.stNotRun"],
+  skipped: ["neutral", "qa.report.stNotRun"],
+};
+
+export function ReportStatusBadge({ status }: { status?: string | null }) {
+  const { t } = useTranslation();
+  if (!status) return <Badge tone="neutral">—</Badge>;
+  const pair = REPORT_STATUS[status];
+  if (pair) return <Badge tone={pair[0]}>{t(pair[1])}</Badge>;
+  if (RUN_STATUS[status]) return <RunStatusBadge status={status} />;
+  return <Badge tone="neutral">{status}</Badge>;
+}
+
+export const PLAYGROUND_STATUS: Record<string, [BadgeTone, MsgKey]> = {
+  idle: ["neutral", "qa.playground.statusIdle"],
+  starting: ["info", "qa.playground.statusStarting"],
+  ready: ["success", "qa.playground.statusReady"],
+  busy: ["info", "qa.playground.busy"],
+  failed: ["danger", "qa.playground.statusFailed"],
+  offline: ["danger", "qa.playground.offline"],
+};
+
+export function PlaygroundStatusBadge({ status }: { status?: string | null }) {
+  const { t } = useTranslation();
+  const value = status || "starting";
+  const pair = PLAYGROUND_STATUS[value];
+  return <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : value}</Badge>;
+}
+
+export function FailureKindBadge({ kind }: { kind?: string | null }) {
+  const { t } = useTranslation();
+  if (!kind) return <>—</>;
+  return <Badge tone="warning">{failureKindLabel(t, kind)}</Badge>;
+}
+
+export const CHANGE_SOURCE_KEYS: Record<string, MsgKey> = {
+  manual: "qa.case.sourceManual",
+  ai: "qa.case.sourceAi",
+  ai_fix: "qa.case.sourceAiFix",
+  rollback: "qa.case.sourceRollback",
+  seed: "qa.case.sourceSeed",
+};
+
+export function ChangeSourceBadge({ source }: { source?: string | null }) {
+  const { t } = useTranslation();
+  if (!source) return <Badge tone="neutral">—</Badge>;
+  const key = CHANGE_SOURCE_KEYS[source];
+  return <Badge tone="neutral">{key ? t(key) : source}</Badge>;
+}
+
+/** 统计页状态分布 / 需求覆盖状态：收口在此供 QaStats 使用。 */
+export const STATUS_BREAKDOWN_KEYS: Record<string, MsgKey> = {
+  all_passed: "qa.stats.statusBreakdown.all_passed",
+  with_failures: "qa.stats.statusBreakdown.with_failures",
+  exec_failed: "qa.stats.statusBreakdown.exec_failed",
+  excluded: "qa.stats.statusBreakdown.excluded",
+  interrupted: "qa.stats.statusBreakdown.interrupted",
+};
+
+export const COVERAGE_META: Record<string, [BadgeTone, MsgKey]> = {
+  covered: ["success", "qa.stats.covCovered"],
+  partial: ["warning", "qa.stats.covPartial"],
+  failed: ["danger", "qa.stats.covFailed"],
+  infra: ["warning", "qa.stats.covInfra"],
+  not_run: ["neutral", "qa.stats.covNotRun"],
+  gap: ["danger", "qa.stats.covGap"],
+};
+
+export function CoverageStatusBadge({ status }: { status?: string | null }) {
+  const { t } = useTranslation();
+  if (!status) return <Badge tone="neutral">—</Badge>;
+  const pair = COVERAGE_META[status];
+  return (
+    <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : status}</Badge>
+  );
 }
 
 export const TRIGGER_TONE: Record<string, BadgeTone> = {
@@ -359,7 +516,7 @@ export function Progress({
           <div className="h-full bg-danger" style={{ width: `${bad}%` }} />
         </div>
       </div>
-      <span className="min-w-0 truncate whitespace-nowrap text-[12px] tabular-nums text-muted-foreground">
+      <span className="min-w-0 truncate whitespace-nowrap text-[0.75rem] tabular-nums text-muted-foreground">
         {passed}/{total}
         {failed > 0 && (
           <span className="ml-1 text-danger">{t("qa.common.failedCount", { n: failed })}</span>
@@ -416,27 +573,33 @@ export function Hint({ children, tone = "info" }: { children: ReactNode; tone?: 
     success: "border-success/30 bg-success/10 text-success",
   };
   return (
-    <div className={cn("rounded-lg border px-3 py-2 text-[12px]", cls[tone])}>{children}</div>
+    <div className={cn("rounded-lg border px-3 py-2 text-[0.75rem]", cls[tone])}>{children}</div>
   );
 }
 
 export function Empty({ children }: { children: ReactNode }) {
   return (
-    <div className="py-8 text-center text-[13px] text-muted-foreground">{children}</div>
+    <div className="py-8 text-center text-[0.8125rem] text-muted-foreground">{children}</div>
   );
 }
 
 /** 内联加载失败提示 + 重试按钮（替代只弹 toast / 只显示一行错误）。 */
 export function ErrorHint({
   error,
+  errorStatus,
   onRetry,
   children,
 }: {
   error?: string | null;
+  errorStatus?: number | null;
   onRetry?: () => void;
   children?: ReactNode;
 }) {
   const { t } = useTranslation();
+  const forbidden = errorStatus === 403;
+  if (forbidden) {
+    return <Hint tone="warning">{t("qa.noPermissionHint")}</Hint>;
+  }
   return (
     <Hint tone="danger">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -454,28 +617,60 @@ export function ErrorHint({
   );
 }
 
-/** 时间：MM-DD HH:mm，跨年带年份。 */
+/**
+ * QA 页面标准数据态包装：错误 → ErrorHint（403 固定为无权限持久提示，不给重试）、
+ * 首次加载 → 加载中、空 → Empty/自定义空态、有数据 → children。
+ * 页面已有数据时（如轮询刷新失败）仍保留 children，同时把错误条放在上方。
+ */
+export function QueryState({
+  error,
+  errorStatus,
+  loading = false,
+  empty = false,
+  emptyText,
+  onRetry,
+  children,
+  keepDataOnError = false,
+}: {
+  error?: string | null;
+  errorStatus?: number | null;
+  loading?: boolean;
+  empty?: boolean;
+  emptyText?: ReactNode;
+  onRetry?: () => void;
+  children: ReactNode;
+  keepDataOnError?: boolean;
+}) {
+  const { t } = useTranslation();
+  if (error) {
+    const hint = (
+      <ErrorHint error={error} errorStatus={errorStatus} onRetry={onRetry} />
+    );
+    if (!keepDataOnError || empty) return hint;
+    return (
+      <>
+        <div className="mb-3">{hint}</div>
+        {children}
+      </>
+    );
+  }
+  if (loading && empty) {
+    return <Hint>{t("qa.common.loading")}</Hint>;
+  }
+  if (empty) {
+    return <Empty>{emptyText ?? t("common.noData")}</Empty>;
+  }
+  return <>{children}</>;
+}
+
+/** 时间：统一走 lib/time（naive UTC 按 UTC 解析后转本地时区）。 */
 export function fmtWhen(iso?: string | null): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const sameYear = d.getFullYear() === new Date().getFullYear();
-  const date = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  return sameYear ? date : `${d.getFullYear()}-${date}`;
+  return fmtTimeLib(iso);
 }
 
 /** 毫秒 → 1.2s / 3m 05s / 1h 02m */
 export function fmtDur(ms?: number | null): string {
-  if (ms == null || ms < 0) return "—";
-  if (ms < 1000) return `${ms}ms`;
-  const s = Math.round(ms / 1000);
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  const rs = s % 60;
-  if (m < 60) return `${m}m ${String(rs).padStart(2, "0")}s`;
-  const h = Math.floor(m / 60);
-  return `${h}h ${String(m % 60).padStart(2, "0")}m`;
+  return fmtDurLib(ms);
 }
 
 /** 失败原因（非用例问题）的短标签：i18n key 映射，由 failureKindLabel 翻译 */
@@ -501,7 +696,7 @@ export function failureKindLabel(t: (k: MsgKey) => string, kind: string): string
 }
 
 /** 后端默认环境名（qa.app.environments.DEFAULT_ENVIRONMENT）；展示时映射为 i18n 文案 */
-export const QA_DEFAULT_ENV = "默认";
+export { QA_DEFAULT_ENV };
 
 export function envLabel(t: (k: MsgKey) => string, name?: string | null): string {
   return !name || name === QA_DEFAULT_ENV ? t("qa.env.default") : name;

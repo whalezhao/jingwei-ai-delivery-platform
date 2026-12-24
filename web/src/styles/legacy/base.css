@@ -1,0 +1,128 @@
+/* 拆自原 global.css（base）；统一归入 components 层，避免压过 Tailwind utilities。 */
+@layer components {
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-brand);
+  -webkit-font-smoothing: antialiased;
+}
+.mono {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, "PingFang SC", monospace;
+  font-size: 0.92em;
+  letter-spacing: -0.01em;
+}
+/* 不可点/无权限的文本：需求池与工作台共用（原先只有变量、没有类，一直是空的） */
+.muted {
+  color: var(--muted);
+}
+/* 无权限的整块卡片：降透明 + 不给「可点」的手型 */
+.muted-card {
+  opacity: 0.65;
+  cursor: default !important;
+}
+
+/* 下拉里的长文本（账号·人名、昵称（uid））：一行截断，悬停看全文 */
+.sel-ellipsis {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+::selection {
+  background: rgba(43, 74, 203, 0.15);
+}
+
+/* 细滚动条 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.18);
+  border-radius: 8px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.28);
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ---------- 初始化 checklist（admin 首页，全绿自动隐藏） ---------- */
+
+.setup-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px 18px;
+  margin-bottom: 16px;
+}
+.setup-head {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink-2);
+  margin-bottom: 10px;
+  letter-spacing: 0.02em;
+}
+.setup-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+}
+.setup-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.8125rem;
+  color: var(--ink-2);
+}
+.setup-item.done {
+  color: var(--muted);
+}
+.setup-item:not(.done) {
+  color: var(--accent-deep);
+  font-weight: 500;
+}
+
+/* ---------- 页面骨架 ----------
+   页头交给 PageContainer ghost（标题/副标题/动作），这里只剩列表卡。 */
+
+/* 表格卡：白底 + 细边，同既有内部系统的 ProTable 卡片 */
+.page-card {
+  background: var(--surface);
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  padding: 8px 16px 16px;
+  transition: box-shadow 0.25s ease;
+}
+.page-card:hover {
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+}
+
+/* 行可点表格 */
+.row-click {
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* 危险操作链接 */
+.danger-link {
+  color: var(--danger);
+}
+
+
+}

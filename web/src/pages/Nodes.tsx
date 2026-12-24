@@ -1,15 +1,17 @@
 import { useCallback, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { api, isAdmin } from "../api";
+import { api, apiBaseUrl, isAdmin } from "../api";
 import { usePolling } from "../hooks/usePolling";
 import ErrorState from "../ui/ErrorState";
+import InlineError from "../ui/InlineError";
+import EmptyState from "../ui/EmptyState";
 import Page from "../Page";
 import DataTable, { type DataTableColumn } from "../ui/DataTable";
 import Badge from "../ui/Badge";
 import CopyText from "../ui/CopyText";
 import { confirm } from "../ui/confirm";
-import { Field, useForm } from "../ui/form";
+import { useForm } from "../ui/form";
 import { toast } from "../ui/toast";
 import { Button } from "../components/motion/button/index";
 import {
@@ -18,6 +20,7 @@ import {
 } from "../components/motion/center-morph-modal";
 import { Input } from "../components/motion/input";
 import { Tooltip } from "../components/motion/tooltip";
+import { fmtTime, timeTitle } from "../lib/time";
 
 interface Node {
   id: number;
@@ -34,16 +37,20 @@ export default function Nodes() {
   const [created, setCreated] = useState<{ token: string; name: string } | null>(
     null,
   );
+  const [tokenCopied, setTokenCopied] = useState(false);
   const form = useForm({ name: "" });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
       const data = await api<Node[]>("/api/runner-nodes");
       setRows(data);
       setError(null);
+      setLastUpdated(Date.now());
     } catch (e: any) {
       setError(e?.message || t("common.loadFailed"));
     } finally {
@@ -54,6 +61,7 @@ export default function Nodes() {
 
   const save = async () => {
     if (busy) return;
+    setSaveError(null);
     if (
       !form.validate({
         name: { required: true, message: t("common.required") },
@@ -68,9 +76,10 @@ export default function Nodes() {
       });
       setOpen(false);
       load();
+      setTokenCopied(false);
       setCreated(d);
     } catch (e: any) {
-      toast.error(e.message);
+      setSaveError(e?.message || t("common.saveFailed"));
     } finally {
       setBusy(false);
     }
@@ -78,13 +87,15 @@ export default function Nodes() {
 
   const remove = async (row: Node) => {
     const ok = await confirm({
-      title: t("nodes.deleteConfirm"),
+      title: t("nodes.deleteConfirm", { name: row.name }),
+      description: t("nodes.deleteDesc"),
       confirmText: t("common.delete"),
       danger: true,
     });
     if (!ok) return;
     try {
       await api(`/api/runner-nodes/${row.id}`, { method: "DELETE" });
+      toast.success(t("common.deleted"));
       load();
     } catch (e: any) {
       toast.error(e.message);
@@ -95,12 +106,14 @@ export default function Nodes() {
     {
       title: t("nodes.colName"),
       dataIndex: "name",
-      render: (v) => <span className="font-mono text-[12px]">{v}</span>,
+      sortable: true,
+      render: (v) => <span className="font-mono text-[0.75rem]">{v}</span>,
     },
     {
       title: t("common.status"),
       dataIndex: "status",
       width: 100,
+      sortable: true,
       render: (v) =>
         v === "online" ? (
           <Badge tone="success">{t("nodes.online")}</Badge>
@@ -112,9 +125,10 @@ export default function Nodes() {
       title: t("nodes.colRunning"),
       dataIndex: "running_tasks",
       width: 120,
+      sortable: true,
       render: (v) =>
         v ? (
-          <Tooltip content={t("nodes.runningTip", { n: v })}>
+          <Tooltip content={t("nodes.runningTip", { n: v, count: v })}>
             <span className="inline-flex">
               <Badge tone="info">{t("nodes.runningTag", { n: v })}</Badge>
             </span>
@@ -127,8 +141,15 @@ export default function Nodes() {
       title: t("nodes.colHeartbeat"),
       dataIndex: "last_heartbeat",
       width: 110,
+      sortable: true,
       render: (v) =>
-        v ? <span className="font-mono text-[12px]">{v.slice(11, 19)}</span> : "—",
+        v ? (
+          <span className="font-mono text-[0.75rem]" title={timeTitle(v)}>
+            {fmtTime(v)}
+          </span>
+        ) : (
+          "—"
+        ),
     },
     {
       title: t("common.actions"),
@@ -147,6 +168,20 @@ export default function Nodes() {
     },
   ];
 
+  const closeCreated = async () => {
+    if (!created) return;
+    if (!tokenCopied) {
+      const ok = await confirm({
+        title: t("nodes.closeUncopiedTitle"),
+        description: t("nodes.closeUncopiedDesc"),
+        confirmText: t("nodes.closeAnyway"),
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    setCreated(null);
+  };
+
   return (
     <Page
       title={t("nav.nodes")}
@@ -157,6 +192,7 @@ export default function Nodes() {
             size="sm"
             className="rounded-lg"
             onClick={() => {
+              setSaveError(null);
               form.reset({ name: "" });
               setOpen(true);
             }}
@@ -170,13 +206,49 @@ export default function Nodes() {
       {error && rows.length === 0 ? (
         <ErrorState message={error} onRetry={load} />
       ) : (
-        <DataTable<Node>
-          rowKey="id"
-          dataSource={rows}
-          columns={columns}
-          loading={loading}
-          emptyText={t("common.noData")}
-        />
+        <>
+          {error && rows.length > 0 ? (
+            <InlineError
+              className="mb-3"
+              message={t("nodes.staleData", {
+                time: lastUpdated
+                  ? `${String(new Date(lastUpdated).getHours()).padStart(2, "0")}:${String(
+                      new Date(lastUpdated).getMinutes(),
+                    ).padStart(2, "0")}`
+                  : "—",
+              })}
+              onRetry={load}
+            />
+          ) : null}
+          <DataTable<Node>
+            rowKey="id"
+            dataSource={rows}
+            columns={columns}
+            loading={loading}
+            emptyText={
+              <EmptyState
+                title={t("emptyStates.nodes.title")}
+                description={t("emptyStates.nodes.description")}
+                action={
+                  isAdmin() ? (
+                    <Button
+                      size="sm"
+                      className="rounded-lg"
+                      onClick={() => {
+                        setSaveError(null);
+                        form.reset({ name: "" });
+                        setOpen(true);
+                      }}
+                    >
+                      <Plus className="size-3.5" />
+                      {t("nodes.new")}
+                    </Button>
+                  ) : undefined
+                }
+              />
+            }
+          />
+        </>
       )}
 
       <CenterMorphModal
@@ -189,7 +261,13 @@ export default function Nodes() {
           ariaLabel={t("nodes.createTitle")}
           className="max-w-[420px]"
         >
-          <div className="p-6">
+          <form
+            className="p-6"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void save();
+            }}
+          >
             <h2 className="m-0 text-lg font-semibold tracking-[-0.01em] text-foreground">
               {t("nodes.createTitle")}
             </h2>
@@ -200,11 +278,14 @@ export default function Nodes() {
                 onChange={(v) => form.set("name", v)}
                 placeholder={t("nodes.namePlaceholder")}
                 error={form.errors.name}
+                autoFocus
                 classNames={{ field: "rounded-lg" }}
               />
+              {saveError ? <InlineError className="mt-3" message={saveError} /> : null}
             </div>
             <div className="mt-6 flex justify-end gap-2">
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 className="rounded-lg"
@@ -213,22 +294,22 @@ export default function Nodes() {
                 {t("common.cancel")}
               </Button>
               <Button
+                type="submit"
                 size="sm"
                 className="rounded-lg"
-                onClick={save}
                 disabled={busy}
               >
                 {busy ? t("common.saving") : t("common.save")}
               </Button>
             </div>
-          </div>
+          </form>
         </CenterMorphModalContent>
       </CenterMorphModal>
 
       <CenterMorphModal
         open={!!created}
         onOpenChange={(next) => {
-          if (!next) setCreated(null);
+          if (!next) void closeCreated();
         }}
       >
         <CenterMorphModalContent
@@ -241,11 +322,16 @@ export default function Nodes() {
             </h2>
             {created ? (
               <div className="mt-4 flex flex-col gap-2">
-                <span className="text-[13px] text-muted-foreground">
+                <span className="text-[0.8125rem] text-muted-foreground">
                   {t("nodes.startCommand")}
                 </span>
                 <CopyText
-                  value={`VEGA_API_URL=http://<api地址>:8000 VEGA_RUNNER_TOKEN=${created.token} VEGA_RUNNER_NAME=${created.name} python -m vega.runner`}
+                  value={t("nodes.startCommandValue", {
+                    apiUrl: apiBaseUrl(),
+                    token: created.token,
+                    name: created.name,
+                  })}
+                  onCopy={() => setTokenCopied(true)}
                 />
               </div>
             ) : null}
@@ -253,7 +339,7 @@ export default function Nodes() {
               <Button
                 size="sm"
                 className="rounded-lg"
-                onClick={() => setCreated(null)}
+                onClick={() => void closeCreated()}
               >
                 {t("common.close")}
               </Button>

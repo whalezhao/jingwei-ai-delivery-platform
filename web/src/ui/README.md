@@ -29,7 +29,7 @@ vega Web 端的应用层组件集合：对 `web/src/components/motion`（beUI �
   [`Badge.tsx:4-30`]。
 - `Textarea`（默认导出）：带 label/error 的受控多行输入，`onChange(value: string)`
   [`Textarea.tsx:4-22`]。
-- `Page`（默认导出）：页面骨架 `title/desc/actions/children` [`Page.tsx:4-14`]。
+- `Page`（默认导出）：页面骨架 `title/desc/actions/headerClassName/className/children`；`className` 追加到 section，用于让页面在壳层滚动区里 `flex-1` 撑满高度 [`Page.tsx:4-14`]。
 - `MiniTable`（默认导出）：无分页小表，列类型复用 beUI `TableColumn<T>` [`MiniTable.tsx:5-17`]。
 - `EffortSelect`（默认导出）：LLM effort 固定选项（`""|low|medium|high|xhigh|max`）
   [`EffortSelect.tsx:5-22`]。
@@ -77,4 +77,4 @@ vega Web 端的应用层组件集合：对 `web/src/components/motion`（beUI �
 
 ## Verification
 
-- Run: `cd web && pnpm build`（`tsc -b && vite build`，CI 的 web 关卡；该目录无独立测试）
+- Run: `cd web && pnpm build && pnpm test && pnpm lint && pnpm format:check`

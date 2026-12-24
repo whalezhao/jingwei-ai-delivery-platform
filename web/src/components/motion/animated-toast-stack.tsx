@@ -26,6 +26,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
 import { EASE_OUT } from "@/lib/ease";
 import { cn } from "@/lib/utils";
@@ -92,6 +93,9 @@ export interface AnimatedToastStackProps {
   classNames?: ToastClassNames;
   icons?: Partial<Record<ToastStatus, ReactNode>>;
   renderToast?: (toast: AnimatedToast) => ReactNode;
+  /** 悬停 / 键盘聚焦时暂停自动关闭计时（由计时器持有方实现） */
+  onToastPause?: (id: string) => void;
+  onToastResume?: (id: string) => void;
 }
 
 export interface UseAnimatedToastStackOptions {
@@ -125,8 +129,8 @@ const STATUS_CLASS: Record<ToastStatus, string> = {
   neutral: "text-muted-foreground bg-muted/60",
   info: "text-primary bg-muted",
   loading: "text-primary bg-muted",
-  success: "text-emerald-600 bg-emerald-500/10 dark:text-emerald-400",
-  warning: "text-amber-700 bg-amber-500/10 dark:text-amber-300",
+  success: "text-emerald-600 bg-emerald-500/10",
+  warning: "text-amber-700 bg-amber-500/10",
   error: "text-destructive bg-destructive/10",
 };
 
@@ -142,10 +146,12 @@ const POSITION_CLASS: Record<ToastPosition, string> = {
 let idSeed = 0;
 
 function createToast(input: ToastInput, defaultDuration: number): AnimatedToast {
+  // 错误提示默认常驻，必须手动关闭，避免关键报错几秒后消失
+  const duration = input.duration ?? (input.status === "error" ? 0 : defaultDuration);
   return {
-    duration: defaultDuration,
     dismissible: true,
     ...input,
+    duration,
     id: input.id ?? `toast-${Date.now()}-${idSeed++}`,
     createdAt: Date.now(),
   };
@@ -277,6 +283,8 @@ export function AnimatedToastStack({
   classNames,
   icons,
   renderToast,
+  onToastPause,
+  onToastResume,
 }: AnimatedToastStackProps) {
   const [portalTarget, setPortalTarget] = useState<Element | null>(null);
   const visibleToasts = toasts.slice(-maxVisible);
@@ -295,7 +303,7 @@ export function AnimatedToastStack({
       className={cn(
         "pointer-events-none flex w-[calc(100vw-2rem)] max-w-sm gap-2",
         isBottom ? "flex-col-reverse" : "flex-col",
-        resolvedPlacement === "fixed" && "fixed z-[90]",
+        resolvedPlacement === "fixed" && "fixed z-[var(--z-toast)]",
         resolvedPlacement === "absolute" && "absolute z-20",
         resolvedPlacement !== "static" && POSITION_CLASS[position],
         classNames?.root,
@@ -312,6 +320,8 @@ export function AnimatedToastStack({
             classNames={classNames}
             icons={icons}
             renderToast={renderToast}
+            onPause={onToastPause}
+            onResume={onToastResume}
           />
         ))}
       </AnimatePresence>
@@ -336,6 +346,8 @@ const ToastItem = memo(function ToastItem({
   classNames,
   icons,
   renderToast,
+  onPause,
+  onResume,
 }: {
   toast: AnimatedToast;
   index: number;
@@ -343,8 +355,21 @@ const ToastItem = memo(function ToastItem({
   classNames?: ToastClassNames;
   icons?: Partial<Record<ToastStatus, ReactNode>>;
   renderToast?: (toast: AnimatedToast) => ReactNode;
+  onPause?: (id: string) => void;
+  onResume?: (id: string) => void;
 }) {
+  const { t } = useTranslation();
   const reduce = useReducedMotion();
+  const hoverRef = useRef(false);
+  const focusRef = useRef(false);
+  const pausedRef = useRef(false);
+  const syncPaused = () => {
+    const shouldPause = hoverRef.current || focusRef.current;
+    if (shouldPause === pausedRef.current) return;
+    pausedRef.current = shouldPause;
+    if (shouldPause) onPause?.(toast.id);
+    else onResume?.(toast.id);
+  };
   const status = toast.status ?? "neutral";
   const Icon = STATUS_ICON[status];
   const iconNode = icons?.[status] ?? toast.icon ?? <Icon className="h-3.5 w-3.5" />;
@@ -354,6 +379,8 @@ const ToastItem = memo(function ToastItem({
   return (
     <motion.li
       layout
+      role={status === "error" ? "alert" : undefined}
+      aria-live={status === "error" ? "assertive" : undefined}
       initial={
         reduce
           ? { opacity: 0 }
@@ -383,6 +410,24 @@ const ToastItem = memo(function ToastItem({
         if (!canDismiss || !onDismiss) return;
         if (Math.abs(info.offset.x) > 72 || Math.abs(info.velocity.x) > 520) {
           onDismiss(toast.id);
+        }
+      }}
+      onPointerEnter={() => {
+        hoverRef.current = true;
+        syncPaused();
+      }}
+      onPointerLeave={() => {
+        hoverRef.current = false;
+        syncPaused();
+      }}
+      onFocus={() => {
+        focusRef.current = true;
+        syncPaused();
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          focusRef.current = false;
+          syncPaused();
         }
       }}
       className={cn("pointer-events-auto relative will-change-transform", classNames?.item)}
@@ -469,7 +514,8 @@ const ToastItem = memo(function ToastItem({
                   {toast.description ? (
                     <p
                       className={cn(
-                        "mt-0.5 line-clamp-2 text-xs leading-4 text-muted-foreground",
+                        "mt-0.5 break-words text-xs leading-4 text-muted-foreground",
+                        status !== "error" && "line-clamp-2",
                         classNames?.description,
                       )}
                     >
@@ -497,7 +543,7 @@ const ToastItem = memo(function ToastItem({
               <button
                 type="button"
                 onClick={() => onDismiss?.(toast.id)}
-                aria-label="Dismiss toast"
+                aria-label={t("common.dismissToast")}
                 className={cn(
                   "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground",
                   classNames?.close,

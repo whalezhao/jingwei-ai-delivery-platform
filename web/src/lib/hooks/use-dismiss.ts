@@ -30,10 +30,26 @@ export interface DismissOptions {
  */
 const openScopes = new Set<(target: Element) => boolean>();
 
-function claimedByAnotherScope(
-  self: (target: Element) => boolean,
-  target: Element,
-) {
+/**
+ * Open overlays in stacking order, innermost last. Focus traps, dismissible
+ * overlays and comboboxes all register here so Escape reaches only the
+ * innermost one instead of closing every layer it is sitting inside.
+ */
+const escapeLayers: object[] = [];
+
+export function registerEscapeLayer(layer: object) {
+  escapeLayers.push(layer);
+  return () => {
+    const index = escapeLayers.lastIndexOf(layer);
+    if (index >= 0) escapeLayers.splice(index, 1);
+  };
+}
+
+export function isTopEscapeLayer(layer: object) {
+  return escapeLayers[escapeLayers.length - 1] === layer;
+}
+
+function claimedByAnotherScope(self: (target: Element) => boolean, target: Element) {
   for (const scope of openScopes) {
     if (scope !== self && scope(target)) return true;
   }
@@ -84,18 +100,19 @@ export function useDismiss(
   open: boolean,
   onDismiss: () => void,
   ref: RefObject<HTMLElement | SVGElement | null> | null,
-  {
-    behavior = "pass-through",
-    escape: dismissOnEscape = true,
-    ignore,
-  }: DismissOptions = {},
+  { behavior = "pass-through", escape: dismissOnEscape = true, ignore }: DismissOptions = {},
 ) {
   useEffect(() => {
     if (!open) return;
+    const layer = {};
+    const unregisterLayer = registerEscapeLayer(layer);
     const inside = (target: Element) =>
       Boolean(ref?.current?.contains(target)) || Boolean(ignore?.(target));
     const onKey = (event: KeyboardEvent) => {
-      if (dismissOnEscape && event.key === "Escape") onDismiss();
+      if (!dismissOnEscape || event.key !== "Escape" || event.defaultPrevented) return;
+      if (!isTopEscapeLayer(layer)) return;
+      event.preventDefault();
+      onDismiss();
     };
     const onPointer = (event: PointerEvent) => {
       const target = event.target as Element | null;
@@ -112,6 +129,7 @@ export function useDismiss(
     window.addEventListener("keydown", onKey);
     window.addEventListener("pointerdown", onPointer, true);
     return () => {
+      unregisterLayer();
       openScopes.delete(inside);
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("pointerdown", onPointer, true);

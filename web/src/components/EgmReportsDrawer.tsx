@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { fmtTime, parseTime } from "../lib/time";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Loader2, X } from "lucide-react";
@@ -37,31 +38,9 @@ const ST: Record<string, { tone: BadgeTone; dot: string; text: MsgKey }> = {
   failed: { tone: "danger", dot: "bg-danger", text: "systems.egm.failed" },
 };
 
-/** 后端存的是 naive UTC（str(datetime)），按 UTC 解析后再转本地时区。 */
-const asDate = (v?: string | null) => {
-  if (!v) return null;
-  const s = v.includes("T") ? v : v.replace(" ", "T");
-  // Postgres 带 +00:00；SQLite 的 naive datetime 无时区，按 UTC 解析
-  const iso = /(?:Z|[+-]\d{2}(?::?\d{2})?)$/i.test(s) ? s : `${s}Z`;
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? null : d;
-};
-
-const fmtTime = (v?: string | null) => {
-  const d = asDate(v);
-  return d
-    ? d.toLocaleString(undefined, {
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-      })
-    : v || "—";
-};
-
 const fmtDuration = (a?: string | null, b?: string | null) => {
-  const from = asDate(a);
-  const to = asDate(b);
+  const from = parseTime(a);
+  const to = parseTime(b);
   if (!from || !to) return "";
   const sec = Math.max(0, Math.round((to.getTime() - from.getTime()) / 1000));
   if (sec < 60) return `${sec}s`;
@@ -223,17 +202,17 @@ export default function EgmReportsDrawer({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-b border-border px-5 py-2 text-[12px] tabular-nums text-muted-foreground">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 border-b border-border px-5 py-2 text-[0.75rem] tabular-nums text-muted-foreground">
           <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
             <span>{t("systems.egm.total", { n: reports.length })}</span>
             <span>
-              <b className="text-[14px] font-semibold text-success">{count("done")}</b>{" "}
+              <b className="text-[0.875rem] font-semibold text-success">{count("done")}</b>{" "}
               {t("systems.egm.done")}
             </span>
             <span>
               <b
                 className={cn(
-                  "text-[14px] font-semibold",
+                  "text-[0.875rem] font-semibold",
                   count("failed") ? "text-danger" : "text-foreground",
                 )}
               >
@@ -243,7 +222,7 @@ export default function EgmReportsDrawer({
             </span>
             {count("running") ? (
               <span>
-                <b className="text-[14px] font-semibold text-primary">{count("running")}</b>{" "}
+                <b className="text-[0.875rem] font-semibold text-primary">{count("running")}</b>{" "}
                 {t("systems.egm.running")}
               </span>
             ) : null}
@@ -252,7 +231,7 @@ export default function EgmReportsDrawer({
             type="button"
             disabled={reports.length === 0}
             onClick={clearAll}
-            className="text-[12px] text-destructive transition-colors hover:text-destructive/80 disabled:pointer-events-none disabled:opacity-40"
+            className="text-[0.75rem] text-destructive transition-colors hover:text-destructive/80 disabled:pointer-events-none disabled:opacity-40"
           >
             {t("systems.egm.clearAll")}
           </button>
@@ -286,12 +265,12 @@ export default function EgmReportsDrawer({
                   >
                     <span className="flex items-center gap-2">
                       <span className={cn("size-1.5 shrink-0 rounded-full", st?.dot ?? "bg-muted-foreground")} />
-                      <span className="text-[13px] font-medium">{kindLabel(r.kind)}</span>
-                      <span className="ml-auto text-[11px] tabular-nums text-muted-foreground">
+                      <span className="text-[0.8125rem] font-medium">{kindLabel(r.kind)}</span>
+                      <span className="ml-auto text-[0.6875rem] tabular-nums text-muted-foreground">
                         {fmtTime(r.created_at)}
                       </span>
                     </span>
-                    <span className="pl-3.5 text-[11px] text-muted-foreground">
+                    <span className="pl-3.5 text-[0.6875rem] text-muted-foreground">
                       {st ? t(st.text) : r.status}
                     </span>
                   </button>
@@ -351,7 +330,7 @@ export default function EgmReportsDrawer({
                     type="button"
                     disabled={current.status === "running"}
                     onClick={() => removeOne(current)}
-                    className="shrink-0 text-[12px] text-destructive transition-colors hover:text-destructive/80 disabled:pointer-events-none disabled:opacity-40"
+                    className="shrink-0 text-[0.75rem] text-destructive transition-colors hover:text-destructive/80 disabled:pointer-events-none disabled:opacity-40"
                   >
                     {t("systems.egm.deleteOne")}
                   </button>
@@ -364,7 +343,7 @@ export default function EgmReportsDrawer({
                       {t("systems.egm.runningHint")}
                     </div>
                   ) : current.status === "failed" ? (
-                    <div className="whitespace-pre-wrap rounded-xl border border-danger/30 bg-danger/5 px-4 py-3 font-mono text-[12px] leading-relaxed text-danger">
+                    <div className="whitespace-pre-wrap rounded-xl border border-danger/30 bg-danger/5 px-4 py-3 font-mono text-[0.75rem] leading-relaxed text-danger">
                       {current.report_md || t("systems.noContent")}
                     </div>
                   ) : current.report_md ? (

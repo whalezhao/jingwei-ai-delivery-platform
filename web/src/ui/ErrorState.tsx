@@ -26,7 +26,7 @@ export default function ErrorState({
         <TriangleAlert className="size-4 shrink-0" aria-hidden="true" />
         <span>{t("common.loadFailed")}</span>
       </div>
-      <p className="max-w-[420px] break-words text-[13px] leading-relaxed text-muted-foreground">
+      <p className="max-w-[420px] break-words text-[0.8125rem] leading-relaxed text-muted-foreground">
         {message || t("common.loadFailedHint")}
       </p>
       {onRetry ? (

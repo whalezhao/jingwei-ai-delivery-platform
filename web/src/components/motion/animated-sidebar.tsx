@@ -2,6 +2,7 @@
 // beui.dev/components/motion/animated-sidebar
 
 import { ChevronRight } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import {
   AnimatePresence,
   type HTMLMotionProps,
@@ -254,12 +255,20 @@ export function AnimatedSidebarProvider({
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
       if (
-        event.key.toLowerCase() === SIDEBAR_KEYBOARD_SHORTCUT &&
-        (event.metaKey || event.ctrlKey)
-      ) {
-        event.preventDefault();
-        toggleSidebar();
-      }
+        event.key.toLowerCase() !== SIDEBAR_KEYBOARD_SHORTCUT ||
+        !(event.metaKey || event.ctrlKey)
+      )
+        return;
+      const target = event.target as HTMLElement | null;
+      // 编辑中不抢 Ctrl+B（粗体/光标等由输入控件自行处理）
+      if (
+        target?.closest(
+          'input, textarea, select, [contenteditable=""], [contenteditable="true"]',
+        )
+      )
+        return;
+      event.preventDefault();
+      toggleSidebar();
     };
 
     window.addEventListener("keydown", handleShortcut);
@@ -314,6 +323,7 @@ function MobileSidebar({
   side: SidebarSide;
 }) {
   const context = useAnimatedSidebar();
+  const { t } = useTranslation();
   const panelRef = useRef<HTMLDivElement>(null);
   const [mounted, setMounted] = useState(false);
   // The sheet is mounted for as long as the viewport is mobile, so it hides
@@ -342,16 +352,23 @@ function MobileSidebar({
     const previousBodyStyles = {
       left: body.style.left,
       overflow: body.style.overflow,
+      paddingRight: body.style.paddingRight,
       position: body.style.position,
       right: body.style.right,
       top: body.style.top,
     };
+    const scrollbar = Math.max(0, window.innerWidth - document.documentElement.clientWidth);
 
     body.style.position = "fixed";
     body.style.top = `-${scrollY}px`;
     body.style.left = "0";
     body.style.right = "0";
     body.style.overflow = "hidden";
+    if (scrollbar > 0) {
+      const pad = Number.parseFloat(getComputedStyle(body).paddingRight) || 0;
+      body.style.paddingRight = `${pad + scrollbar}px`;
+    }
+    document.documentElement.dataset.scrollLocked = "true";
 
     const focusFrame = requestAnimationFrame(() => {
       const firstFocusable =
@@ -366,6 +383,8 @@ function MobileSidebar({
       body.style.left = previousBodyStyles.left;
       body.style.right = previousBodyStyles.right;
       body.style.overflow = previousBodyStyles.overflow;
+      body.style.paddingRight = previousBodyStyles.paddingRight;
+      delete document.documentElement.dataset.scrollLocked;
       window.scrollTo(0, scrollY);
       context.triggerRef.current?.focus({ preventScroll: true });
     };
@@ -381,13 +400,13 @@ function MobileSidebar({
   return createPortal(
     <div
       className={cn(
-        "pointer-events-none fixed left-0 top-0 z-50 size-0 md:hidden",
+        "pointer-events-none fixed left-0 top-0 z-[var(--z-drawer)] size-0 md:hidden",
         hidden && !context.openMobile ? "invisible" : "visible",
       )}
     >
       <motion.button
         type="button"
-        aria-label="Close sidebar"
+        aria-label={t("common.closeSidebar")}
         tabIndex={context.openMobile ? 0 : -1}
         initial={false}
         animate={{ opacity: context.openMobile ? 1 : 0 }}
@@ -502,7 +521,7 @@ export const AnimatedSidebar = forwardRef<HTMLElement, AnimatedSidebarProps>(
       side = "left",
       variant = "sidebar",
       collapsible = "icon",
-      ariaLabel = "Sidebar",
+      ariaLabel,
       children,
       className,
       panelClassName,
@@ -512,6 +531,8 @@ export const AnimatedSidebar = forwardRef<HTMLElement, AnimatedSidebarProps>(
     forwardedRef,
   ) {
     const context = useAnimatedSidebar();
+    const { t } = useTranslation();
+    const resolvedAriaLabel = ariaLabel ?? t("app.brand");
     const collapsed = collapsible !== "none" && !context.open;
     const offcanvas = collapsed && collapsible === "offcanvas";
     const width = offcanvas
@@ -523,7 +544,7 @@ export const AnimatedSidebar = forwardRef<HTMLElement, AnimatedSidebarProps>(
     if (context.isMobile) {
       return (
         <MobileSidebar
-          ariaLabel={ariaLabel}
+          ariaLabel={resolvedAriaLabel}
           className={className}
           side={side}
         >
@@ -537,7 +558,7 @@ export const AnimatedSidebar = forwardRef<HTMLElement, AnimatedSidebarProps>(
         {...props}
         ref={forwardedRef}
         initial={false}
-        aria-label={ariaLabel}
+        aria-label={resolvedAriaLabel}
         data-slot="sidebar"
         data-state={collapsed ? "collapsed" : "expanded"}
         data-collapsible={collapsible}
@@ -597,6 +618,7 @@ export const AnimatedSidebarTrigger = forwardRef<
   forwardedRef,
 ) {
   const context = useAnimatedSidebar();
+  const { t } = useTranslation();
   const expanded = context.isMobile ? context.openMobile : context.open;
 
   return (
@@ -608,7 +630,7 @@ export const AnimatedSidebarTrigger = forwardRef<
         else if (forwardedRef) forwardedRef.current = node;
       }}
       type={type}
-      aria-label={props["aria-label"] ?? "Toggle sidebar"}
+      aria-label={props["aria-label"] ?? t("common.toggleSidebar")}
       aria-expanded={expanded}
       data-slot="sidebar-trigger"
       data-state={expanded ? "expanded" : "collapsed"}
@@ -618,7 +640,7 @@ export const AnimatedSidebarTrigger = forwardRef<
       }}
       className={cn(
         "inline-flex size-10 shrink-0 items-center justify-center rounded-xl outline-none",
-        "focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
+        "focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
         className,
       )}
     />
@@ -636,13 +658,14 @@ export const AnimatedSidebarClose = forwardRef<
   forwardedRef,
 ) {
   const context = useAnimatedSidebar();
+  const { t } = useTranslation();
 
   return (
     <button
       {...props}
       ref={forwardedRef}
       type={type}
-      aria-label={props["aria-label"] ?? "Close sidebar"}
+      aria-label={props["aria-label"] ?? t("common.closeSidebar")}
       onClick={(event) => {
         onClick?.(event);
         if (event.defaultPrevented) return;
@@ -651,7 +674,7 @@ export const AnimatedSidebarClose = forwardRef<
       }}
       className={cn(
         "inline-flex size-10 shrink-0 items-center justify-center rounded-xl outline-none",
-        "focus-visible:ring-2 focus-visible:ring-ring",
+        "focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
         className,
       )}
     />
@@ -669,6 +692,7 @@ export const AnimatedSidebarRail = forwardRef<
   forwardedRef,
 ) {
   const context = useAnimatedSidebar();
+  const { t } = useTranslation();
   const panel = useAnimatedSidebarPanel();
 
   return (
@@ -677,15 +701,15 @@ export const AnimatedSidebarRail = forwardRef<
       ref={forwardedRef}
       type={type}
       data-side={panel.side}
-      aria-label={props["aria-label"] ?? "Toggle sidebar"}
-      title="Toggle sidebar"
+      aria-label={props["aria-label"] ?? t("common.toggleSidebar")}
+      title={t("common.toggleSidebar")}
       tabIndex={-1}
       onClick={(event) => {
         onClick?.(event);
         if (!event.defaultPrevented) context.toggleSidebar();
       }}
       className={cn(
-        "absolute inset-y-0 z-20 hidden w-4 -translate-x-1/2 outline-none md:block",
+        "absolute inset-y-0 z-20 hidden w-4 -translate-x-1/2 outline-none before:absolute before:inset-y-0 before:-inset-x-3 before:content-[''] md:block",
         "after:absolute after:inset-y-0 after:left-1/2 after:w-px after:bg-transparent after:transition-colors hover:after:bg-border",
         "data-[side=right]:right-0 data-[side=right]:translate-x-1/2 data-[side=left]:left-full",
         className,
@@ -793,7 +817,7 @@ export const AnimatedSidebarGroupLabel = forwardRef<
       aria-hidden={collapsed}
       data-slot="sidebar-group-label"
       className={cn(
-        "mb-1 h-7 overflow-hidden px-2 text-[10px] font-medium uppercase tracking-[0.14em] text-muted-foreground transition-opacity",
+        "mb-1 h-7 overflow-hidden px-2 text-[0.625rem] font-medium uppercase tracking-[0.14em] text-muted-foreground transition-opacity",
         collapsed ? "opacity-0" : "opacity-100",
         className,
       )}
@@ -972,7 +996,7 @@ export function AnimatedSidebarMenuSubButton({
   const interactiveClassName = cn(
     "flex min-h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left text-xs outline-none",
     "text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground",
-    "focus-visible:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring",
+    "focus-visible:bg-muted/70 focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
     isActive && "bg-muted/70 text-foreground",
     disabled && "cursor-not-allowed opacity-40",
     className,
@@ -1178,7 +1202,7 @@ export function AnimatedSidebarMenuButton({
   const interactiveClassName = cn(
     "relative flex min-h-9 w-full min-w-0 items-center gap-2.5 overflow-hidden rounded-xl px-3 text-left text-sm font-medium outline-none",
     "text-muted-foreground transition-colors hover:text-foreground",
-    "focus-visible:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring",
+    "focus-visible:bg-muted/70 focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
     isActive && "text-foreground",
     disabled && "cursor-not-allowed opacity-40",
     className,
@@ -1237,7 +1261,7 @@ export function AnimatedSidebarMenuButton({
               transition={context.reduce ? { duration: 0 } : SPRING_LAYOUT}
               style={{ left: fly.left, top: fly.top, height: fly.height }}
               className={cn(
-                "fixed z-[60] flex cursor-pointer items-center gap-2.5 overflow-hidden rounded-xl border border-border bg-background px-3 text-sm font-medium whitespace-nowrap shadow-[0_10px_28px_rgba(20,23,28,0.16)]",
+                "fixed z-[var(--z-popover)] flex cursor-pointer items-center gap-2.5 overflow-hidden rounded-xl border border-border bg-background px-3 text-sm font-medium whitespace-nowrap shadow-[0_10px_28px_rgba(20,23,28,0.16)]",
                 isActive ? "text-foreground" : "text-muted-foreground",
               )}
               onPointerEnter={cancelClose}

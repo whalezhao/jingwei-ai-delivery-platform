@@ -38,11 +38,19 @@ export default function AutoCompactSelect({
   onChange,
   unsetLabel,
   placeholder,
+  id,
+  "aria-label": ariaLabel,
+  "aria-describedby": ariaDescribedBy,
+  "aria-invalid": ariaInvalid,
 }: {
   value: string | null | undefined;
   onChange: (value: string) => void;
   unsetLabel?: string;
   placeholder?: string;
+  id?: string;
+  "aria-label"?: string;
+  "aria-describedby"?: string;
+  "aria-invalid"?: boolean | "true" | "false";
 }) {
   const { t } = useTranslation();
   const unset = unsetLabel ?? t("people.autoCompactUnset");
@@ -57,6 +65,10 @@ export default function AutoCompactSelect({
       onChange={(v) => onChange(v == null ? "" : String(v))}
       options={options}
       placeholder={placeholder ?? unset}
+      id={id}
+      aria-label={ariaLabel}
+      aria-describedby={ariaDescribedBy}
+      aria-invalid={ariaInvalid}
     />
   );
 }

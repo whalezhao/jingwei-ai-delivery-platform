@@ -5,9 +5,9 @@ import { useTranslation } from "react-i18next";
  * 经纬标识：墨黑方块里一个米白 V，一根金线横向穿过。
  * 左交点金线压 V、右交点 V 压金线——一上一下才是「织」，不是两条线交叉。
  */
-const INK = "#12161C";
-const CREAM = "#F4F1E8";
-const GOLD = "#B8893B";
+const INK = "var(--brand-ink)";
+const CREAM = "var(--brand-cream)";
+const GOLD = "var(--gold)";
 
 export function LogoMark({
   size = 24,
@@ -21,13 +21,14 @@ export function LogoMark({
   className?: string;
   style?: CSSProperties;
 }) {
+  const { t } = useTranslation();
   return (
     <svg
       width={size}
       height={size}
       viewBox="0 0 24 24"
       role="img"
-      aria-label="经纬AI研发交付平台"
+      aria-label={t("app.title")}
       className={className ? `jw-mark ${className}` : "jw-mark"}
       style={style}
     >

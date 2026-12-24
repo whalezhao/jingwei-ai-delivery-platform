@@ -5,8 +5,6 @@
 @import "tailwindcss/preflight.css" layer(base);
 @import "tailwindcss/utilities.css" layer(utilities);
 
-@custom-variant dark (&:where(.dark, .dark *));
-
 :root {
   color-scheme: light;
 
@@ -14,30 +12,99 @@
      这里只用 @theme 的 --color-muted / --color-accent 给工具类取值。 */
   --background: #f5f4ef;
   --foreground: #14171c;
+  --foreground-soft: #4f5359;
   --card: #ffffff;
   --card-foreground: #14171c;
   --popover: #ffffff;
   --popover-foreground: #14171c;
   --primary: #2b4acb;
+  --primary-strong: #1f3aa8;
   --primary-foreground: #ffffff;
   --secondary: #efeee8;
   --secondary-foreground: #14171c;
   --muted-foreground: #6b6f76;
+  --accent-surface: #eceef8;
   --accent-fg: #14171c;
   --destructive: #c23934;
   --input: rgba(20, 23, 28, 0.08);
   --ring: #2b4acb;
   --border: rgba(20, 23, 28, 0.08);
-  --border-strong: rgba(20, 23, 28, 0.16);
+  /* 输入控件边框：对白卡/纸色均 ≥3:1（非文本对比要求） */
+  --border-strong: #868b92;
   --danger: #c23934;
-  --success: #1e8a5b;
-  --warning: #b26b12;
-  --neon: #b8893b;
+  --danger-strong: #a8322d;
+  --success: #17704a;
+  --success-strong: #1b6a49;
+  --success-soft: #2f6f52;
+  --warning: #8f560e;
+  --warning-strong: #9a5b06;
+  --warning-soft: #a86a12;
+  --neon: #8f6a25;
+  --gold: #b8893b;
   --violet: #6b4fc8;
+  --violet-strong: #6d28d9;
+  --violet-bright: #7c3aed;
+  --white: #ffffff;
+  --black: #000000;
+
+  /* 品牌/登录页专属色（原硬编码 hex 收口） */
+  --brand-ink: #12161c;
+  --brand-cream: #f4f1e8;
+  --brand-blue: #1b6ef3;
+  --brand-orange: #e86e00;
+  --brand-deep: #0d1526;
+  --brand-sky: #69b1ff;
+  --brand-warm: #fbfaf6;
+  --chat-surface: #f7f7f8;
+  --workbench-surface: #fffefb;
+  --workbench-state: #6b4bbd;
+  --muted-icon: #8c8c8c;
+  --muted-cool: #8a94a6;
   --glass-bg: rgba(255, 255, 255, 0.55);
   --glass-border: rgba(20, 23, 28, 0.08);
   --glass-strong-bg: rgba(255, 255, 255, 0.72);
   --glass-thin-bg: rgba(255, 255, 255, 0.45);
+
+  /* 旧变量别名到新 token（消除双令牌体系） */
+  --ink: var(--foreground);
+  --ink-2: var(--foreground-soft);
+  --muted: var(--muted-foreground);
+  --bg: var(--background);
+  --surface: var(--card);
+  --line: var(--border);
+  --accent: var(--primary);
+  --accent-deep: var(--primary-strong);
+  --accent-soft: var(--accent-surface);
+  --sider: var(--card);
+  --font-brand: "Geist Variable", "Avenir Next", Avenir, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --vega-font: var(--font-brand);
+
+  /* 字号音阶（rem；整数台阶，移除 9.5–13.5px 半像素混用） */
+  --fs-3xs: 0.625rem;   /* 10px · 9.5/10/10.5 统一 */
+  --fs-2xs: 0.6875rem;  /* 11px · 11/11.5 统一 */
+  --fs-xs: 0.75rem;     /* 12px · 12/12.5 统一 */
+  --fs-sm: 0.8125rem;   /* 13px · 13/13.5 统一 */
+  --fs-base: 0.875rem;  /* 14px */
+  --fs-md: 0.9375rem;   /* 15px */
+  --fs-lg: 1rem;        /* 16px */
+  --fs-xl: 1.125rem;    /* 18px */
+  --fs-2xl: 1.25rem;    /* 20px */
+  --fs-3xl: 1.375rem;   /* 22px */
+  --fs-4xl: 1.5rem;     /* 24px */
+  --fs-5xl: 1.625rem;   /* 26px */
+
+  /* z-index 五档：toast > modal > popover > drawer > header */
+  --z-header: 40;
+  --z-drawer: 60;
+  --z-popover: 90;
+  --z-modal: 100;
+  --z-toast: 110;
+  --z-popover-raised: 120;
+  --z-skip-link: 200;
+
+  /* 壳层实测尺寸（App ResizeObserver 写入，布局不写死头部高度） */
+  --app-header-h: 3.5rem;
+  --app-content-h: 100svh;
 }
 
 @theme inline {
@@ -72,7 +139,7 @@
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: #efeee8;
   --color-muted-foreground: var(--muted-foreground);
-  --color-accent: #eceef8;
+  --color-accent: var(--accent-surface);
   --color-accent-foreground: var(--accent-fg);
   --color-destructive: var(--destructive);
   --color-input: var(--input);
@@ -106,6 +173,10 @@
     border-width: 0;
     border-style: solid;
     border-color: var(--border);
+  }
+
+  html {
+    scrollbar-gutter: stable;
   }
 
   body {
@@ -216,4 +287,11 @@
     animation: none;
     stroke-dashoffset: 0;
   }
+}
+
+/* 需求对话光晕角度（Houdini 自定义属性） */
+@property --chat-glow {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
 }

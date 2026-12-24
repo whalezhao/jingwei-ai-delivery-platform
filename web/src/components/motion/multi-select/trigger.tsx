@@ -43,8 +43,8 @@ export function MultiSelectTrigger({
         context.setOpen(true);
       }}
       className={cn(
-        "relative z-20 flex min-h-11 w-full min-w-52 cursor-text items-center gap-2 rounded-xl border border-border bg-transparent px-2.5 py-1.5 text-sm text-foreground transition-[border-color] hover:border-(--color-border-strong)",
-        "focus-within:ring-2 focus-within:ring-foreground/20",
+        "relative z-20 flex min-h-11 w-full min-w-52 cursor-text items-center gap-2 rounded-xl border border-border-strong bg-transparent px-2.5 py-1.5 text-sm text-foreground transition-[border-color] hover:border-primary",
+        "focus-within:ring-2 focus-within:ring-primary focus-within:ring-inset",
         context.disabled && "pointer-events-none opacity-50",
         className,
       )}
@@ -147,7 +147,7 @@ export function MultiSelectValue({
                   context.remove(value);
                   context.inputRef.current?.focus({ preventScroll: true });
                 }}
-                className="-mr-1 grid size-5 shrink-0 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-foreground/10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                className="-mr-1 grid size-5 shrink-0 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-foreground/10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset"
               >
                 <X aria-hidden="true" className="size-3" />
               </button>
@@ -171,7 +171,7 @@ export interface MultiSelectInputProps
 export function MultiSelectInput({
   ref,
   className,
-  "aria-label": ariaLabel = "Search options",
+  "aria-label": ariaLabel,
   onChange,
   onClick,
   onFocus,
@@ -209,6 +209,7 @@ export function MultiSelectInput({
       else context.setOpen(true);
     } else if (event.key === "Escape" && context.open) {
       event.preventDefault();
+      event.stopPropagation();
       context.setOpen(false, true);
     }
   };
@@ -223,7 +224,19 @@ export function MultiSelectInput({
         ref={mergeRefs(ref, context.inputRef)}
         id={context.inputId}
         role="combobox"
-        aria-label={ariaLabel}
+        aria-label={
+          context.inputHasExternalId
+            ? context.inputAriaLabel
+            : (ariaLabel ?? context.inputAriaLabel ?? "Search options")
+        }
+        aria-describedby={
+          [context.inputAriaDescribedBy, props["aria-describedby"]]
+            .filter(Boolean)
+            .join(" ") || undefined
+        }
+        aria-invalid={
+          context.inputAriaInvalid ?? props["aria-invalid"] ?? undefined
+        }
         aria-autocomplete="list"
         aria-expanded={context.open}
         aria-controls={context.listId}

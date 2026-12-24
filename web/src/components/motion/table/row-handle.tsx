@@ -2,6 +2,7 @@
 
 import { ArrowDownToLine, ArrowUpToLine, MoreVertical, Trash2 } from "lucide-react";
 import { useEffect } from "react";
+import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
 import { TableMenu } from "./table-menu";
 
@@ -24,6 +25,7 @@ export function RowHandle({
   onEnter: () => void;
   onLeave: () => void;
 }) {
+  const { t } = useTranslation();
   useEffect(() => {
     window.addEventListener("scroll", onLeave, true);
     return () => window.removeEventListener("scroll", onLeave, true);
@@ -45,19 +47,19 @@ export function RowHandle({
       onPointerLeave={onLeave}
     >
       <TableMenu
-        ariaLabel={`Row ${index + 1} options`}
+        ariaLabel={t("common.rowOptions", { n: index + 1 })}
         triggerClassName="flex h-6 w-2 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm transition-colors hover:bg-primary/90"
         trigger={<MoreVertical className="h-3 w-3" />}
         items={[
           ...(onInsertRow
             ? [
                 {
-                  label: "Insert before",
+                  label: t("common.insertRowBefore"),
                   icon: <ArrowUpToLine />,
                   onSelect: () => onInsertRow(index, "before"),
                 },
                 {
-                  label: "Insert after",
+                  label: t("common.insertRowAfter"),
                   icon: <ArrowDownToLine />,
                   onSelect: () => onInsertRow(index, "after"),
                 },
@@ -66,7 +68,7 @@ export function RowHandle({
           ...(onDeleteRow
             ? [
                 {
-                  label: "Delete row",
+                  label: t("common.deleteRow"),
                   icon: <Trash2 />,
                   destructive: true,
                   onSelect: () => onDeleteRow(id, index),

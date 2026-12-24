@@ -3,11 +3,10 @@ import {
   useMemo,
   useRef,
   useState,
-  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { Table, type TableColumn } from "../components/motion/table";
+import { Table, useRootFontSize, type SortState, type TableColumn } from "../components/motion/table";
 import { Pagination } from "../components/motion/pagination";
 import {
   Popover,
@@ -45,6 +44,24 @@ export interface DataTableProps<T> {
     pageSize?: number;
     onPageChange: (page: number) => void;
   };
+  /** 过滤条件 / 搜索词变化时传新值：表格回到第一页。 */
+  resetPageKey?: string | number | boolean | null;
+  /** 排序变化（含服务端分页：可透传给后端查询）。 */
+  onSortChange?: (sort: SortState | null) => void;
+  /** 填充父容器高度（抽屉/分栏内表格）：用 ResizeObserver 跟随容器，避免双层滚动。 */
+  fill?: boolean;
+}
+
+const PAGE_SIZE_STORAGE_KEY = "vega_table_page_size";
+
+function readStoredPageSize(options: number[], fallback: number): number {
+  if (typeof window === "undefined") return fallback;
+  try {
+    const stored = Number(window.localStorage.getItem(PAGE_SIZE_STORAGE_KEY));
+    return options.includes(stored) ? stored : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 /**
@@ -63,12 +80,23 @@ export default function DataTable<T extends object>({
   pageSizeOptions = [10, 20, 50, 100],
   className,
   serverPagination,
+  resetPageKey,
+  onSortChange,
+  fill = false,
 }: DataTableProps<T>) {
   const { t } = useTranslation();
+  const rootFontSize = useRootFontSize();
+  // 行高随根字号缩放（等价 rem 实测），用户调大浏览器字号时行高同步增长
+  const resolvedRowHeight = Math.max(1, Math.round(rowHeight * (rootFontSize / 16)));
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(defaultPageSize);
+  const [pageSize, setPageSize] = useState(() =>
+    readStoredPageSize(pageSizeOptions, defaultPageSize),
+  );
+  const [sort, setSort] = useState<SortState | null>(null);
   const [sizeOpen, setSizeOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const footerRef = useRef<HTMLDivElement>(null);
+  const prevResetKey = useRef(resetPageKey);
   const [height, setHeight] = useState(440);
   // 定高行里被省略号截断的内容，悬停时给出完整文本
   const [tip, setTip] = useState<{
@@ -82,20 +110,21 @@ export default function DataTable<T extends object>({
     tipCell.current = null;
     setTip(null);
   };
-  const showTip = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const target = event.target as HTMLElement;
+  const inspectForTip = (rawTarget: EventTarget | null) => {
+    const target = rawTarget as HTMLElement | null;
+    if (!target) return hideTip();
     // 单元格里的控件自己带标签，别再弹一层
     if (
       target.closest("button,a,input,select,textarea,[role='combobox']")
     )
       return hideTip();
-    const td = target.closest("td");
+    const td = target.closest("td") as HTMLElement | null;
     if (!td) return hideTip();
     if (td === tipCell.current) return;
     const clipped =
       td.scrollWidth > td.clientWidth + 2
         ? td
-        : [...td.querySelectorAll<HTMLElement>("span")].find(
+        : [...td.querySelectorAll<HTMLElement>("span, div, p")].find(
             (el) => el.scrollWidth > el.clientWidth + 2,
           );
     const text = (clipped?.textContent || "").trim();
@@ -110,6 +139,9 @@ export default function DataTable<T extends object>({
       above,
     });
   };
+  const showTip = (event: { target: EventTarget | null }) => {
+    inspectForTip(event.target);
+  };
 
   const isServer = Boolean(serverPagination);
   const currentPage = serverPagination?.page ?? page;
@@ -121,6 +153,36 @@ export default function DataTable<T extends object>({
   }, [isServer, page, totalPages]);
 
   useEffect(() => {
+    if (prevResetKey.current === resetPageKey) return;
+    prevResetKey.current = resetPageKey;
+    if (isServer) {
+      if (serverPagination && serverPagination.page !== 1) {
+        serverPagination.onPageChange(1);
+      }
+    } else {
+      setPage(1);
+    }
+  }, [resetPageKey, isServer, serverPagination]);
+
+  useEffect(() => {
+    if (fill) {
+      const el = rootRef.current;
+      if (!el) return;
+      const measure = () => {
+        const total = el.clientHeight;
+        const footer = footerRef.current?.offsetHeight ?? 0;
+        if (total > 0) setHeight(Math.max(180, total - footer));
+      };
+      measure();
+      const observer = new ResizeObserver(measure);
+      observer.observe(el);
+      if (footerRef.current) observer.observe(footerRef.current);
+      window.addEventListener("resize", measure);
+      return () => {
+        observer.disconnect();
+        window.removeEventListener("resize", measure);
+      };
+    }
     const measure = () => {
       const top = rootRef.current?.getBoundingClientRect().top ?? 0;
       setHeight(Math.max(260, Math.round(window.innerHeight - top - 92)));
@@ -128,14 +190,42 @@ export default function DataTable<T extends object>({
     measure();
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
-  }, []);
+  }, [fill]);
+
+  // 排序必须在切页之前：先对全量排序，再按当前页切片；服务端分页对当前页排序并透传排序状态。
+  const sortedSource = useMemo(() => {
+    if (!sort) return dataSource;
+    const target = columns.findIndex(
+      (column, i) =>
+        (column.key ?? String(column.dataIndex ?? i)) === sort.key,
+    );
+    if (target < 0) return dataSource;
+    const column = columns[target];
+    const valueOf = (row: T): string | number => {
+      if (column.sortValue) return column.sortValue(row);
+      if (!column.dataIndex) return "";
+      const v = row[column.dataIndex as keyof T] as unknown;
+      return typeof v === "number" ? v : String(v ?? "");
+    };
+    const copy = [...dataSource];
+    copy.sort((a, b) => {
+      const av = valueOf(a);
+      const bv = valueOf(b);
+      const cmp =
+        typeof av === "number" && typeof bv === "number"
+          ? av - bv
+          : String(av).localeCompare(String(bv));
+      return sort.direction === "asc" ? cmp : -cmp;
+    });
+    return copy;
+  }, [dataSource, columns, sort]);
 
   const pageRows = useMemo(
     () =>
       isServer
-        ? dataSource
-        : dataSource.slice((page - 1) * pageSize, page * pageSize),
-    [isServer, dataSource, page, pageSize],
+        ? sortedSource
+        : sortedSource.slice((page - 1) * pageSize, page * pageSize),
+    [isServer, sortedSource, page, pageSize],
   );
 
   // 渲染函数需要行号；对象引用在列表里唯一，用它建索引。
@@ -172,6 +262,38 @@ export default function DataTable<T extends object>({
     [columns, indexOf],
   );
 
+  // 截断单元格：键盘聚焦可读（tabIndex + title），触屏点按也给出完整文本提示
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const mark = () => {
+      root.querySelectorAll<HTMLElement>("td").forEach((td) => {
+        const inner = [...td.querySelectorAll<HTMLElement>("span, div, p")].some(
+          (el) => el.scrollWidth > el.clientWidth + 2,
+        );
+        const clipped = td.scrollWidth > td.clientWidth + 2 || inner;
+        if (clipped) {
+          const text = td.textContent?.trim() ?? "";
+          if (!text) return;
+          td.tabIndex = 0;
+          td.dataset.truncated = "1";
+          if (!td.title) td.title = text;
+        } else if (td.dataset.truncated) {
+          td.removeAttribute("tabindex");
+          delete td.dataset.truncated;
+          td.removeAttribute("title");
+        }
+      });
+    };
+    const raf = requestAnimationFrame(mark);
+    const observer = new ResizeObserver(mark);
+    observer.observe(root);
+    return () => {
+      cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
+  }, [pageRows, height, sort, pageSize]);
+
   const getRowId =
     typeof rowKey === "function"
       ? (row: T) => String(rowKey(row))
@@ -181,10 +303,14 @@ export default function DataTable<T extends object>({
     <div
       ref={rootRef}
       onPointerOver={showTip}
+      onPointerDown={showTip}
       onPointerLeave={hideTip}
+      onFocusCapture={showTip}
+      onBlurCapture={hideTip}
       onScrollCapture={hideTip}
       className={cn(
         "overflow-hidden rounded-xl border border-border bg-card",
+        fill && "flex h-full min-h-0 flex-col",
         className,
       )}
     >
@@ -192,14 +318,22 @@ export default function DataTable<T extends object>({
         data={pageRows}
         columns={tableColumns}
         getRowId={(row) => getRowId(row)}
-        rowHeight={rowHeight}
+        rowHeight={resolvedRowHeight}
         height={height}
-        loading={loading}
+        loading={loading && dataSource.length === 0}
+        sort={sort}
+        onSortChange={(next) => {
+          setSort(next);
+          onSortChange?.(next);
+        }}
         onRowClick={onRowClick}
         emptyState={emptyText ?? t("common.noData")}
         className="rounded-none border-0 bg-card"
       />
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-3 py-2 text-xs text-muted-foreground">
+      <div
+        ref={footerRef}
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-3 py-2 text-xs text-muted-foreground"
+      >
         <span>{t("pagination.total", { total })}</span>
         <div className="flex flex-wrap items-center justify-end gap-2">
           <Pagination
@@ -213,6 +347,7 @@ export default function DataTable<T extends object>({
               open={sizeOpen}
               onOpenChange={setSizeOpen}
               align="end"
+              side="top"
               sideOffset={8}
             >
               <PopoverTrigger>
@@ -230,6 +365,14 @@ export default function DataTable<T extends object>({
                     type="button"
                     onClick={() => {
                       setPageSize(size);
+                      try {
+                        window.localStorage.setItem(
+                          PAGE_SIZE_STORAGE_KEY,
+                          String(size),
+                        );
+                      } catch {
+                        // 存储不可用不影响本次切换
+                      }
                       setPage(1);
                       setSizeOpen(false);
                     }}
@@ -254,7 +397,7 @@ export default function DataTable<T extends object>({
       {tip ? (
         <div
           role="tooltip"
-          className="pointer-events-none fixed z-[70] max-w-[300px] rounded-lg bg-foreground px-2.5 py-1.5 text-[11px] leading-4 break-words text-background shadow-lg"
+          className="pointer-events-none fixed z-[var(--z-popover)] max-w-[300px] rounded-lg bg-foreground px-2.5 py-1.5 text-[0.6875rem] leading-4 break-words text-background shadow-lg"
           style={{
             left: tip.x,
             top: tip.y,

@@ -17,9 +17,49 @@ import {
 } from "../components/motion/tabs";
 import CodeStats from "./CodeStats";
 import { normalizeReq, type Req } from "./workbenchFlowModel";
+import Badge, { type BadgeTone } from "../ui/Badge";
+import type { MsgKey } from "../i18n";
+import { toast } from "../ui/toast";
 
 // 流程图连同 G6 只在有进行中需求时才加载渲染
 const WorkbenchFlow = lazy(() => import("./WorkbenchFlow"));
+
+const REQ_STATUS_LABEL: Record<string, MsgKey> = {
+  pool: "workbench.reqStatus.pool",
+  claimed: "workbench.reqStatus.claimed",
+  confirmed: "workbench.reqStatus.confirmed",
+  archived: "workbench.reqStatus.archived",
+  online: "workbench.reqStatus.online",
+};
+const REQ_STATUS_TONE: Record<string, BadgeTone> = {
+  pool: "neutral",
+  claimed: "info",
+  confirmed: "success",
+  archived: "neutral",
+  online: "violet",
+};
+const TASK_STATUS_TONE: Record<string, BadgeTone> = {
+  pending: "neutral",
+  queued: "info",
+  running: "info",
+  pushed: "info",
+  mr_created: "info",
+  reviewing: "info",
+  cicd: "info",
+  done: "success",
+  failed: "danger",
+};
+const TASK_STATUS_LABEL: Record<string, MsgKey> = {
+  pending: "workbench.taskStatus.pending",
+  queued: "workbench.taskStatus.queued",
+  running: "workbench.taskStatus.running",
+  pushed: "workbench.taskStatus.pushed",
+  mr_created: "workbench.taskStatus.mr_created",
+  reviewing: "workbench.taskStatus.reviewing",
+  cicd: "workbench.taskStatus.cicd",
+  done: "workbench.taskStatus.done",
+  failed: "workbench.taskStatus.failed",
+};
 
 /**
  * 工作台：需求 → 任务 → MR → CI → 合入 的实时流程图。
@@ -45,8 +85,9 @@ function isLiveTask(task: Req["tasks"][number]) {
 export default function Workbench() {
   const { t } = useTranslation();
   const nav = useNavigate();
-  const { groupId } = useGroup();
-  const [projects, setProjects] = useState<any[]>([]);
+  // 复用 GroupProvider 已拉取的全局 systems（字段与 /api/systems 一致），避免本页重复请求
+  const { groupId, systems } = useGroup();
+  const projects = systems;
   const [projectId, setProjectId] = useState<number | undefined>();
   const [reqs, setReqs] = useState<Req[]>([]);
   const [loading, setLoading] = useState(true);
@@ -104,17 +145,6 @@ export default function Workbench() {
   }, [load]);
   usePolling(load, 5000);
   useEffect(() => {
-    api<any[]>("/api/systems")
-      .then((list) =>
-        setProjects(
-          Array.isArray(list)
-            ? list.filter((p) => p && typeof p === "object")
-            : [],
-        ),
-      )
-      .catch(() => {});
-  }, []);
-  useEffect(() => {
     setProjectId(undefined); // 切组后旧项目筛选可能不属于该组
   }, [groupId]);
 
@@ -155,24 +185,30 @@ export default function Workbench() {
   ];
 
   return (
-    <Page title={t("nav.workbench")} desc={t("workbench.desc")}>
-      <div className="wb-bar">
-        <SearchSelect
-          value={projectId ?? null}
-          onChange={(v) => setProjectId(v == null ? undefined : Number(v))}
-          clearable
-          placeholder={t("workbench.projectPlaceholder")}
-          options={projOptions}
-          className="w-[280px]"
-        />
-      </div>
-      <Tabs defaultValue="flow" variant="segment">
-        <TabsList className="mb-3">
-          <TabsTrigger value="flow">{t("workbench.tabFlow")}</TabsTrigger>
-          <TabsTrigger value="stats">{t("workbench.tabStats")}</TabsTrigger>
-        </TabsList>
-        <TabsContent value="flow">
-        <div className="wb-bar">
+    <Page
+      title={t("nav.workbench")}
+      desc={t("workbench.desc")}
+      headerClassName="mb-2"
+      className="flex flex-1 flex-col"
+    >
+      <Tabs defaultValue="flow" variant="segment" className="flex flex-1 flex-col">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <TabsList wrapperClassName="min-w-0 flex-1">
+            <TabsTrigger value="flow">{t("workbench.tabFlow")}</TabsTrigger>
+            <TabsTrigger value="list">{t("workbench.tabList")}</TabsTrigger>
+            <TabsTrigger value="stats">{t("workbench.tabStats")}</TabsTrigger>
+          </TabsList>
+          <SearchSelect
+            value={projectId ?? null}
+            onChange={(v) => setProjectId(v == null ? undefined : Number(v))}
+            clearable
+            placeholder={t("workbench.projectPlaceholder")}
+            options={projOptions}
+            className="w-[240px] max-sm:w-full"
+          />
+        </div>
+        <TabsContent value="flow" className="mt-2 flex flex-1 flex-col">
+        <div className="wb-bar mb-2">
         <div className="wb-legend">
           <span><i className="wb-dot live" /> {t("workbench.legendLive")}</span>
           <span><i className="wb-dot ok" /> {t("workbench.legendOk")}</span>
@@ -239,7 +275,82 @@ export default function Workbench() {
       </div>
 
               </TabsContent>
-        <TabsContent value="stats">
+        <TabsContent value="list" className="mt-2">
+          {loadErr ? (
+            <ErrorState message={loadErr} onRetry={() => { setLoadErr(""); setLoading(true); load(); }} />
+          ) : loading ? (
+            <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground" role="status">
+              <LoaderCircle size={16} className="animate-spin" aria-hidden="true" />
+              {t("common.loading")}
+            </div>
+          ) : active.length === 0 ? (
+            <div className="page-card py-12 text-center text-sm text-muted-foreground">
+              {t("workbench.empty")}
+            </div>
+          ) : (
+            <ul className="m-0 flex list-none flex-col gap-3 p-0">
+              {active.map((r) => (
+                <li key={r.id} className="rounded-xl border border-border bg-card p-3">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        r.can_open ? nav(`/reqs/${r.id}`) : toast.info(t("errors.denied"))
+                      }
+                      className="min-w-0 max-w-full truncate text-left text-sm font-medium leading-5 text-foreground hover:underline"
+                    >
+                      {r.title || r.code}
+                    </button>
+                    <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                      {r.code}
+                    </span>
+                    <Badge tone={REQ_STATUS_TONE[r.status] ?? "neutral"} className="text-xs">
+                      {REQ_STATUS_LABEL[r.status] ? t(REQ_STATUS_LABEL[r.status]) : r.status}
+                    </Badge>
+                    <span className="ml-auto min-w-0 max-w-full truncate text-xs text-muted-foreground">
+                      {r.system_name} ·{" "}
+                      {t("workbench.taskCount", { n: r.tasks.length, count: r.tasks.length })}
+                    </span>
+                  </div>
+                  {r.tasks.length > 0 ? (
+                    <ul className="m-0 mt-2.5 flex list-none flex-col gap-1.5 border-t border-border pt-2.5 p-0">
+                      {r.tasks.map((task) => (
+                        <li
+                          key={task.id}
+                          className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm leading-5"
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              task.can_open
+                                ? nav(`/tasks/${task.id}`)
+                                : toast.info(t("errors.denied"))
+                            }
+                            className="min-w-0 max-w-full truncate text-left text-primary hover:underline"
+                          >
+                            {task.title || task.code}
+                          </button>
+                          <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                            {task.code}
+                          </span>
+                          <Badge
+                            tone={TASK_STATUS_TONE[task.status] ?? "neutral"}
+                            className="text-xs"
+                          >
+                            {TASK_STATUS_LABEL[task.status]
+                              ? t(TASK_STATUS_LABEL[task.status])
+                              : task.status}
+                          </Badge>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </TabsContent>
+        <TabsContent value="stats" className="mt-2">
           <CodeStats groupId={groupId ?? undefined} projectId={projectId} />
         </TabsContent>
       </Tabs>

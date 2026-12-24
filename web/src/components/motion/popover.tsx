@@ -27,6 +27,8 @@ import {
 import { createPortal } from "react-dom";
 import { usePopoverPortalPosition } from "@/components/motion/popover-position";
 import { useDismiss } from "@/lib/hooks/use-dismiss";
+import { focusFirstIn } from "@/lib/hooks/use-focus-trap";
+import { OverlayParentContext } from "@/lib/overlayScope";
 import {
   type HoverGesture,
   useHoverGesture,
@@ -62,13 +64,14 @@ function makeHoverHandlers(
   hover: HoverGesture,
   enter: () => void,
   leave: () => void,
+  shouldIgnoreLeave?: (event: React.PointerEvent) => boolean,
 ) {
   return {
     onPointerEnter: (event: React.PointerEvent) => {
       if (hover.enter(event)) enter();
     },
     onPointerLeave: (event: React.PointerEvent) => {
-      if (hover.leave(event)) leave();
+      if (hover.leave(event) && !shouldIgnoreLeave?.(event)) leave();
     },
   };
 }
@@ -206,9 +209,11 @@ function triggerCutout(geo: Geo) {
 
 interface PopoverContextValue {
   open: boolean;
-  setOpen: (open: boolean) => void;
+  setOpen: (open: boolean, focusOnOpen?: boolean) => void;
   toggle: () => void;
   openHover: () => void;
+  openFocus: () => void;
+  focusOnOpenRef: React.MutableRefObject<boolean>;
   scheduleClose: () => void;
   triggerMode: TriggerMode;
   side: Side;
@@ -222,6 +227,7 @@ interface PopoverContextValue {
   progress: MotionValue<number>;
   triggerRef: React.MutableRefObject<HTMLElement | null>;
   contentRef: React.MutableRefObject<HTMLDivElement | null>;
+  isInsideChildOverlay: (target: Node | null) => boolean;
 }
 
 const PopoverContext = createContext<PopoverContextValue | null>(null);
@@ -276,13 +282,17 @@ export function Popover({
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rootHover = useHoverGesture();
   const progress = useMotionValue(defaultOpen ? 1 : 0);
+  // 只有键盘/点击打开才把焦点送进面板首个可聚焦元素；指针 hover 滑过时
+  // 只展开面板，避免内嵌 Combobox 因“聚焦即开”顺带展开下拉挡住内容。
+  const focusOnOpenRef = useRef(true);
 
   const [internalOpen, setInternalOpen] = useState(defaultOpen);
   const controlled = controlledOpen !== undefined;
   const open = controlled ? controlledOpen : internalOpen;
 
   const setOpen = useCallback(
-    (next: boolean) => {
+    (next: boolean, focusOnOpen = true) => {
+      if (next) focusOnOpenRef.current = focusOnOpen;
       if (!controlled) setInternalOpen(next);
       onOpenChange?.(next);
     },
@@ -298,7 +308,12 @@ export function Popover({
 
   const openHover = useCallback(() => {
     cancelClose();
-    setOpen(true);
+    setOpen(true, false);
+  }, [cancelClose, setOpen]);
+
+  const openFocus = useCallback(() => {
+    cancelClose();
+    setOpen(true, true);
   }, [cancelClose, setOpen]);
 
   const scheduleClose = useCallback(() => {
@@ -335,10 +350,51 @@ export function Popover({
       focused instanceof HTMLElement && contentRef.current?.contains(focused);
     if (inPanel) triggerRef.current?.focus();
   }, [setOpen]);
+  // 嵌套下拉（Combobox/MultiSelect）也 portal 到 body：它们的内容在 React 树里
+  // 属于本面板，但 DOM 不是面板后代。登记子层节点后，面板的 outside-pointer 判定
+  // 与 hover 关闭延迟都会把它们当作面板内部，避免点选项时被父层误判为点击外部。
+  const childOverlays = useRef(new Set<HTMLElement>());
+  const registerChildOverlay = useCallback((el: HTMLElement) => {
+    childOverlays.current.add(el);
+    return () => {
+      childOverlays.current.delete(el);
+    };
+  }, []);
+  const isInsideChildOverlay = useCallback((target: Node | null) => {
+    if (!target) return false;
+    for (const el of childOverlays.current) {
+      if (el.contains(target)) return true;
+    }
+    return false;
+  }, []);
+  const childPointerEnter = useCallback(() => openHover(), [openHover]);
+  const childPointerLeave = useCallback(
+    (event: React.PointerEvent) => {
+      const next = event.relatedTarget;
+      if (
+        next instanceof Node &&
+        (rootRef.current?.contains(next) ||
+          contentRef.current?.contains(next) ||
+          isInsideChildOverlay(next))
+      )
+        return;
+      scheduleClose();
+    },
+    [isInsideChildOverlay, scheduleClose],
+  );
+  const overlayParent = useMemo(
+    () => ({
+      registerChild: registerChildOverlay,
+      childPointerEnter,
+      childPointerLeave,
+    }),
+    [childPointerEnter, childPointerLeave, registerChildOverlay],
+  );
   // The panel is portalled, so both trees participate in outside detection.
   const ignoreContent = useCallback(
-    (target: Element) => Boolean(contentRef.current?.contains(target)),
-    [],
+    (target: Element) =>
+      Boolean(contentRef.current?.contains(target)) || isInsideChildOverlay(target),
+    [isInsideChildOverlay],
   );
   // A hover trigger opens on tap as well now, so it needs the same outside
   // dismissal the click trigger always had. The gesture passes through to
@@ -352,6 +408,8 @@ export function Popover({
       setOpen,
       toggle,
       openHover,
+      openFocus,
+      focusOnOpenRef,
       scheduleClose,
       triggerMode: trigger,
       side,
@@ -365,12 +423,16 @@ export function Popover({
       progress,
       triggerRef,
       contentRef,
+      isInsideChildOverlay,
     }),
     [
+      isInsideChildOverlay,
       open,
       setOpen,
       toggle,
       openHover,
+      openFocus,
+      focusOnOpenRef,
       scheduleClose,
       trigger,
       side,
@@ -392,13 +454,15 @@ export function Popover({
 
   return (
     <PopoverContext.Provider value={ctx}>
-      <div
-        ref={rootRef}
-        className={cn("relative inline-flex isolate", className)}
-        {...hoverHandlers}
-      >
-        {children}
-      </div>
+      <OverlayParentContext.Provider value={overlayParent}>
+        <div
+          ref={rootRef}
+          className={cn("relative inline-flex isolate", className)}
+          {...hoverHandlers}
+        >
+          {children}
+        </div>
+      </OverlayParentContext.Provider>
     </PopoverContext.Provider>
   );
 }
@@ -463,8 +527,19 @@ export function PopoverTrigger({ children }: PopoverTriggerProps) {
   const handlers: Record<string, unknown> =
     ctx.triggerMode === "hover"
       ? {
-          onFocus: compose("onFocus", ctx.openHover),
-          onBlur: compose("onBlur", ctx.scheduleClose),
+          onFocus: compose("onFocus", ctx.openFocus),
+          onBlur: compose("onBlur", (event: React.FocusEvent) => {
+            // 键盘 Tab 到触发按钮后，面板打开会把焦点送进首个控件；这次
+            // 失焦是“焦点进面板”，不是离开整个浮层，不能触发 hover 关闭。
+            const next = event.relatedTarget;
+            if (
+              next instanceof Node &&
+              (ctx.contentRef.current?.contains(next) ||
+                ctx.isInsideChildOverlay(next))
+            )
+              return;
+            ctx.scheduleClose();
+          }),
           onPointerDown: observe<React.PointerEvent>(
             "onPointerDown",
             (event) => tap.start(event, ctx.open),
@@ -522,7 +597,9 @@ export function PopoverContent({ children, className }: PopoverContentProps) {
     open,
     triggerMode,
     openHover,
+    focusOnOpenRef,
     scheduleClose,
+    isInsideChildOverlay,
   } = ctx;
 
   const measureRef = contentRef;
@@ -538,6 +615,16 @@ export function PopoverContent({ children, className }: PopoverContentProps) {
   );
 
   useEffect(() => setPortalReady(true), []);
+
+  // 面板是 role="dialog"：打开后把焦点送进面板首个可聚焦元素；非模态，
+  // 不做全量焦点陷阱（由外部 useFocusTrap 负责模态叠层）。
+  useEffect(() => {
+    if (!open || !portalReady || !focusOnOpenRef.current) return;
+    const frame = requestAnimationFrame(() => {
+      if (focusOnOpenRef.current) focusFirstIn(contentRef.current);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [open, portalReady, contentRef, focusOnOpenRef]);
 
   const geo = useMemo(
     () =>
@@ -593,7 +680,10 @@ export function PopoverContent({ children, className }: PopoverContentProps) {
 
   const hoverHandlers =
     triggerMode === "hover"
-      ? makeHoverHandlers(panelHover, openHover, scheduleClose)
+      ? makeHoverHandlers(panelHover, openHover, scheduleClose, (event) => {
+          const next = event.relatedTarget;
+          return next instanceof Node && isInsideChildOverlay(next);
+        })
       : {};
 
   // Match the server and first client render, then attach the portal after
@@ -603,8 +693,11 @@ export function PopoverContent({ children, className }: PopoverContentProps) {
   return createPortal(
     <div
       data-popover-portal=""
-      className="pointer-events-none fixed left-0 top-0 z-[9999] isolate size-0"
+      className="pointer-events-none fixed left-0 top-0 isolate size-0"
       style={{
+        zIndex: triggerRef.current?.closest('[role="dialog"]')
+          ? "var(--z-popover-raised)"
+          : "var(--z-popover)",
         visibility: layout && !closedAtRest ? "visible" : "hidden",
         transform: `translate3d(${layout?.trigger.left ?? 0}px, ${layout?.trigger.top ?? 0}px, 0)`,
       }}
@@ -687,6 +780,7 @@ export function PopoverContent({ children, className }: PopoverContentProps) {
             ref={measureRef}
             id={contentId}
             role="dialog"
+            tabIndex={-1}
             {...hoverHandlers}
             style={{
               position: "absolute",

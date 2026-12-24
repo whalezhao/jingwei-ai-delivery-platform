@@ -15,6 +15,10 @@ import {
   useState,
 } from "react";
 import { cn } from "@/lib/utils";
+import {
+  isTopEscapeLayer,
+  registerEscapeLayer,
+} from "@/lib/hooks/use-dismiss";
 import { useActiveOption } from "./use-active-option";
 
 export type RegisteredItem = {
@@ -163,10 +167,11 @@ export function Combobox({
       if (!openControlled) setInternalOpen(next);
       onOpenChange?.(next);
       if (!next) updateQuery("");
-      // 收起后输入框在隐藏面板里，焦点要回触发器，否则留在 aria-hidden 子树。
+      // 输入框在 trigger 内（或旧的隐藏面板内），收起/选中后回到输入框，
+      // 保证焦点不留在 aria-hidden / inert 子树里。
       if (restoreFocus)
         requestAnimationFrame(() =>
-          (next ? inputRef.current : triggerRef.current)?.focus({
+          (next ? inputRef.current : (inputRef.current ?? triggerRef.current))?.focus({
             preventScroll: true,
           }),
         );
@@ -273,6 +278,8 @@ export function Combobox({
 
   useEffect(() => {
     if (!open) return;
+    const layer = {};
+    const unregisterLayer = registerEscapeLayer(layer);
     const isInside = (target: Node) =>
       rootRef.current?.contains(target) || contentRef.current?.contains(target);
     const onPointerDown = (event: PointerEvent) => {
@@ -282,7 +289,9 @@ export function Combobox({
       if (!isInside(event.target as Node)) updateOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      // 模态里的下拉打开时位于最内层：只关下拉，不连带关闭模态。
+      if (!isTopEscapeLayer(layer)) return;
       event.preventDefault();
       updateOpen(false, true);
     };
@@ -290,6 +299,7 @@ export function Combobox({
     window.addEventListener("focusin", onFocusIn);
     window.addEventListener("keydown", onKeyDown);
     return () => {
+      unregisterLayer();
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("focusin", onFocusIn);
       window.removeEventListener("keydown", onKeyDown);

@@ -1,7 +1,7 @@
 /**
  * 侧栏底部的 AI 表情球。
  *
- * 引擎来自 https://github.com/tycoding/grok-ball （MIT），运行时放在 public/grok-ball.js，
+ * 引擎来自 https://github.com/tycoding/grok-ball （MIT），运行时放在 public/grok-ball.f2686c92a7.js（文件名带内容哈希，可长缓存），
  * 按需加载，避免打进首屏包。情绪由 ball.ts 总线驱动；悬停、失焦、久坐这里自己管。
  */
 
@@ -30,7 +30,7 @@ function loadEngine() {
   if (w.GrokBall) return Promise.resolve(w.GrokBall);
   loading ??= new Promise((resolve, reject) => {
     const s = document.createElement("script");
-    s.src = "/grok-ball.js";
+    s.src = "/grok-ball.f2686c92a7.js";
     s.async = true;
     s.onload = () => (w.GrokBall ? resolve(w.GrokBall) : reject(new Error("GrokBall missing")));
     s.onerror = () => {
@@ -90,6 +90,7 @@ export default function GrokBall() {
     loadEngine()
       .then((Grok) => {
         if (dead || !hostRef.current) return;
+        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
         engineRef.current = Grok.create(hostRef.current, {
           emotion: "02",
           label: "AI",

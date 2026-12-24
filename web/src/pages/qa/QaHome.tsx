@@ -12,11 +12,12 @@ import {
 import Page from "../../ui/Page";
 import { useGroup } from "../../group";
 import { qa, type QaBatch, type QaTaskList, type QaWorkerStatus } from "../../qa";
+import { isActiveTaskStatus } from "../../lib/qaStatus";
 import {
   BatchStatus,
   Card,
   Empty,
-  ErrorHint,
+  QueryState,
   Kpi,
   Progress,
   QaNav,
@@ -86,8 +87,8 @@ export default function QaHome() {
   const w = workers.data;
   const onlineWorkers = w ? w.workers.filter((x) => x.age_seconds <= w.worker_stale_seconds).length : 0;
   const totalWorkers = w ? w.workers.length : 0;
-  const activeTaskCount = tasks.data.items.filter(
-    (x) => x.status === "running" || x.status === "active",
+  const activeTaskCount = tasks.data.items.filter((x) =>
+    isActiveTaskStatus(x.status),
   ).length;
   const projectName = projects.find((p) => p.id === projectId)?.name;
 
@@ -115,11 +116,42 @@ export default function QaHome() {
     >
       <QaNav />
 
-      {batches.error && (
+      {batches.error ? (
         <div className="mb-4">
-          <ErrorHint error={batches.error} onRetry={() => batches.reload()} />
+          <QueryState
+            error={batches.error}
+            errorStatus={batches.errorStatus}
+            onRetry={() => batches.reload()}
+            empty={false}
+          >
+            <span className="hidden" />
+          </QueryState>
         </div>
-      )}
+      ) : null}
+      {workers.error ? (
+        <div className="mb-4">
+          <QueryState
+            error={workers.error}
+            errorStatus={workers.errorStatus}
+            onRetry={() => workers.reload()}
+            empty={false}
+          >
+            <span className="hidden" />
+          </QueryState>
+        </div>
+      ) : null}
+      {tasks.error ? (
+        <div className="mb-4">
+          <QueryState
+            error={tasks.error}
+            errorStatus={tasks.errorStatus}
+            onRetry={() => tasks.reload()}
+            empty={false}
+          >
+            <span className="hidden" />
+          </QueryState>
+        </div>
+      ) : null}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Kpi
@@ -155,7 +187,7 @@ export default function QaHome() {
         <Card
           title={t("qa.home.recentRuns")}
           extra={
-            <Link to="/qa/executions" className="text-[12px] text-primary hover:underline">
+            <Link to="/qa/executions" className="text-[0.75rem] text-primary hover:underline">
               {t("qa.home.viewAll")}
             </Link>
           }
@@ -172,13 +204,13 @@ export default function QaHome() {
                     className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 transition-colors hover:bg-muted/40"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[13px] font-medium text-foreground">
+                      <div className="truncate text-[0.8125rem] font-medium text-foreground">
                         {b.name || b.task_name || b.id.slice(0, 8)}
                       </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
+                      <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[0.75rem] text-muted-foreground">
                         <TriggerBadge trigger={b.trigger} />
                         {b.requirement_code && (
-                          <span className="font-mono text-[11px]" title={b.requirement_title || undefined}>
+                          <span className="font-mono text-[0.6875rem]" title={b.requirement_title || undefined}>
                             {b.requirement_code}
                           </span>
                         )}
@@ -213,7 +245,7 @@ export default function QaHome() {
                       </span>
                       <BatchStatus status={b.status} />
                     </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-muted-foreground">
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[0.75rem] text-muted-foreground">
                       <TriggerBadge trigger={b.trigger} />
                       {b.environment_name && <span>{envLabel(t, b.environment_name)}</span>}
                       <span>
@@ -244,7 +276,7 @@ export default function QaHome() {
       </div>
 
       {projectName && (
-        <div className="mt-3 text-[12px] text-muted-foreground">
+        <div className="mt-3 text-[0.75rem] text-muted-foreground">
           {t("qa.home.scope", { name: projectName, n: activeTaskCount })}
         </div>
       )}
@@ -264,7 +296,7 @@ function QuickLink({
   return (
     <Link
       to={to}
-      className="flex items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-[13px] text-foreground transition-colors hover:border-(--color-border-strong) hover:bg-muted/40"
+      className="flex items-center gap-2 rounded-lg border border-border px-3 py-2.5 text-[0.8125rem] text-foreground transition-colors hover:border-(--color-border-strong) hover:bg-muted/40"
     >
       <Icon className="size-4 text-primary" />
       <span className="truncate">{label}</span>

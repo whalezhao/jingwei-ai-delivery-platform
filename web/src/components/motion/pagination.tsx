@@ -10,6 +10,7 @@ import {
   useId,
   useState,
 } from "react";
+import { useTranslation } from "react-i18next";
 import { EASE_OUT, SPRING_LAYOUT } from "@/lib/ease";
 import { PresenceGate, type PresenceGateRenderProps } from "@/lib/presence-gate";
 import { cn } from "@/lib/utils";
@@ -84,7 +85,7 @@ export interface PaginationProps
 }
 
 const CONTROL =
-  "relative inline-flex h-8 min-w-8 items-center justify-center rounded-full px-2 text-sm tabular-nums sm:h-9 sm:min-w-9 outline-none transition-[color,background-color,transform] duration-150 ease-out focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.94] motion-reduce:active:scale-100";
+  "relative inline-flex h-8 min-w-8 items-center justify-center rounded-full px-2 text-sm tabular-nums after:absolute after:-inset-1.5 after:content-[''] sm:h-9 sm:min-w-9 outline-none transition-[color,background-color,transform] duration-150 ease-out focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset active:scale-[0.94] motion-reduce:active:scale-100";
 
 export function Pagination({
   totalPages,
@@ -97,9 +98,11 @@ export function Pagination({
   getHref,
   renderLink,
   className,
-  "aria-label": ariaLabel = "Pagination",
+  "aria-label": ariaLabel,
   ...props
 }: PaginationProps) {
+  const { t } = useTranslation();
+  const navLabel = ariaLabel ?? t("common.paginationLabel");
   const id = useId();
   const reduce = useReducedMotion();
   const total = Math.max(1, Math.floor(totalPages));
@@ -155,7 +158,7 @@ export function Pagination({
           go(target);
         },
       };
-      return renderLink ? renderLink(linkProps) : <a {...linkProps} />;
+      return renderLink ? renderLink(linkProps) : <a {...linkProps}>{shared.children}</a>;
     }
     return (
       <button type="button" disabled={disabled} onClick={() => go(target)} {...shared} />
@@ -166,12 +169,12 @@ export function Pagination({
   const fade = { duration: reduce ? 0.12 : 0.16, ease: EASE_OUT };
 
   return (
-    <nav {...props} aria-label={ariaLabel} className={cn("flex", className)}>
+    <nav {...props} aria-label={navLabel} className={cn("flex", className)}>
       <LayoutGroup id={id}>
         <ul className="relative flex items-center gap-0.5 sm:gap-1">
           <li>
             {control(current - 1, {
-              label: "Previous page",
+              label: t("common.previousPage"),
               disabled: current === 1,
               className:
                 "text-muted-foreground hover:text-foreground disabled:pointer-events-none disabled:opacity-40",
@@ -195,7 +198,7 @@ export function Pagination({
                     <PresenceGate>
                     {({ gate }) => control(current + (back ? -jump : jump), {
                       gate,
-                      label: back ? `Back ${jump} pages` : `Forward ${jump} pages`,
+                      label: back ? t("common.backPages", { n: jump }) : t("common.forwardPages", { n: jump }),
                       className: "group text-muted-foreground hover:text-foreground",
                       children: (
                         <>
@@ -232,10 +235,10 @@ export function Pagination({
                   <PresenceGate>
                   {({ gate }) => control(item, {
                     gate,
-                    label: `Page ${item}`,
+                    label: t("common.pageNumber", { n: item }),
                     current: isCurrent,
                     className: isCurrent
-                      ? "font-medium text-background"
+                      ? "font-medium text-background focus-visible:shadow-[inset_0_0_0_4px_var(--card)]"
                       : "text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground",
                     children: (
                       <>
@@ -258,7 +261,7 @@ export function Pagination({
           </AnimatePresence>
           <li>
             {control(current + 1, {
-              label: "Next page",
+              label: t("common.nextPage"),
               disabled: current === total,
               className:
                 "text-muted-foreground hover:text-foreground disabled:pointer-events-none disabled:opacity-40",

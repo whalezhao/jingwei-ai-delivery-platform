@@ -16,9 +16,8 @@ import Badge from "../ui/Badge";
 import { toast } from "../ui/toast";
 import { confirm } from "../ui/confirm";
 import { Button } from "../components/motion/button/index";
+import { fmtTime, timeTitle } from "../lib/time";
 
-const when = (v: string | null | undefined) =>
-  v ? v.slice(0, 19).replace("T", " ") : "—";
 
 export default function QaFlows() {
   const { t } = useTranslation();
@@ -68,11 +67,12 @@ export default function QaFlows() {
     {
       title: t("qa.common.name"),
       dataIndex: "name",
+      sortable: true,
       render: (value, row) => (
         <div className="min-w-0">
           <div className="truncate font-medium text-foreground">{value}</div>
           {row.description ? (
-            <div className="truncate text-[12px] text-muted-foreground">
+            <div className="truncate text-[0.75rem] text-muted-foreground">
               {row.description}
             </div>
           ) : null}
@@ -83,7 +83,7 @@ export default function QaFlows() {
       title: t("qa.flows.colNodes"),
       width: 130,
       render: (_, row) => (
-        <span className="font-mono text-[12px]">
+        <span className="font-mono text-[0.75rem]">
           {row.node_count} / {row.edge_count}
         </span>
       ),
@@ -92,15 +92,17 @@ export default function QaFlows() {
       title: t("qa.flows.colVersion"),
       dataIndex: "current_version_no",
       width: 100,
+      sortable: true,
       render: (value) => <Badge tone="info">v{value}</Badge>,
     },
     {
       title: t("qa.flows.colUpdated"),
       dataIndex: "updated_at",
       width: 180,
+      sortable: true,
       render: (value) => (
-        <span className="font-mono text-[12px] text-muted-foreground">
-          {when(value)}
+        <span className="font-mono text-[0.75rem] text-muted-foreground">
+          <span title={timeTitle(value)}>{fmtTime(value)}</span>
         </span>
       ),
     },
@@ -108,6 +110,7 @@ export default function QaFlows() {
       title: t("qa.common.actions"),
       width: 120,
       render: (_, row) => (
+        // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- 仅阻断行点击冒泡，内部按钮自身可键盘操作
         <div className="flex items-center gap-1" onClick={(event) => event.stopPropagation()}>
           <Button
             size="sm"
@@ -162,7 +165,7 @@ export default function QaFlows() {
     >
       <QaNav />
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <span className="text-[12px] text-muted-foreground">{t("qa.flows.project")}</span>
+        <span className="text-[0.75rem] text-muted-foreground">{t("qa.flows.project")}</span>
         <SearchSelect
           value={projectId}
           onChange={(value) => setProjectId(value == null ? null : Number(value))}

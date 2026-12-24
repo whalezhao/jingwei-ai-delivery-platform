@@ -6,10 +6,18 @@ export default function EffortSelect({
   value,
   onChange,
   placeholder,
+  id,
+  "aria-label": ariaLabel,
+  "aria-describedby": ariaDescribedBy,
+  "aria-invalid": ariaInvalid,
 }: {
   value: string | null | undefined;
   onChange: (value: string) => void;
   placeholder?: string;
+  id?: string;
+  "aria-label"?: string;
+  "aria-describedby"?: string;
+  "aria-invalid"?: boolean | "true" | "false";
 }) {
   const { t } = useTranslation();
   const options = [
@@ -26,6 +34,10 @@ export default function EffortSelect({
       onChange={(v) => onChange(v == null ? "" : String(v))}
       options={options}
       placeholder={placeholder ?? t("people.effortUnset")}
+      id={id}
+      aria-label={ariaLabel}
+      aria-describedby={ariaDescribedBy}
+      aria-invalid={ariaInvalid}
     />
   );
 }

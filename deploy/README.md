@@ -211,13 +211,14 @@ env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY docker compose bui
 | `nginx.conf` | web 容器站点配置：托管前端静态文件并反代 API |
 | `./migrations/README.md` | 数据库手工迁移脚本契约（按日期顺序执行） |
 
-`nginx.conf` 路由 [nginx.conf:location]：`= /am` → 302 `/am/`；`/am/` 反代 `http://api:8000` 仅设 Host；`/api/v1/` 反代 api，`client_max_body_size 32m`、`proxy_read_timeout 600s`；`/assets/` `try_files $uri @am`（本地优先，未命中回源 api）；`@am` 反代 `http://api:8000`；`= /logo.png` 反代 api；`/api/` 反代 api，SSE 关缓冲/缓存，读写超时 3600s；`/webhooks/` 反代 api 透传客户端 IP；`/` `try_files $uri $uri/ /index.html`。
+`nginx.conf` 路由 [nginx.conf:location]：`= /am` → 302 `/am/`；`/am/` 反代 `http://api:8000` 仅设 Host；`/api/v1/` 反代 api，`client_max_body_size 32m`、`proxy_read_timeout 600s`；`/assets/` `try_files $uri @am`（本地优先，未命中回源 api）；`@am` 反代 `http://api:8000`；`= /logo.png` 反代 api；`~ ^/grok-ball\.[0-9a-f]+\.js$`、`/avatars/`、`= /favicon.svg` 为 public 静态资源并显式设 `Cache-Control`（哈希 grok-ball 一年 immutable，头像/favicon 一周）；`/api/` 反代 api，SSE 关缓冲/缓存，读写超时 3600s；`/webhooks/` 反代 api 透传客户端 IP；`/` `try_files $uri $uri/ /index.html`。
 
 ## Invariants
 
 - 全局 `client_max_body_size 20m`；`/api/v1/` 提到 32m，与 hub `MEMORY_MAX_BODY_BYTES` 对齐 [nginx.conf:client_max_body_size]。
 - `/api/` 必须保持 `proxy_http_version 1.1`、`Connection ""`、`proxy_buffering off`、`proxy_cache off`，SSE 才能逐条下发；3600s 超时防默认 60s 掐断 [nginx.conf:proxy_buffering]。
 - `/api/v1/` 是更长前缀，**不继承** `/api/` 的 SSE 设置（只设 Host，默认缓冲、600s 读超时）——需流式的接口不要挂 `/api/v1/` 下。
+- `public/` 下的 `/avatars/` 与 `/favicon.svg` 固定文件名给 7 天缓存；`grok-ball` 以内容哈希命名（`web/public/grok-ball.<hash>.js`）给一年 immutable，内容变更必须同时改文件名与 `GrokBall.tsx` 引用。
 - `/assets/` 本地优先经 `@am` 回源，避免面板静态资源与 VEGA `/assets` 冲突 [nginx.conf:try_files $uri @am]。
 - 精确匹配 `= /am`、`= /logo.png` 优先于前缀；`/` 兜底 index.html [nginx.conf:location = /logo.png]。
 - 只有 `/api/` 与 `/webhooks/` 设 `X-Real-IP`/`X-Forwarded-For`；其余反代只有 Host。

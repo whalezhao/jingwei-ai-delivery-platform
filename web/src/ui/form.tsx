@@ -3,20 +3,45 @@ import {
   cloneElement,
   isValidElement,
   useId,
+  useMemo,
   useState,
   type ReactElement,
   type ReactNode,
 } from "react";
 import i18n from "../i18n";
+import { isDeepEqual } from "../lib/dirty";
+import { Input } from "../components/motion/input";
+import { Checkbox } from "../components/motion/checkbox";
+import { Switch } from "../components/motion/switch";
+import { MultiSelect } from "../components/motion/multi-select";
+import AmSelect from "../components/AmSelect";
+import SearchSelect from "./SearchSelect";
+import Textarea from "./Textarea";
+import EffortSelect from "./EffortSelect";
+import AutoCompactSelect from "./AutoCompactSelect";
 import { Tooltip } from "../components/motion/tooltip";
 
-export type Rule = { required?: boolean; message?: string };
+export const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const URL_PATTERN = /^https?:\/\/.+/i;
+export const VAR_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+export type Rule<T = any> = {
+  required?: boolean;
+  message?: string;
+  /** 正则校验（仅对非空字符串生效） */
+  pattern?: RegExp;
+  /** 自定义校验：返回错误文案 / false 表示失败，true / undefined / null 表示通过 */
+  validate?: (value: any, values: T) => string | boolean | undefined | null;
+};
 type Errors = Record<string, string | undefined>;
 
-/** 够用就好的表单状态：值、错误、重置、必填校验。不引第三方表单库。 */
+/** 够用就好的表单状态：值、错误、重置、必填校验、dirty。不引第三方表单库。 */
 export function useForm<T extends Record<string, any>>(initial: T) {
   const [values, setValues] = useState<T>(initial);
+  // baseline 随 reset 更新：打开编辑弹窗/加载数据后 reset 即认为干净
+  const [baseline, setBaseline] = useState<T>(initial);
   const [errors, setErrors] = useState<Errors>({});
+  const dirty = useMemo(() => !isDeepEqual(values, baseline), [values, baseline]);
 
   const set = <K extends keyof T & string>(key: K, value: T[K]) => {
     setValues((prev) => ({ ...prev, [key]: value }));
@@ -25,28 +50,71 @@ export function useForm<T extends Record<string, any>>(initial: T) {
 
   const reset = (next: T = initial) => {
     setValues(next);
+    setBaseline(next);
     setErrors({});
   };
 
-  const validate = (rules: Record<string, Rule>) => {
+  const checkRule = (key: string, rule: Rule<T>, all: T): string | undefined => {
+    const value = all[key];
+    const empty =
+      value == null || value === "" || (Array.isArray(value) && value.length === 0);
+    if (empty) {
+      return rule.required ? rule.message ?? i18n.t("common.required") : undefined;
+    }
+    if (rule.pattern && typeof value === "string" && !rule.pattern.test(value)) {
+      return rule.message ?? i18n.t("common.invalid");
+    }
+    if (rule.validate) {
+      const result = rule.validate(value, all);
+      if (typeof result === "string") return result;
+      if (result === false) return rule.message ?? i18n.t("common.invalid");
+    }
+    return undefined;
+  };
+
+  const validate = (rules: Record<string, Rule<T>>) => {
     const next: Errors = {};
     for (const [key, rule] of Object.entries(rules)) {
-      if (!rule.required) continue;
-      const value = values[key as keyof T];
-      const empty =
-        value == null ||
-        value === "" ||
-        (Array.isArray(value) && value.length === 0);
-      if (empty) next[key] = rule.message ?? i18n.t("common.required");
+      const message = checkRule(key, rule, values);
+      if (message) next[key] = message;
     }
     setErrors(next);
     return Object.keys(next).length === 0;
   };
 
-  return { values, errors, set, reset, validate };
+  /** 交互后单字段校验（失焦/修改时用），不触发其他字段重算 */
+  const validateField = (key: keyof T & string, rule: Rule<T>) => {
+    const message = checkRule(key, rule, values);
+    setErrors((prev) => {
+      if (prev[key] === message) return prev;
+      return { ...prev, [key]: message };
+    });
+    return !message;
+  };
+
+  return { values, errors, dirty, set, reset, validate, validateField };
 }
 
 const NATIVE_FIELDS = new Set(["input", "select", "textarea"]);
+
+/** 接受 id / aria-describedby / aria-invalid 并透传到内部控件的表单控件。 */
+const FIELD_CONTROLS = new Set<unknown>([
+  Input,
+  Textarea,
+  Checkbox,
+  Switch,
+  SearchSelect,
+  AmSelect,
+  EffortSelect,
+  AutoCompactSelect,
+  MultiSelect,
+]);
+
+function isFieldControl(type: unknown) {
+  return typeof type === "string"
+    ? NATIVE_FIELDS.has(type)
+    : FIELD_CONTROLS.has(type);
+}
 
 /** 给没有内建 label/error 的控件（MultiSelect 等）补上同样的字段外壳。 */
 export function Field({
@@ -70,11 +138,8 @@ export function Field({
     isValidElement(children)
       ? (children.props as Record<string, any>)
       : undefined;
-  // 只给真正的表单控件注入 label 关联；div/span 包装层不注入无意义的 id
-  const inject =
-    isValidElement(children) &&
-    (typeof children.type !== "string" ||
-      NATIVE_FIELDS.has(children.type as string));
+  // 只给支持 label/aria 关联的表单控件注入；包装层与其他组件不注入悬空 id
+  const inject = isValidElement(children) && isFieldControl(children.type);
   const controlId = inject ? (childProps?.id ?? reactId) : undefined;
   const control = inject
     ? cloneElement(children as ReactElement<any>, {

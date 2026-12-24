@@ -238,7 +238,7 @@ daily_stat        每日提交统计（项目×人）：date, project_id, person
 - 首轮系统提示自动拼：需求标题 + 已上传 doc/md 全文（取 **is_final 定稿版**，未定稿时取最新版）+ 项目上下文（分支规范、代码门禁摘要）。
 - **需求文档多版本**：同一需求可多次上传（version 需求内自增），首个版本自动定稿；
   之后人工点选切换 is_final（需求内唯一）；前端 md 直接渲染、txt 原文、docx 走
-  /docs/{id}/download + mammoth 浏览器端转 HTML 预览。
+  /docs/{id}/download + docx-preview 浏览器端转 HTML 预览。
 - **方案多版本**：runner 每完成一轮 plan 回复，api 同时落 plan_message（会话）与
   plan_version（md 快照，version 自增）——AI 输出即自动成版，对话里**没有确认按钮**。
   人在预览区挑一版 POST /plan-versions/{id}/finalize 标记 is_final（需求内唯一）。

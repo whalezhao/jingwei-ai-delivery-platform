@@ -26,6 +26,10 @@ export default function AmSelect({
   size,
   style,
   prefix,
+  id,
+  "aria-label": ariaLabel,
+  "aria-describedby": ariaDescribedBy,
+  "aria-invalid": ariaInvalid,
 }: {
   kind: "team" | "agent";
   teamId?: string; // kind=agent 时生效
@@ -37,6 +41,10 @@ export default function AmSelect({
   size?: "small" | "middle" | "large";
   style?: CSSProperties;
   prefix?: ReactNode;
+  id?: string;
+  "aria-label"?: string;
+  "aria-describedby"?: string;
+  "aria-invalid"?: boolean | "true" | "false";
   // beUI 下拉 portal 到 body，无需 antd 的挂载容器；保留入参兼容旧调用
   getPopupContainer?: (triggerNode: HTMLElement) => HTMLElement;
 }) {
@@ -83,6 +91,10 @@ export default function AmSelect({
     return (
       <div style={style}>
         <Input
+          id={id}
+          aria-label={ariaLabel}
+          aria-describedby={ariaDescribedBy}
+          aria-invalid={ariaInvalid}
           value={value ?? ""}
           onChange={(v) => onChange?.(v)}
           placeholder={placeholder}
@@ -107,6 +119,10 @@ export default function AmSelect({
       leftIcon={prefix}
       style={style}
       className={size === "small" ? "h-8 text-xs" : undefined}
+      id={id}
+      aria-label={ariaLabel}
+      aria-describedby={ariaDescribedBy}
+      aria-invalid={ariaInvalid}
     />
   );
 }

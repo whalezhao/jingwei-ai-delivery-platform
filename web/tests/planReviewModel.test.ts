@@ -1,9 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
-  reportHasBlockerEntries,
-  reviewHasBlockers,
-} from "../src/pages/planReviewModel.ts";
+import { reportHasBlockerEntries, reviewHasBlockers } from "../src/pages/planReviewModel.ts";
 
 test("empty blocker section with 无 is not a blocker (matches backend parse_findings)", () => {
   const md = `## 阻塞项
@@ -13,19 +10,12 @@ test("empty blocker section with 无 is not a blocker (matches backend parse_fin
 - 命名可以更清晰
 - 补充一条回滚测试`;
   assert.equal(reportHasBlockerEntries(md), false);
-  assert.equal(
-    reviewHasBlockers({ blockers: 0, findings: [], report_md: md }),
-    false,
-  );
+  assert.equal(reviewHasBlockers({ blockers: 0, findings: [], report_md: md }), false);
 });
 
 test("various explicit no-blocker placeholders are not blockers", () => {
   for (const value of ["无阻塞项", "没有阻塞项", "None", "N/A", "- 无。", "1. 无"]) {
-    assert.equal(
-      reportHasBlockerEntries(`## 阻塞项\n${value}\n\n## 建议\n- 略`),
-      false,
-      value,
-    );
+    assert.equal(reportHasBlockerEntries(`## 阻塞项\n${value}\n\n## 建议\n- 略`), false, value);
   }
   assert.equal(reportHasBlockerEntries("## 阻塞项\n\n## 建议\n- 略"), false);
 });

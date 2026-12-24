@@ -1,12 +1,6 @@
 "use client";
 
-import {
-  type KeyboardEvent,
-  type RefObject,
-  useEffect,
-  useMemo,
-  useRef,
-} from "react";
+import { type KeyboardEvent, type RefObject, useEffect, useMemo, useRef } from "react";
 import { useOnOpen } from "@/lib/hooks/use-on-open";
 import { useRowCursor } from "@/lib/hooks/use-row-cursor";
 
@@ -57,11 +51,7 @@ export function useListbox({
 
   useEffect(() => {
     if (!open || activeId === undefined) return;
-    if (
-      openedOnMount.current &&
-      !list.current?.contains(document.activeElement)
-    )
-      return;
+    if (openedOnMount.current && !list.current?.contains(document.activeElement)) return;
     const option = Array.from(
       list.current?.querySelectorAll<HTMLElement>("[data-listbox-id]") ?? [],
     ).find((element) => element.dataset.listboxId === activeId);
@@ -86,8 +76,7 @@ export function useListbox({
     ) {
       const now = Date.now();
       const char = key.toLowerCase();
-      const text =
-        now - typed.current.at < TYPEAHEAD_MS ? typed.current.text + char : char;
+      const text = now - typed.current.at < TYPEAHEAD_MS ? typed.current.text + char : char;
       typed.current = { text, at: now };
       // A repeated single letter cycles through the options that start with it.
       const from = text.length === 1 ? activeIndex + 1 : activeIndex;

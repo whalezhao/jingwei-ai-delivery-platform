@@ -12,6 +12,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { usePopoverPortalPosition } from "@/components/motion/popover-position";
+import { useNestedOverlay } from "@/lib/overlayScope";
 import { cn } from "@/lib/utils";
 import { useMultiSelectContext } from "./context";
 
@@ -56,6 +57,10 @@ export function MultiSelectContent({
   );
 
   useEffect(() => setPortalReady(true), []);
+  const nestedOverlayHandlers = useNestedOverlay(
+    context.contentRef,
+    portalReady && context.open,
+  );
   useLayoutEffect(() => {
     if (!portalReady) return;
     const readyFrame = requestAnimationFrame(() => setMorphReady(true));
@@ -111,6 +116,7 @@ export function MultiSelectContent({
       ref={context.contentRef}
       data-multi-select-content=""
       data-side={actualSide}
+      {...nestedOverlayHandlers}
       aria-hidden={!context.open}
       inert={!context.open}
       initial={false}
@@ -142,10 +148,13 @@ export function MultiSelectContent({
           transformOrigin: actualSide === "bottom" ? "top" : "bottom",
           visibility: layout ? "visible" : "hidden",
           "--multi-select-trigger-width": `${triggerWidth}px`,
+          zIndex: context.triggerRef.current?.closest('[role="dialog"]')
+            ? "var(--z-popover-raised)"
+            : "var(--z-popover)",
         } as CSSProperties
       }
       className={cn(
-        "fixed z-[9999] w-(--multi-select-trigger-width) overflow-hidden rounded-xl border border-border bg-background text-popover-foreground outline-none will-change-[height,transform]",
+        "fixed w-(--multi-select-trigger-width) overflow-hidden rounded-xl border border-border bg-background text-popover-foreground outline-none will-change-[height,transform]",
         className,
       )}
     >

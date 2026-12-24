@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   CenterMorphModal,
@@ -6,46 +6,15 @@ import {
 } from "../components/motion/center-morph-modal";
 import { Button } from "../components/motion/button/index";
 
-export type ConfirmOptions = {
-  title: ReactNode;
-  description?: ReactNode;
-  confirmText?: string;
-  cancelText?: string;
-  danger?: boolean;
-};
+import { getConfirmState, settleConfirm, subscribeConfirm } from "./confirmStore";
 
-type State = { opts: ConfirmOptions; resolve: (ok: boolean) => void } | null;
-
-let state: State = null;
-const listeners = new Set<() => void>();
-const emit = () => listeners.forEach((l) => l());
-
-function settle(ok: boolean) {
-  const current = state;
-  state = null;
-  emit();
-  current?.resolve(ok);
-}
-
-/** Promise 化的确认框，替代 antd Popconfirm / Modal.confirm。 */
-export function confirm(opts: ConfirmOptions): Promise<boolean> {
-  return new Promise((resolve) => {
-    state = { opts, resolve };
-    emit();
-  });
-}
+export { confirm, type ConfirmOptions } from "./confirmStore";
 
 export function ConfirmHost() {
   const { t } = useTranslation();
-  const [current, setCurrent] = useState(state);
+  const [current, setCurrent] = useState(getConfirmState());
 
-  useEffect(() => {
-    const l = () => setCurrent(state);
-    listeners.add(l);
-    return () => {
-      listeners.delete(l);
-    };
-  }, []);
+  useEffect(() => subscribeConfirm(() => setCurrent(getConfirmState())), []);
 
   const opts = current?.opts;
   const label = typeof opts?.title === "string" ? opts.title : t("common.confirm");
@@ -54,7 +23,7 @@ export function ConfirmHost() {
     <CenterMorphModal
       open={!!current}
       onOpenChange={(open) => {
-        if (!open) settle(false);
+        if (!open) settleConfirm(false);
       }}
     >
       <CenterMorphModalContent
@@ -68,7 +37,7 @@ export function ConfirmHost() {
               {opts.title}
             </h2>
             {opts.description ? (
-              <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground">
+              <p className="mt-2 text-[0.8125rem] leading-relaxed text-muted-foreground">
                 {opts.description}
               </p>
             ) : null}
@@ -77,7 +46,7 @@ export function ConfirmHost() {
                 variant="outline"
                 size="sm"
                 className="rounded-lg"
-                onClick={() => settle(false)}
+                onClick={() => settleConfirm(false)}
               >
                 {opts.cancelText ?? t("common.cancel")}
               </Button>
@@ -88,7 +57,7 @@ export function ConfirmHost() {
                     ? "rounded-lg bg-destructive hover:bg-destructive/90"
                     : "rounded-lg"
                 }
-                onClick={() => settle(true)}
+                onClick={() => settleConfirm(true)}
               >
                 {opts.confirmText ?? t("common.confirm")}
               </Button>

@@ -40,7 +40,7 @@ export default function StatusBar() {
   );
 
   return (
-    <footer className="sticky bottom-0 z-30 flex shrink-0 items-center overflow-x-auto whitespace-nowrap border-t border-border bg-background/90 px-3 py-2 text-[11px] text-muted-foreground backdrop-blur-xl sm:px-4 sm:py-3">
+    <footer data-app-footer="" className="sticky bottom-0 z-[var(--z-header)] flex shrink-0 items-center overflow-x-auto whitespace-nowrap border-t border-border bg-background/90 px-3 py-2 text-[0.6875rem] text-muted-foreground backdrop-blur-xl sm:px-4 sm:py-3">
       {/* ml-auto 而不是 justify-end：内容超宽时可以正常向左滚动，不会被裁掉开头 */}
       <div className="ml-auto flex items-center gap-2 sm:gap-3">
         <span className="inline-flex shrink-0 items-center gap-1.5">

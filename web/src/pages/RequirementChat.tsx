@@ -11,16 +11,13 @@ import {
   ChevronDown,
   ChevronRight,
   CircleCheck,
-  CircleHelp,
   CircleStop,
   Brain,
   CircleX,
   Clock,
-  Code2,
+  Download,
   Eraser,
-  FileSearch,
   FileText,
-  Globe,
   Inbox,
   Lightbulb,
   ListChecks,
@@ -34,9 +31,9 @@ import {
   Pencil,
   PenLine,
   RotateCcw,
-  Search,
   ShieldCheck,
   Sparkles,
+  TriangleAlert,
   Target,
   Trash2,
   Users,
@@ -53,12 +50,22 @@ import { LogoMark } from "../components/Logo";
 import DocPreview from "../components/DocPreview";
 import EgmMark from "../components/EgmMark";
 import { rawNode } from "../eventNodes";
-import { api, isAdmin, token } from "../api";
+import {
+  actionRow,
+  chainExpandSetter,
+  chainExpandedKeys,
+  openStream,
+  thinkBlock,
+  toolArg,
+  toolMeta,
+} from "../lib/chatHelpers";
+import { api, downloadApiFile, isAdmin } from "../api";
 import { ballForAgentEvent, flashBall, setBallBase } from "../ball";
 import i18n, { type MsgKey } from "../i18n";
 import { qa, type QaEnv, type QaTestRun } from "../qa";
-import { TriggerBadge } from "./qa/kit";
+import { RunStatusBadge, TriggerBadge } from "./qa/kit";
 import { reviewHasBlockers } from "./planReviewModel";
+import { fmtTime, timeTitle } from "../lib/time";
 import { Button } from "../components/motion/button/index";
 import ErrorState from "../ui/ErrorState";
 import { usePolling } from "../hooks/usePolling";
@@ -150,28 +157,7 @@ interface BugRound {
 }
 
 
-/** 需求卡里的执行记录状态：与 QaExecution 的 run 标签保持一致 */
-const QA_RUN_ST: Record<string, [BadgeTone, MsgKey]> = {
-  queued: ["neutral", "qa.status.queued"],
-  preparing: ["info", "qa.runStatus.preparing"],
-  running: ["info", "qa.status.running"],
-  parsing: ["info", "qa.runStatus.parsing"],
-  succeeded: ["success", "qa.runStatus.succeeded"],
-  failed: ["danger", "qa.status.failed"],
-  cancelled: ["neutral", "qa.status.cancelled"],
-  timed_out: ["danger", "qa.runStatus.timed_out"],
-};
-
-/** 执行时间压到「月/日 时:分」，0.3 米宽的侧栏里放得下 */
-const fmtQaTime = (iso: string | null) =>
-  iso
-    ? new Date(iso).toLocaleString(undefined, {
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-      })
-    : "";
+const fmtQaTime = (iso: string | null) => (iso ? fmtTime(iso) : "");
 /** 空对话时的起手示例（按当前讨论模式给，比一个光标干等着好）。 */
 /** claude 的权限模式，逐轮下发；default 不传 flag（对话态）。
  *  plan 由服务端用追加系统提示实现（只读调研后出方案），不透传 CLI 的 plan flag。 */
@@ -185,9 +171,6 @@ const examplesFor = (mode: "requirement" | "plan") =>
     ? [i18n.t("reqChat.exampleReq1"), i18n.t("reqChat.exampleReq2"), i18n.t("reqChat.exampleReq3")]
     : [i18n.t("reqChat.examplePlan1"), i18n.t("reqChat.examplePlan2"), i18n.t("reqChat.examplePlan3")];
 
-/** 服务端每 15s 发一跳 keepalive。vite/nginx 等反代在上游断开时不会掐断
- *  下游连接，read() 会永远挂着 —— 超过这个时限没收到任何字节就判死重连。 */
-const STALE_MS = 40_000;
 
 /** 右侧文档栏宽度（像素），拖动分隔条调整；主区（AI 对话）至少保留 MAIN_MIN。 */
 // EGM 评审状态：incomplete 是「自报未完成」，不能画成绿色通过
@@ -366,15 +349,15 @@ function FindingCard({ f }: { f: Finding }) {
         <Badge tone={sev.tone}>{sev.icon} {f.severity || "Nit"}</Badge>
         {f.title && <strong>{f.title}</strong>}
       </div>
-      {f.description && <div style={{ marginTop: 6, fontSize: 12 }}>{f.description}</div>}
+      {f.description && <div style={{ marginTop: 6, fontSize: "0.75rem" }}>{f.description}</div>}
       {f.recommendation && (
-        <div style={{ marginTop: 6, fontSize: 12, color: "var(--muted)" }}>
+        <div style={{ marginTop: 6, fontSize: "0.75rem", color: "var(--muted)" }}>
           {i18n.t("reqChat.advice")}
           {f.recommendation}
         </div>
       )}
       {f.scope && (
-        <div style={{ marginTop: 6, fontSize: 11, opacity: 0.6 }}>
+        <div style={{ marginTop: 6, fontSize: "0.6875rem", opacity: 0.6 }}>
           {i18n.t("reqChat.scope")}
           {f.scope}
         </div>
@@ -448,108 +431,10 @@ const DOCK_DEFAULT = 400;
 const MAIN_MIN = 460;
 const SPLIT_W = 14;
 
-/** SSE：fetch 流式读 /plan/stream（EventSource 带不了 Authorization 头）。 */
-export async function openStream(
-  reqId: number,
-  signal: AbortSignal,
-  on: (evt: any) => void,
-  mode?: "requirement" | "plan",
-): Promise<void> {
-  const q = mode ? `?mode=${mode}` : "";
-  const r = await fetch(`/api/requirements/${reqId}/plan/stream${q}`, {
-    headers: { Authorization: `Bearer ${token.get()}` },
-    signal,
-  });
-  if (!r.ok || !r.body) throw new Error(`stream ${r.status}`);
-  const reader = r.body.getReader();
-  const dec = new TextDecoder();
-  let buf = "";
-  try {
-    while (!signal.aborted) {
-      const readP = reader.read();
-      readP.catch(() => {}); // 输给看门狗后被 cancel 的 read，别变成 unhandled rejection
-      let timer: number | undefined;
-      let res: ReadableStreamReadResult<Uint8Array>;
-      try {
-        res = await Promise.race([
-          readP,
-          new Promise<never>((_, rej) => {
-            timer = window.setTimeout(() => rej(new Error("stale")), STALE_MS);
-          }),
-        ]);
-      } finally {
-        clearTimeout(timer);
-      }
-      const { done, value } = res;
-      if (done) return;
-      buf += dec.decode(value, { stream: true });
-      let i: number;
-      while ((i = buf.indexOf("\n\n")) >= 0) {
-        const block = buf.slice(0, i);
-        buf = buf.slice(i + 2);
-        for (const line of block.split("\n")) {
-          if (line.startsWith("data: ")) {
-            try {
-              on(JSON.parse(line.slice(6)));
-            } catch {
-              /* 跳过坏帧 */
-            }
-          }
-        }
-      }
-    }
-  } finally {
-    reader.cancel().catch(() => {});
-  }
-}
-
 /** 预览目标：需求文档版本 或 方案版本 */
 type Preview = { type: "doc" | "plan"; data: any } | null;
 
 // ---------- 思考链节点（需求对话 / 任务详情共用，对齐官方 ThoughtChain demo 的分类型展示） ----------
-
-/** 工具 → 类型图标 + 人话标签 + 关键入参字段（动作行展示用） */
-const TOOL_META: Record<string, { icon: React.ReactNode; label: MsgKey; arg?: string }> = {
-  Bash: { icon: <Code2 size={14} />, label: "reqChat.tool.bash", arg: "command" },
-  Write: { icon: <PenLine size={14} />, label: "reqChat.tool.write", arg: "file_path" },
-  Edit: { icon: <Pencil size={14} />, label: "reqChat.tool.edit", arg: "file_path" },
-  Read: { icon: <FileText size={14} />, label: "reqChat.tool.read", arg: "file_path" },
-  Grep: { icon: <Search size={14} />, label: "reqChat.tool.grep", arg: "pattern" },
-  Glob: { icon: <FileSearch size={14} />, label: "reqChat.tool.glob", arg: "pattern" },
-  Task: { icon: <Bot size={14} />, label: "reqChat.tool.task", arg: "description" },
-  WebFetch: { icon: <Globe size={14} />, label: "reqChat.tool.webFetch", arg: "url" },
-  WebSearch: { icon: <Globe size={14} />, label: "reqChat.tool.webSearch", arg: "query" },
-  AskUserQuestion: { icon: <CircleHelp size={14} />, label: "reqChat.tool.ask", arg: "question" },
-  ExitPlanMode: { icon: <Check size={14} />, label: "reqChat.tool.exitPlan", arg: "plan" },
-};
-
-export function toolMeta(name?: string) {
-  const m = TOOL_META[name || ""];
-  return m
-    ? { icon: m.icon, label: i18n.t(m.label), arg: m.arg }
-    : { icon: <Wrench size={14} />, label: name || i18n.t("reqChat.tool.fallback"), arg: undefined };
-}
-
-/** 从工具入参 JSON 里挑人话字段（命令/文件路径/描述…），截断 JSON 退回首行 */
-export function toolArg(name: string | undefined, input: string): string {
-  try {
-    const obj = JSON.parse(input || "{}");
-    // AskUserQuestion 的 questions 是「JSON 字符串套数组」，取首个问题的正文
-    if (name === "AskUserQuestion") {
-      const q = typeof obj.questions === "string" ? JSON.parse(obj.questions) : obj.questions;
-      const first = Array.isArray(q) ? q[0]?.question : "";
-      if (typeof first === "string" && first) return first;
-    }
-    const arg = TOOL_META[name || ""]?.arg;
-    if (arg) {
-      const v = obj[arg];
-      if (typeof v === "string" && v) return v;
-    }
-  } catch {
-    /* 截断过的坏 JSON */
-  }
-  return (input || "").split("\n")[0];
-}
 
 /** AskUserQuestion 的入参 → 可点选项（CLI 用 label/description，文本提问块用 label/desc）。 */
 function toolAsk(input: string): AskQuestion | null {
@@ -586,50 +471,6 @@ function pendingAsk(evts: any[], tid: string): AskQuestion | null {
     return toolAsk(e.input || "");
   }
   return null;
-}
-
-/** 官方 demo 同款动作行：灰底圆角 + 类型图标 + 等宽参数 */
-export function actionRow(icon: React.ReactNode, text: string, tone?: "ok" | "err", label?: string) {
-  return (
-    <div className={`tc-action${tone ? ` ${tone}` : ""}`}>
-      <span className="tc-action-ico">{icon}</span>
-      {label && <span className="tc-action-label">{label}</span>}
-      <code>{text}</code>
-    </div>
-  );
-}
-
-/** 思考正文块：左侧细竖线（官方 demo「深度思考」样式） */
-export function thinkBlock(text: string) {
-  return <div className="tc-think-block">{text}</div>;
-}
-
-/** 思考链展开态：活跃末节点自动展开，用户点过的节点以手动选择为准。
- *  state（manual）必须挂在组件顶部无条件调用；expandedKeys 渲染期纯计算，
- *  避免在渲染路径里 setState（ThoughtChain 受控模式会告警）。 */
-export function chainExpandedKeys(manual: Record<string, boolean>, lastKey?: string): string[] {
-  const keys = Object.entries(manual)
-    .filter(([, v]) => v)
-    .map(([k]) => k);
-  if (lastKey && manual[lastKey] === undefined) keys.push(lastKey);
-  return keys;
-}
-
-export function chainExpandSetter(
-  setManual: React.Dispatch<React.SetStateAction<Record<string, boolean>>>,
-  prevKeys: string[],
-) {
-  return (keys: string[]) =>
-    // ThoughtChain 在自家 state updater 里回调 onExpand，同步写父组件 state 会触发
-    // 「渲染过程中更新其他组件」告警；丢到微任务里等本次渲染结束再写
-    queueMicrotask(() =>
-      setManual((m) => {
-        const next = { ...m };
-        keys.filter((k) => !prevKeys.includes(k)).forEach((k) => (next[k] = true));
-        prevKeys.filter((k) => !keys.includes(k)).forEach((k) => (next[k] = false));
-        return next;
-      }),
-    );
 }
 
 export type SubItem = {
@@ -1975,7 +1816,7 @@ export default function RequirementChat() {
         `/api/requirements/${reqId}/run`,
         { method: "POST", body: JSON.stringify({ environment_name: qaEnv || null }) },
       );
-      toast.success(t("qa.req.started", { n: r.case_count }));
+      toast.success(t("qa.req.started", { n: r.case_count, count: r.case_count }));
       setQaOpen(false);
       loadQa();
     } catch (e: any) {
@@ -2587,6 +2428,18 @@ export default function RequirementChat() {
     }
   };
 
+  /** 下载需求文档原文件（带鉴权 blob 下载）。 */
+  const downloadDoc = async (doc: any) => {
+    try {
+      await downloadApiFile(
+        `/api/requirements/${reqId}/docs/${doc.id}/download`,
+        doc.filename,
+      );
+    } catch (e: any) {
+      toast.error(t("common.actionFailed"), e?.message || String(e));
+    }
+  };
+
   /** 删除需求文档版本；删的是当前预览就一并收起。 */
   const deleteDoc = async (doc: any) => {
     const ok = await confirm({
@@ -2747,7 +2600,7 @@ export default function RequirementChat() {
     previewFinalizeBlock === "running"
       ? t("reqChat.planReviewRunningHint")
       : previewFinalizeBlock
-        ? t("reqChat.planReviewBlockedHint", { n: previewFinalizeBlock.blockers })
+        ? t("reqChat.planReviewBlockedHint", { n: previewFinalizeBlock.blockers, count: previewFinalizeBlock.blockers })
         : null;
 
   const doFinalizePlan = async (v: any) => {
@@ -2769,7 +2622,7 @@ export default function RequirementChat() {
       return;
     }
     if (latest?.status === "done" && (latest.blockers || 0) > 0) {
-      toast.error(t("reqChat.planReviewBlockedHint", { n: latest.blockers || 0 }));
+      toast.error(t("reqChat.planReviewBlockedHint", { n: latest.blockers || 0, count: latest.blockers || 0 }));
       return;
     }
     if (!latest || latest.status !== "done") {
@@ -3017,12 +2870,12 @@ export default function RequirementChat() {
         <div className="rc-main-head">
           <div className="rc-main-title">
             <span>{t("reqChat.convTitle")}</span>
-            <span className="mono" style={{ fontSize: 13, color: "var(--muted)" }}>
+            <span className="mono" style={{ fontSize: "0.8125rem", color: "var(--muted)" }}>
               {req.code}
             </span>
             <Badge tone={st?.[0] ?? "neutral"}>{st ? t(st[1]) : req.status}</Badge>
           </div>
-          <div className="ml-auto flex items-center gap-3 text-[13px]">
+          <div className="ml-auto flex items-center gap-3 text-[0.8125rem]">
             <Link to="/reqs" className="text-primary hover:underline">
               {t("reqChat.backToPool")}
             </Link>
@@ -3081,7 +2934,7 @@ export default function RequirementChat() {
                 <div className="flex flex-col gap-1.5">
                   <span className="px-1 text-sm font-medium text-foreground">{t("reqChat.fProject")}</span>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/5 px-2 py-0.5 text-[11.5px]">
+                    <span className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/5 px-2 py-0.5 text-[0.6875rem]">
                       {mainSystemName}
                       <span className="text-primary">{t("reqChat.repoMain")}</span>
                     </span>
@@ -3096,7 +2949,7 @@ export default function RequirementChat() {
                               cur.includes(s.id) ? cur.filter((x) => x !== s.id) : [...cur, s.id],
                             )
                           }
-                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] transition-colors ${
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[0.6875rem] transition-colors ${
                             on
                               ? "border-primary bg-primary/10 text-primary"
                               : "border-border bg-card text-muted-foreground hover:border-primary/50"
@@ -3145,7 +2998,7 @@ export default function RequirementChat() {
                     {reqSystems.map((s) => (
                       <span
                         key={s.id}
-                        className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[11.5px]"
+                        className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[0.6875rem]"
                       >
                         {s.name}
                         {s.id === req.system_id && (
@@ -3159,7 +3012,11 @@ export default function RequirementChat() {
                 <div><dt>{t("reqChat.fProposer")}</dt><dd>{req.proposer_name || "—"}</dd></div>
                 <div>
                   <dt>{t("reqChat.fCreated")}</dt>
-                  <dd><span className="mono">{(req.created_at || "").slice(0, 19)}</span></dd>
+                  <dd>
+                    <span className="mono" title={timeTitle(req.created_at)}>
+                      {fmtTime(req.created_at)}
+                    </span>
+                  </dd>
                 </div>
               </dl>
             )}
@@ -3397,6 +3254,12 @@ export default function RequirementChat() {
                   ))}
                 </div>
               )}
+              {permMode === "bypassPermissions" && (
+                <div className="rc-perm-warning" role="alert">
+                  <TriangleAlert size={13} aria-hidden="true" />
+                  <span>{t("reqChat.bypassBanner")}</span>
+                </div>
+              )}
               {hostAsk && writable && chatMode === "plan" && (
                 <div className="rc-host-tip">
                   <EgmMark size={12} />
@@ -3557,7 +3420,16 @@ export default function RequirementChat() {
                           key={m}
                           type="button"
                           className={permMode === m ? "on" : ""}
-                          onClick={() => {
+                          onClick={async () => {
+                            if (m === "bypassPermissions" && permMode !== "bypassPermissions") {
+                              const ok = await confirm({
+                                title: t("reqChat.bypassConfirmTitle"),
+                                description: t("reqChat.bypassConfirmDesc"),
+                                confirmText: t("reqChat.bypassConfirmOk"),
+                                danger: true,
+                              });
+                              if (!ok) return;
+                            }
                             setPermMode(m);
                             localStorage.setItem("vega.permMode", m);
                           }}
@@ -3716,6 +3588,7 @@ export default function RequirementChat() {
 
       {dockOpen && (
         <>
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- 可聚焦 separator 按 ARIA 规范支持方向键调整宽度 */}
       <div
         className={`rc-split${dragging ? " on" : ""}`}
         role="separator"
@@ -3762,11 +3635,33 @@ export default function RequirementChat() {
                       <div
                         key={d.id}
                         className={`rc-file${previewDoc?.id === d.id ? " on" : ""}`}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`${t("reqChat.clickPreview")}：${d.filename}`}
                         onClick={() => setPreview({ type: "doc", data: d })}
+                        onKeyDown={(e) => {
+                          if (e.target !== e.currentTarget) return;
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setPreview({ type: "doc", data: d });
+                          }
+                        }}
                         title={t("reqChat.clickPreview")}
                       >
                         <span className="rc-file-name">{d.is_final && <span className="ver-final">🎯 </span>}{d.filename}</span>
                         <span className="rc-file-ver">v{d.version}</span>
+                        <button
+                          type="button"
+                          className="shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:text-primary"
+                          title={t("reqChat.downloadDoc")}
+                          aria-label={`${t("reqChat.downloadDoc")} ${d.filename}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void downloadDoc(d);
+                          }}
+                        >
+                          <Download size={13} />
+                        </button>
                         {canDeleteDoc && (
                           <button
                             type="button"
@@ -3791,12 +3686,19 @@ export default function RequirementChat() {
                     {planVers.map((v) => (
                       <div
                         key={v.id}
+                        role="button"
+                        tabIndex={0}
                         className={`rc-file${previewPlan?.id === v.id ? " on" : ""}`}
                         onClick={() => setPreview({ type: "plan", data: v })}
+                        onKeyDown={(e) => {
+                          if (e.key !== "Enter" && e.key !== " ") return;
+                          e.preventDefault();
+                          setPreview({ type: "plan", data: v });
+                        }}
                         title={t("reqChat.clickPreview")}
                       >
                         <span className="rc-file-name">{v.is_final && <span className="ver-final">🎯 </span>}{t("reqChat.planSnapshot")}</span>
-                        <span className="rc-file-ver">v{v.version} · {(v.created_at || "").slice(5, 10)}</span>
+                        <span className="rc-file-ver" title={timeTitle(v.created_at)}>v{v.version} · {fmtTime(v.created_at)}</span>
                       </div>
                     ))}
                   </>
@@ -3804,7 +3706,17 @@ export default function RequirementChat() {
               </div>
               )}
 
-            <div className={`rc-preview${previewFull ? " full" : ""}`}>
+            <div
+              className={`rc-preview${previewFull ? " full" : ""}`}
+              role={previewFull ? "dialog" : undefined}
+              aria-modal={previewFull ? true : undefined}
+              aria-label={
+                previewFull
+                  ? previewDoc?.filename || t("reqChat.planSnapshot")
+                  : undefined
+              }
+              tabIndex={previewFull ? -1 : undefined}
+            >
               {previewDoc ? (
                 <>
                   <div className="rc-preview-head">
@@ -3909,7 +3821,7 @@ export default function RequirementChat() {
                             const heads = planBodyRef.current?.querySelectorAll("h2");
                             heads?.[i]?.scrollIntoView({ behavior: "smooth", block: "start" });
                           }}
-                          className="max-w-[180px] truncate rounded-full border border-border bg-card px-2.5 py-1 text-[11.5px] text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+                          className="max-w-[180px] truncate rounded-full border border-border bg-card px-2.5 py-1 text-[0.6875rem] text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
                         >
                           {h}
                         </button>
@@ -3925,7 +3837,7 @@ export default function RequirementChat() {
                         </Badge>
                       ))}
                       {canChat && sendMode === "plan" && !previewPlan.is_final && (
-                        <span className="ml-auto text-[11.5px] text-muted-foreground">
+                        <span className="ml-auto text-[0.6875rem] text-muted-foreground">
                           {taskSystemCount > 0
                             ? t("reqChat.tasksToCreate", { n: taskSystemCount })
                             : t("reqChat.planAllNoChange")}
@@ -4021,6 +3933,9 @@ export default function RequirementChat() {
                               <span className="muted">
                                 {t("reqChat.planReviewMore", {
                                   n:
+                                    (previewReview.blockers || 0) -
+                                    previewBlockerTitles.length,
+                                  count:
                                     (previewReview.blockers || 0) -
                                     previewBlockerTitles.length,
                                 })}
@@ -4186,7 +4101,7 @@ export default function RequirementChat() {
                       })}
                     </ul>
                   ) : (
-                    <div className="muted" style={{ fontSize: 12 }}>
+                    <div className="muted" style={{ fontSize: "0.75rem" }}>
                       {t("reqChat.bugFeedbackEmpty")}
                     </div>
                   )}
@@ -4243,10 +4158,7 @@ export default function RequirementChat() {
                   <ul className="rc-qa-runs">
                     {qaRuns.map((r) => {
                       // run 成功只代表跑完了；有用例失败时卡片上要显示失败
-                      const [tone, label] =
-                        r.status === "succeeded" && r.failed > 0
-                          ? (["danger", "qa.status.failed"] as [BadgeTone, MsgKey])
-                          : QA_RUN_ST[r.status] ?? (["neutral", "qa.status.draft"] as [BadgeTone, MsgKey]);
+                      const runFailed = r.status === "succeeded" && r.failed > 0;
                       const failed = r.failed > 0 || r.status === "failed";
                       return (
                         <li key={r.run_id}>
@@ -4257,7 +4169,11 @@ export default function RequirementChat() {
                               </span>
                               <span className="flex items-center gap-1">
                                 <TriggerBadge trigger={r.trigger || ""} />
-                                <Badge tone={tone}>{t(label as MsgKey)}</Badge>
+                                {runFailed ? (
+                                  <Badge tone="danger">{t("qa.status.failed")}</Badge>
+                                ) : (
+                                  <RunStatusBadge status={r.status} />
+                                )}
                               </span>
                             </span>
                             <span className="rc-qa-run-meta">
@@ -4270,7 +4186,7 @@ export default function RequirementChat() {
                               <span>{fmtQaTime(r.created_at)}</span>
                             </span>
                           </Link>
-                          <div className="mt-1 flex flex-wrap items-center gap-3 pl-0.5 text-[11px]">
+                          <div className="mt-1 flex flex-wrap items-center gap-3 pl-0.5 text-[0.6875rem]">
                             <Link to={`/qa/tasks/${r.task_id}`} className="text-primary hover:underline">
                               {t("qa.req.taskLink")}
                             </Link>
@@ -4301,7 +4217,7 @@ export default function RequirementChat() {
                   <div className="muted">{t("qa.req.none")}</div>
                 )}
                 {qaAi && qaAi.status === "done" && (qaAi.summary || qaAi.diagnoses.length > 0) && (
-                  <div className="mt-2 rounded-lg border border-border bg-muted/40 p-2 text-[12px]">
+                  <div className="mt-2 rounded-lg border border-border bg-muted/40 p-2 text-[0.75rem]">
                     <div className="mb-1 flex flex-wrap items-center gap-1.5 font-medium text-foreground">
                       {t("qa.req.aiTitle")}
                       {qaAi.verdict && (
@@ -4319,7 +4235,7 @@ export default function RequirementChat() {
                       )}
                       <Link
                         to={`/qa/executions/${qaAi.batch_id}`}
-                        className="ml-auto text-[11px] font-normal text-primary hover:underline"
+                        className="ml-auto text-[0.6875rem] font-normal text-primary hover:underline"
                       >
                         {t("qa.req.detail")}
                       </Link>
@@ -4334,7 +4250,7 @@ export default function RequirementChat() {
                   </div>
                 )}
                 {qaAi && qaAi.status === "pending" && (
-                  <div className="mt-2 text-[12px] text-muted-foreground">{t("qa.req.aiPending")}</div>
+                  <div className="mt-2 text-[0.75rem] text-muted-foreground">{t("qa.req.aiPending")}</div>
                 )}
                 <div className="rc-qa-actions">
                   <Button
@@ -4353,7 +4269,7 @@ export default function RequirementChat() {
                   </Link>
                 </div>
                 {req.status !== "online" && (
-                  <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                  <div className="muted" style={{ fontSize: "0.75rem", marginTop: 4 }}>
                     {t("qa.req.notOnline")}
                   </div>
                 )}
@@ -4461,9 +4377,11 @@ export default function RequirementChat() {
                       {!!r.blockers && (
                         <Badge tone="danger">{t("reqChat.blockersTag", { n: r.blockers })}</Badge>
                       )}
-                      <span style={{ fontSize: 12, opacity: 0.6 }}>{r.created_at}</span>
+                      <span style={{ fontSize: "0.75rem", opacity: 0.6 }} title={timeTitle(r.created_at)}>
+                        {fmtTime(r.created_at)}
+                      </span>
                       {running && elapsed != null ? (
-                        <span style={{ fontSize: 12, opacity: 0.6 }}>
+                        <span style={{ fontSize: "0.75rem", opacity: 0.6 }}>
                           {t("reqChat.reviewElapsedDur", { dur: fmtDuration(elapsed) })}
                         </span>
                       ) : null}

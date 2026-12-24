@@ -7,12 +7,14 @@ export default function MiniTable<T extends object>({
   columns,
   rowKey,
   rowHeight = 36,
+  loading = false,
   emptyText,
 }: {
   data: T[];
   columns: TableColumn<T>[];
   rowKey: keyof T | ((row: T) => string | number);
   rowHeight?: number;
+  loading?: boolean;
   emptyText?: ReactNode;
 }) {
   const getRowId =
@@ -26,6 +28,7 @@ export default function MiniTable<T extends object>({
       getRowId={getRowId}
       rowHeight={rowHeight}
       height={44 + rowHeight * Math.min(Math.max(data.length, 1), 10)}
+      loading={loading}
       emptyState={emptyText}
       className="rounded-lg bg-card"
     />

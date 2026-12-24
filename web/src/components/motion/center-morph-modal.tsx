@@ -2,6 +2,7 @@
 // beui.dev/components/motion/center-morph-modal
 
 import { X } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   cloneElement,
@@ -23,6 +24,8 @@ import { EASE_OUT } from "@/lib/ease";
 import { useFocusTrap } from "@/lib/hooks/use-focus-trap";
 import { PresenceGate } from "@/lib/presence-gate";
 import { cn } from "@/lib/utils";
+import { confirmDiscard } from "../../lib/dirty";
+import { lockBodyScroll } from "@/lib/scrollLock";
 
 type CenterMorphModalContextValue = {
   open: boolean;
@@ -49,6 +52,8 @@ export interface CenterMorphModalProps {
   /** Initial state when used uncontrolled. */
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** 关闭前若为 true，先确认是否放弃未保存的修改。 */
+  dirty?: boolean;
 }
 
 /**
@@ -60,6 +65,7 @@ export function CenterMorphModal({
   open: controlledOpen,
   defaultOpen = false,
   onOpenChange,
+  dirty = false,
 }: CenterMorphModalProps) {
   const id = useId();
   const [internalOpen, setInternalOpen] = useState(defaultOpen);
@@ -70,14 +76,25 @@ export function CenterMorphModal({
   // 父组件渲染都换身份，Content 的聚焦 effect 随之重跑，把焦点从弹层内的输入框抢走
   // （多选框因此每选一项就收起）。用 ref 保持最新回调，让 context 只随 open 变化。
   const onOpenChangeRef = useRef(onOpenChange);
+  const dirtyRef = useRef(dirty);
   useEffect(() => {
     onOpenChangeRef.current = onOpenChange;
+    dirtyRef.current = dirty;
   });
 
   const setOpen = useCallback(
     (next: boolean) => {
-      if (!controlled) setInternalOpen(next);
-      onOpenChangeRef.current?.(next);
+      const apply = () => {
+        if (!controlled) setInternalOpen(next);
+        onOpenChangeRef.current?.(next);
+      };
+      if (!next && dirtyRef.current) {
+        void confirmDiscard().then((ok) => {
+          if (ok) apply();
+        });
+        return;
+      }
+      apply();
     },
     [controlled],
   );
@@ -187,12 +204,13 @@ export function CenterMorphModalContent({
   ariaDescribedBy,
   dismissible = true,
   showCloseButton = true,
-  closeButtonLabel = "Close modal",
+  closeButtonLabel,
   className,
   backdropClassName,
   style,
 }: CenterMorphModalContentProps) {
   const context = useCenterMorphModalContext("CenterMorphModalContent");
+  const { t } = useTranslation();
   const reduce = useReducedMotion() ?? false;
   const [mounted, setMounted] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -209,13 +227,7 @@ export function CenterMorphModalContent({
 
   useEffect(() => {
     if (!context.open) return;
-
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-
-    return () => {
-      document.body.style.overflow = previousOverflow;
-    };
+    return lockBodyScroll();
   }, [context.open]);
 
   if (!mounted) return null;
@@ -228,7 +240,7 @@ export function CenterMorphModalContent({
             <>
               <motion.button
                 type="button"
-                aria-label="Dismiss modal"
+                aria-label={t("common.close")}
                 tabIndex={-1}
                 disabled={!dismissible}
                 initial={{ opacity: 0 }}
@@ -241,7 +253,7 @@ export function CenterMorphModalContent({
                 }}
                 onClick={() => context.setOpen(false)}
                 className={cn(
-                  "pointer-events-auto fixed inset-0 z-[100] h-full w-full cursor-default bg-background/10 backdrop-blur-sm",
+                  "pointer-events-auto fixed inset-0 z-[var(--z-modal)] h-full w-full cursor-default bg-background/10 backdrop-blur-sm",
                   backdropClassName,
                 )}
               />
@@ -251,7 +263,7 @@ export function CenterMorphModalContent({
                   events, so it carries `inert` alone. */}
               <div
                 inert={!isPresent}
-                className="pointer-events-none fixed inset-4 z-[100] flex items-center justify-center overflow-y-auto drop-shadow-2xl"
+                className="pointer-events-none fixed inset-4 z-[var(--z-modal)] flex items-center justify-center overflow-y-auto drop-shadow-2xl"
               >
                 {/* Drop-shadow reads the clipped child's alpha, so depth follows the
                     unfolding silhouette without introducing another panel layer. */}
@@ -301,7 +313,7 @@ export function CenterMorphModalContent({
                     {showCloseButton ? (
                       <motion.button
                         type="button"
-                        aria-label={closeButtonLabel}
+                        aria-label={closeButtonLabel ?? t("common.close")}
                         onClick={() => context.setOpen(false)}
                         initial={
                           reduce
@@ -319,7 +331,7 @@ export function CenterMorphModalContent({
                           duration: reduce ? 0.12 : 0.2,
                           ease: EASE_OUT,
                         }}
-                        className="absolute right-4 top-4 inline-flex h-8 w-8 items-center justify-center rounded-full bg-foreground/[0.05] text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="absolute right-4 top-4 inline-flex h-8 w-8 items-center justify-center rounded-full bg-foreground/[0.05] text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset"
                       >
                         <X className="h-4 w-4" aria-hidden="true" />
                       </motion.button>

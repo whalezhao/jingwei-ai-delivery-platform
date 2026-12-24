@@ -1,21 +1,24 @@
 import { useCallback, useEffect, useState } from "react";
-import { Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { MoreHorizontal, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api, isAdmin } from "../api";
 import ErrorState from "../ui/ErrorState";
-import type { MsgKey } from "../i18n";
+import InlineError from "../ui/InlineError";
+import EmptyState from "../ui/EmptyState";
 import { useGroup } from "../group";
+import { ROLES, roleLabel } from "../lib/roles";
 import { useAmEnabled } from "../am";
 import Page from "../Page";
 import PersonAvatar from "../components/PersonAvatar";
 import AvatarPicker from "../components/AvatarPicker";
 import DataTable, { type DataTableColumn } from "../ui/DataTable";
-import Badge, { type BadgeTone } from "../ui/Badge";
+import Badge from "../ui/Badge";
 import EffortSelect from "../ui/EffortSelect";
 import AutoCompactSelect, { useAutoCompactHint } from "../ui/AutoCompactSelect";
 import { confirm } from "../ui/confirm";
-import { Field, useForm } from "../ui/form";
+import { EMAIL_PATTERN, Field, URL_PATTERN, useForm } from "../ui/form";
 import { toast } from "../ui/toast";
+import { TableMenu, type TableMenuItem } from "../components/motion/table/table-menu";
 import { Button } from "../components/motion/button/index";
 import {
   CenterMorphModal,
@@ -51,21 +54,6 @@ interface Person {
   has_am_key: boolean;
   roles: string[];
 }
-
-// 研发体系角色：product 认领未定稿需求并写需求，dev 定稿后接管做方案与开发；
-// 其余三个目前只用于标识与展示，不参与认领门禁
-const ROLES: { value: string; label: MsgKey; tone: BadgeTone }[] = [
-  { value: "project_lead", label: "people.role.projectLead", tone: "violet" },
-  { value: "pm", label: "people.role.pm", tone: "info" },
-  { value: "product", label: "people.role.product", tone: "info" },
-  { value: "tech_lead", label: "people.role.techLead", tone: "violet" },
-  { value: "dev", label: "people.role.dev", tone: "success" },
-  { value: "qa", label: "people.role.qa", tone: "warning" },
-];
-
-const ROLE_LABEL: Record<string, MsgKey> = Object.fromEntries(
-  ROLES.map((r) => [r.value, r.label]),
-);
 
 const empty = {
   name: "",
@@ -108,15 +96,28 @@ export default function People() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [accError, setAccError] = useState<string | null>(null);
+  const [accountsError, setAccountsError] = useState<string | null>(null);
+  const [accountsLoading, setAccountsLoading] = useState(false);
 
-  const loadAccounts = (pid: number) =>
-    api<any[]>(`/api/people/${pid}/gitlab-accounts`)
-      .then(setAccounts)
-      .catch(() => setAccounts([]));
+  const loadAccounts = async (pid: number) => {
+    setAccountsLoading(true);
+    setAccountsError(null);
+    try {
+      setAccounts(await api<any[]>(`/api/people/${pid}/gitlab-accounts`));
+    } catch (e: any) {
+      setAccounts([]);
+      setAccountsError(e?.message || t("common.loadFailed"));
+    } finally {
+      setAccountsLoading(false);
+    }
+  };
 
   const addAccount = async () => {
     if (!editing?.id || !accBase.trim() || !accToken.trim()) return;
     setAccBusy(true);
+    setAccError(null);
     try {
       await api(`/api/people/${editing.id}/gitlab-accounts`, {
         method: "POST",
@@ -129,26 +130,37 @@ export default function People() {
       setAccToken("");
       await loadAccounts(editing.id);
     } catch (e: any) {
-      toast.error(e.message);
+      setAccError(e?.message || t("common.saveFailed"));
     } finally {
       setAccBusy(false);
     }
   };
 
-  const delAccount = async (aid: number) => {
+  const delAccount = async (acc: any) => {
     if (!editing?.id) return;
+    const ok = await confirm({
+      title: t("people.deleteAccountConfirm", { name: acc.username }),
+      description: t("people.deleteAccountDesc"),
+      confirmText: t("common.delete"),
+      danger: true,
+    });
+    if (!ok) return;
+    setAccError(null);
+    setAccBusy(true);
     try {
-      await api(`/api/people/${editing.id}/gitlab-accounts/${aid}`, {
+      await api(`/api/people/${editing.id}/gitlab-accounts/${acc.id}`, {
         method: "DELETE",
       });
+      toast.success(t("common.deleted"));
       await loadAccounts(editing.id);
     } catch (e: any) {
-      toast.error(e.message);
+      setAccError(e?.message || t("common.deleteFailed"));
+    } finally {
+      setAccBusy(false);
     }
   };
 
   const load = useCallback(async () => {
-    setLoading(true);
     try {
       setRows(
         await api<Person[]>(`/api/people${groupId ? `?group_id=${groupId}` : ""}`),
@@ -165,6 +177,10 @@ export default function People() {
   }, [load]);
 
   const open = (p?: Person) => {
+    setSaveError(null);
+    setAccError(null);
+    setAccountsError(null);
+    setAccounts([]);
     setEditing(p ?? ({ id: 0 } as Person));
     form.reset({
       name: p?.name ?? "",
@@ -184,15 +200,31 @@ export default function People() {
     });
     setAccBase("");
     setAccToken("");
-    if (p) loadAccounts(p.id);
-    else setAccounts([]);
+    if (p) void loadAccounts(p.id);
   };
 
   const save = async () => {
     if (saving) return;
+    setSaveError(null);
     if (
       !form.validate({
         name: { required: true, message: t("common.required") },
+        ...(isAdmin() && !editing?.id
+          ? {
+              password: {
+                required: true,
+                message: t("people.passwordRequired"),
+              },
+            }
+          : {}),
+        gitlab_email: {
+          pattern: EMAIL_PATTERN,
+          message: t("profileModal.emailInvalid"),
+        },
+        llm_base_url: {
+          pattern: URL_PATTERN,
+          message: t("profileModal.urlInvalid"),
+        },
       })
     )
       return;
@@ -228,7 +260,7 @@ export default function People() {
         window.dispatchEvent(new Event("vega-me-updated"));
       load();
     } catch (e: any) {
-      toast.error(e.message);
+      setSaveError(e?.message || t("common.saveFailed"));
     } finally {
       setSaving(false);
     }
@@ -236,16 +268,18 @@ export default function People() {
 
   const remove = async (row: Person) => {
     const ok = await confirm({
-      title: t("people.deleteConfirm"),
+      title: t("people.deleteConfirm", { name: row.name }),
+      description: t("people.deleteDesc"),
       confirmText: t("common.delete"),
       danger: true,
     });
     if (!ok) return;
     try {
       await api(`/api/people/${row.id}`, { method: "DELETE" });
+      toast.success(t("common.deleted"));
       load();
     } catch (e: any) {
-      toast.error(e.message);
+      toast.error(t("common.deleteFailed"), e.message);
     }
   };
 
@@ -263,6 +297,7 @@ export default function People() {
       title: t("people.colName"),
       dataIndex: "name",
       width: 200,
+      sortable: true,
       render: (v, r) => (
         <span className="flex min-w-0 items-center gap-2">
           <PersonAvatar name={v} avatar={r.avatar} size={24} />
@@ -275,21 +310,23 @@ export default function People() {
       title: t("people.colUsername"),
       dataIndex: "username",
       width: 105,
-      render: (v) => <span className="font-mono text-[12px]">{v || "—"}</span>,
+      sortable: true,
+      render: (v) => <span className="font-mono text-[0.75rem]">{v || "—"}</span>,
     },
     {
       title: t("people.colGitlab"),
       dataIndex: "gitlab_username",
       width: 105,
-      render: (v) => <span className="font-mono text-[12px]">{v}</span>,
+      sortable: true,
+      render: (v) => <span className="font-mono text-[0.75rem]">{v}</span>,
     },
-    { title: t("people.colEmail"), dataIndex: "gitlab_email", width: 145 },
+    { title: t("people.colEmail"), dataIndex: "gitlab_email", width: 145, sortable: true },
     {
       title: t("people.colOcto"),
       dataIndex: "octo_uid",
       width: 95,
       render: (v) =>
-        v ? <span className="font-mono text-[12px]">{v}</span> : (
+        v ? <span className="font-mono text-[0.75rem]">{v}</span> : (
           <Badge>{t("people.unbound")}</Badge>
         ),
     },
@@ -307,7 +344,7 @@ export default function People() {
       render: (v: string[]) => {
         const list = v || [];
         if (!list.length) return <Badge>{t("people.notSet")}</Badge>;
-        const label = (x: string) => (ROLE_LABEL[x] ? t(ROLE_LABEL[x]) : x);
+        const label = (x: string) => roleLabel(t, x);
         return (
           <span className="flex flex-wrap items-center gap-1">
             {list.map((x) => (
@@ -326,31 +363,34 @@ export default function People() {
     },
     {
       title: t("common.actions"),
-      width: 80,
-      render: (_, r) => (
-        <div className="flex items-center gap-1">
-          {(isAdmin() || String(r.id) === vegaMe) && (
-            <button
-              type="button"
-              onClick={() => open(r)}
-              aria-label={t("common.edit")}
-              className="grid size-7 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            >
-              <Pencil className="size-3.5" />
-            </button>
-          )}
-          {isAdmin() ? (
-            <button
-              type="button"
-              onClick={() => remove(r)}
-              aria-label={t("common.delete")}
-              className="grid size-7 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
-            >
-              <Trash2 className="size-3.5" />
-            </button>
-          ) : null}
-        </div>
-      ),
+      width: 72,
+      render: (_, r) => {
+        const items: TableMenuItem[] = [];
+        if (isAdmin() || String(r.id) === vegaMe) {
+          items.push({
+            label: t("common.edit"),
+            icon: <Pencil />,
+            onSelect: () => open(r),
+          });
+        }
+        if (isAdmin()) {
+          items.push({
+            label: t("common.delete"),
+            icon: <Trash2 />,
+            destructive: true,
+            onSelect: () => void remove(r),
+          });
+        }
+        if (!items.length) return <span className="text-muted-foreground">—</span>;
+        return (
+          <TableMenu
+            ariaLabel={t("common.more")}
+            trigger={<MoreHorizontal className="size-4" />}
+            triggerClassName="inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            items={items}
+          />
+        );
+      },
     },
   ];
 
@@ -372,7 +412,7 @@ export default function People() {
         onChange={setKeyword}
         placeholder={t("people.searchPlaceholder")}
         leftIcon={<Search />}
-        classNames={{ field: "rounded-lg" }}
+        compact
         className="mb-3 max-w-sm"
       />
 
@@ -384,7 +424,25 @@ export default function People() {
           dataSource={shown}
           columns={columns}
           loading={loading}
-          emptyText={t("common.noData")}
+          resetPageKey={keyword}
+          emptyText={
+            term ? (
+              <EmptyState title={t("common.noResults")} />
+            ) : (
+              <EmptyState
+                title={t("emptyStates.people.title")}
+                description={t("emptyStates.people.description")}
+                action={
+                  isAdmin() ? (
+                    <Button size="sm" className="rounded-lg" onClick={() => open()}>
+                      <Plus className="size-3.5" />
+                      {t("people.new")}
+                    </Button>
+                  ) : undefined
+                }
+              />
+            )
+          }
         />
       )}
 
@@ -400,7 +458,13 @@ export default function People() {
           }
           className="max-w-[680px]"
         >
-          <div className="flex max-h-[82vh] flex-col">
+          <form
+            className="flex max-h-[82vh] flex-col"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void save();
+            }}
+          >
             <h2 className="m-0 px-6 pb-1 pt-5 text-lg font-semibold tracking-[-0.01em] text-foreground">
               {editing?.id ? t("people.editTitle") : t("people.createTitle")}
             </h2>
@@ -415,7 +479,14 @@ export default function People() {
                 label={t("people.name")}
                 value={form.values.name}
                 onChange={(v) => form.set("name", v)}
+                onBlur={() =>
+                  form.validateField("name", {
+                    required: true,
+                    message: t("common.required"),
+                  })
+                }
                 error={form.errors.name}
+                autoFocus
                 classNames={{ field: "rounded-lg" }}
               />
               <Field label={t("people.username")} tip={t("people.usernameTooltip")}>
@@ -432,6 +503,16 @@ export default function People() {
                   tip={t("people.gitlabAccountsTooltip")}
                 >
                   <div className="flex flex-col gap-2">
+                    {accountsLoading ? (
+                      <span className="text-xs text-muted-foreground">{t("common.loading")}</span>
+                    ) : null}
+                    {accountsError ? (
+                      <InlineError
+                        message={accountsError}
+                        onRetry={() => void loadAccounts(editing!.id)}
+                      />
+                    ) : null}
+                    {accError ? <InlineError message={accError} /> : null}
                     {accounts.map((a) => (
                       <div
                         key={a.id}
@@ -441,15 +522,15 @@ export default function People() {
                           {a.username}
                         </Badge>
                         <span
-                          className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground"
+                          className="min-w-0 flex-1 truncate font-mono text-[0.6875rem] text-muted-foreground"
                           title={a.base_url}
                         >
                           {a.base_url}
                         </span>
                         <button
                           type="button"
-                          onClick={() => delAccount(a.id)}
-                          disabled={!canManageGitlab}
+                          onClick={() => void delAccount(a)}
+                          disabled={!canManageGitlab || accBusy}
                           className="shrink-0 text-xs text-destructive hover:underline"
                         >
                           {t("common.delete")}
@@ -475,7 +556,7 @@ export default function People() {
                       <Button
                         variant="outline"
                         size="sm"
-                        className="rounded-lg"
+                        className="h-9 rounded-lg px-4 text-[0.8125rem]"
                         onClick={addAccount}
                         disabled={accBusy || !canManageGitlab}
                       >
@@ -496,9 +577,17 @@ export default function People() {
                 classNames={{ field: "rounded-lg" }}
               />
               <Input
+                type="email"
                 label={t("people.gitlabEmail")}
                 value={form.values.gitlab_email}
                 onChange={(v) => form.set("gitlab_email", v)}
+                onBlur={() =>
+                  form.validateField("gitlab_email", {
+                    pattern: EMAIL_PATTERN,
+                    message: t("profileModal.emailInvalid"),
+                  })
+                }
+                error={form.errors.gitlab_email}
                 classNames={{ field: "rounded-lg" }}
               />
               {/* 非管理员改自己不能重置密码：走顶栏「个人设置」里的修改密码（校验旧密码） */}
@@ -512,6 +601,10 @@ export default function People() {
                   }
                   value={form.values.password}
                   onChange={(v) => form.set("password", v)}
+                  error={form.errors.password}
+                  placeholder={
+                    !editing?.id ? t("people.passwordPlaceholder") : undefined
+                  }
                   classNames={{ field: "rounded-lg" }}
                 />
               ) : null}
@@ -558,9 +651,17 @@ export default function People() {
                 </MultiSelect>
               </Field>
               <Input
+                type="url"
                 label={t("people.llmBaseUrl")}
                 value={form.values.llm_base_url}
                 onChange={(v) => form.set("llm_base_url", v)}
+                onBlur={() =>
+                  form.validateField("llm_base_url", {
+                    pattern: URL_PATTERN,
+                    message: t("profileModal.urlInvalid"),
+                  })
+                }
+                error={form.errors.llm_base_url}
                 placeholder="https://…/v1"
                 classNames={{ field: "rounded-lg" }}
               />
@@ -608,9 +709,11 @@ export default function People() {
                   classNames={{ field: "rounded-lg" }}
                 />
               )}
+              {saveError ? <InlineError message={saveError} /> : null}
             </div>
             <div className="flex justify-end gap-2 border-t border-border px-6 py-3">
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 className="rounded-lg"
@@ -619,15 +722,15 @@ export default function People() {
                 {t("common.cancel")}
               </Button>
               <Button
+                type="submit"
                 size="sm"
                 className="rounded-lg"
-                onClick={save}
                 disabled={saving}
               >
                 {saving ? t("common.saving") : t("common.save")}
               </Button>
             </div>
-          </div>
+          </form>
         </CenterMorphModalContent>
       </CenterMorphModal>
     </Page>

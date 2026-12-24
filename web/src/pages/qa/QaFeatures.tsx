@@ -4,8 +4,8 @@ import { useTranslation } from "react-i18next";
 import { Plus } from "lucide-react";
 import Page from "../../ui/Page";
 import DataTable, { type DataTableColumn } from "../../ui/DataTable";
-import Badge from "../../ui/Badge";
 import SearchSelect from "../../ui/SearchSelect";
+import { Field } from "../../ui/form";
 import { Button } from "../../components/motion/button/index";
 import { Input } from "../../components/motion/input";
 import Textarea from "../../ui/Textarea";
@@ -14,13 +14,15 @@ import {
   CenterMorphModalContent,
 } from "../../components/motion/center-morph-modal";
 import { toast } from "../../ui/toast";
+import InlineError from "../../ui/InlineError";
+import EmptyState from "../../ui/EmptyState";
 import { qa, type QaFeature, type QaSystem } from "../../qa";
 import {
-  ErrorHint,
-  Hint,
+  QueryState,
   QaNav,
   RefreshButton,
   ReqLink,
+  StageBadge,
   Toolbar,
   useQaData,
 } from "./kit";
@@ -40,6 +42,7 @@ export default function QaFeatures() {
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState({ system_id: null as number | null, name: "", description: "" });
   const [saving, setSaving] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
 
   const systems = useQaData<QaSystem[]>(() => qa<QaSystem[]>("/api/systems"), [], {
     initial: [] as QaSystem[],
@@ -71,6 +74,21 @@ export default function QaFeatures() {
     return m;
   }, [systems.data]);
 
+  const filtered = !!(systemId || stage || q.trim());
+  const emptyState = (
+    <EmptyState
+      title={t(filtered ? "common.noResults" : "qa.features.empty")}
+      action={
+        !filtered ? (
+          <Button size="sm" className="rounded-lg" onClick={() => openCreate()}>
+            <Plus className="size-3.5" />
+            {t("qa.feature.new")}
+          </Button>
+        ) : undefined
+      }
+    />
+  );
+
   const rows = useMemo(() => {
     const kw = q.trim().toLowerCase();
     return features.data.filter((f) => {
@@ -85,6 +103,7 @@ export default function QaFeatures() {
 
   const openCreate = () => {
     setForm({ system_id: systemId ?? systems.data[0]?.id ?? null, name: "", description: "" });
+    setCreateError(null);
     setCreating(true);
   };
 
@@ -107,7 +126,7 @@ export default function QaFeatures() {
       setCreating(false);
       features.reload();
     } catch (e: any) {
-      toast.error(e?.message || String(e));
+      setCreateError(e?.message || String(e));
     } finally {
       setSaving(false);
     }
@@ -117,6 +136,7 @@ export default function QaFeatures() {
     {
       title: t("qa.stats.feature"),
       dataIndex: "name",
+      sortable: true,
       render: (_v, r) => (
         <div className="min-w-0">
           <Link
@@ -126,7 +146,7 @@ export default function QaFeatures() {
             {r.name}
           </Link>
           {r.description && (
-            <div className="max-w-[420px] truncate text-[12px] text-muted-foreground">
+            <div className="max-w-[420px] truncate text-[0.75rem] text-muted-foreground">
               {r.description}
             </div>
           )}
@@ -148,11 +168,9 @@ export default function QaFeatures() {
     {
       title: t("qa.features.colStage"),
       width: 100,
-      render: (_v, r) => (
-        <Badge tone={r.stage === "released" ? "success" : "info"}>
-          {r.stage === "released" ? t("qa.features.stageReleased") : t("qa.features.stageIteration")}
-        </Badge>
-      ),
+      sortable: true,
+      sortValue: (r) => r.stage,
+      render: (_v, r) => <StageBadge stage={r.stage} />,
     },
     {
       title: t("qa.feature.requirement"),
@@ -189,7 +207,7 @@ export default function QaFeatures() {
       desc={t("qa.features.desc")}
       actions={
         <div className="flex items-center gap-2">
-          <Button size="sm" className="rounded-lg" onClick={openCreate}>
+          <Button size="sm" className="rounded-lg" onClick={() => openCreate()}>
             <Plus className="size-3.5" />
             {t("qa.feature.new")}
           </Button>
@@ -204,6 +222,18 @@ export default function QaFeatures() {
       }
     >
       <QaNav />
+      {systems.error ? (
+        <div className="mb-3">
+          <QueryState
+            error={systems.error}
+            errorStatus={systems.errorStatus}
+            onRetry={() => systems.reload()}
+            empty={false}
+          >
+            <span className="hidden" />
+          </QueryState>
+        </div>
+      ) : null}
       <Toolbar>
         <SearchSelect
           value={systemId}
@@ -227,61 +257,73 @@ export default function QaFeatures() {
         <Input
           value={q}
           onChange={setQ}
+          compact
           placeholder={t("qa.features.search")}
           className="w-[220px]"
         />
-        <span className="ml-auto text-[12px] text-muted-foreground">
+        <span className="ml-auto text-[0.75rem] text-muted-foreground">
           {t("qa.projects.count", { n: rows.length })}
         </span>
       </Toolbar>
-      {features.error && <ErrorHint error={features.error} onRetry={() => features.reload()} />}
-      <DataTable
-        rowKey="id"
-        dataSource={rows}
-        columns={columns}
+      <QueryState
+        error={features.error}
+        errorStatus={features.errorStatus}
         loading={features.loading}
-        emptyText={t("qa.features.empty")}
-      />
+        empty={features.data.length === 0}
+        emptyText={emptyState}
+        onRetry={() => features.reload()}
+        keepDataOnError
+      >
+        <DataTable
+          rowKey="id"
+          dataSource={rows}
+          columns={columns}
+          loading={features.loading}
+          resetPageKey={`${systemId ?? ""}|${stage ?? ""}|${q}`}
+          emptyText={emptyState}
+        />
+      </QueryState>
 
       <CenterMorphModal open={creating} onOpenChange={setCreating}>
         <CenterMorphModalContent ariaLabel={t("qa.feature.new")} className="max-w-[520px]">
-          <div className="space-y-4 p-6">
+          <form
+            className="space-y-4 p-6"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitCreate();
+            }}
+          >
             <h2 className="m-0 text-lg font-semibold text-foreground">{t("qa.feature.new")}</h2>
-            <div>
-              <div className="mb-1 text-[12px] text-muted-foreground">
-                {t("qa.projects.colSystem")}
-              </div>
+            <Field label={t("qa.projects.colSystem")}>
               <SearchSelect
                 value={form.system_id}
                 onChange={(v) => setForm({ ...form, system_id: v == null ? null : Number(v) })}
                 options={systems.data.map((s) => ({ value: s.id, label: s.name }))}
                 placeholder={t("qa.projects.colSystem")}
               />
-            </div>
+            </Field>
             <Input
               label={t("qa.common.name")}
               value={form.name}
               onChange={(v) => setForm({ ...form, name: v })}
+              autoFocus
             />
-            <div>
-              <div className="mb-1 text-[12px] text-muted-foreground">
-                {t("qa.common.description")}
-              </div>
-              <Textarea
-                rows={3}
-                value={form.description}
-                onChange={(v) => setForm({ ...form, description: v })}
-              />
-            </div>
+            <Textarea
+              label={t("qa.common.description")}
+              rows={3}
+              value={form.description}
+              onChange={(v) => setForm({ ...form, description: v })}
+            />
+            {createError ? <InlineError message={createError} /> : null}
             <div className="flex justify-end gap-2">
-              <Button variant="outline" size="sm" className="rounded-lg" onClick={() => setCreating(false)}>
+              <Button type="button" variant="outline" size="sm" className="rounded-lg" onClick={() => setCreating(false)}>
                 {t("qa.common.close")}
               </Button>
-              <Button size="sm" className="rounded-lg" disabled={saving} onClick={submitCreate}>
+              <Button type="submit" size="sm" className="rounded-lg" disabled={saving}>
                 {t("qa.common.save")}
               </Button>
             </div>
-          </div>
+          </form>
         </CenterMorphModalContent>
       </CenterMorphModal>
     </Page>

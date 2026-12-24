@@ -31,7 +31,7 @@ export default class ErrorBoundary extends Component<
 
   render() {
     if (!this.state.hasError) return this.props.children;
-    const homeHref = (window as any).VEGA_HASH_ROUTER ? "#/workbench" : "/workbench";
+    const homeHref = window.VEGA_HASH_ROUTER ? "#/workbench" : "/workbench";
     return (
       <div
         role="alert"
@@ -44,7 +44,7 @@ export default class ErrorBoundary extends Component<
         <div className="text-base font-semibold text-foreground">
           {i18n.t("errors.boundaryTitle")}
         </div>
-        <p className="m-0 max-w-[420px] text-[13px] leading-relaxed text-muted-foreground">
+        <p className="m-0 max-w-[420px] text-[0.8125rem] leading-relaxed text-muted-foreground">
           {i18n.t("errors.boundaryHint")}
         </p>
         <div className="mt-1 flex items-center gap-2">

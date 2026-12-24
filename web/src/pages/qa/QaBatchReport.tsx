@@ -10,6 +10,8 @@ import { Input } from "../../components/motion/input";
 import { Button } from "../../components/motion/button/index";
 import { toast } from "../../ui/toast";
 import { confirm } from "../../ui/confirm";
+import InlineError from "../../ui/InlineError";
+import EmptyState from "../../ui/EmptyState";
 import { dur, pct, qa, qaBase, type QaBatchDetail, type QaRunItem } from "../../qa";
 import { QaReportView } from "../QaReport";
 import { loadBatchReport, type ReportSource } from "./reportSource";
@@ -22,8 +24,11 @@ import {
   Progress,
   QaNav,
   ReqLink,
+  FailureKindBadge,
+  OwnerBadge,
+  RunStatusBadge,
+  StageBadge,
   TriggerBadge,
-  failureKindLabel,
   fmtWhen,
   useQaData,
 } from "./kit";
@@ -63,37 +68,44 @@ export default function QaBatchReport() {
   const nav = useNavigate();
   const [note, setNote] = useState("");
   const [signing, setSigning] = useState(false);
+  const [signError, setSignError] = useState<string | null>(null);
   const [aiPending, setAiPending] = useState(false);
 
   const batch = useQaData<QaBatchDetail | null>(
     () => (bid ? qa<QaBatchDetail>(`/api/batches/${bid}`) : Promise.resolve(null)),
     [bid],
-    { initial: null },
+    {
+      initial: null,
+      pollMs: 4000,
+      // 批次执行中轮询进度；终态停止，失败时继续以便网络恢复
+      pollWhen: (data) => !data || data.status === "queued" || data.status === "running",
+    },
   );
   const ai = useQaData<AiCheck | null>(
-    () => (bid ? qa<AiCheck>(`/api/batches/${bid}/ai-check`).catch(() => null) : Promise.resolve(null)),
+    () => (bid ? qa<AiCheck>(`/api/batches/${bid}/ai-check`) : Promise.resolve(null)),
     [bid],
     { initial: null, pollMs: aiPending ? 4000 : undefined },
   );
   const signoff = useQaData<Signoff | null>(
     () =>
       bid
-        ? qa<Signoff>(`/api/batches/${bid}/report-signoff`).catch(() => null)
+        ? qa<Signoff>(`/api/batches/${bid}/report-signoff`)
         : Promise.resolve(null),
     [bid],
     { initial: null },
   );
+  const b = batch.data;
+  const batchActive = !!b && (b.status === "queued" || b.status === "running");
   const report = useQaData<ReportSource | null>(
     () => (bid ? loadBatchReport(bid, qa, qaBase) : Promise.resolve(null)),
     [bid],
-    { initial: null },
+    { initial: null, pollMs: batchActive ? 4000 : undefined },
   );
 
   useEffect(() => {
     setAiPending(ai.data?.status === "pending");
   }, [ai.data?.status]);
 
-  const b = batch.data;
   const s = signoff.data;
 
   const runCols: DataTableColumn<QaRunItem>[] = useMemo(
@@ -102,7 +114,7 @@ export default function QaBatchReport() {
         title: t("qa.exec.run"),
         width: 110,
         render: (_v, r) => (
-          <Link to={`/qa/runs/${r.id}`} className="font-mono text-[12px] text-primary hover:underline">
+          <Link to={`/qa/runs/${r.id}`} className="font-mono text-[0.75rem] text-primary hover:underline">
             {r.id.slice(0, 8)}
           </Link>
         ),
@@ -116,13 +128,13 @@ export default function QaBatchReport() {
         title: t("qa.common.status"),
         dataIndex: "status",
         width: 110,
-        render: (v) => <Badge tone={v === "succeeded" ? "success" : v === "failed" ? "danger" : "neutral"}>{v}</Badge>,
+        render: (v) => <RunStatusBadge status={v} />,
       },
       {
         title: t("qa.report.cases"),
         width: 100,
         render: (_v, r) => (
-          <span className="font-mono text-[12px]">
+          <span className="font-mono text-[0.75rem]">
             {r.passed ?? 0}/{r.total ?? 0}
           </span>
         ),
@@ -131,7 +143,7 @@ export default function QaBatchReport() {
         title: t("qa.exec.failureKind"),
         dataIndex: "failure_kind",
         width: 110,
-        render: (v) => (v ? <Badge tone="warning">{failureKindLabel(t, v)}</Badge> : "—"),
+        render: (v) => <FailureKindBadge kind={v} />,
       },
       {
         title: t("qa.stats.model"),
@@ -150,11 +162,11 @@ export default function QaBatchReport() {
         width: 110,
         render: (_v, r) =>
           r.report_available ? (
-            <Link to={`/qa/runs/${r.id}/report`} className="text-[12px] text-primary hover:underline">
+            <Link to={`/qa/runs/${r.id}/report`} className="text-[0.75rem] text-primary hover:underline">
               {t("qa.exec.report")}
             </Link>
           ) : (
-            <span className="text-[12px] text-muted-foreground">—</span>
+            <span className="text-[0.75rem] text-muted-foreground">—</span>
           ),
       },
     ],
@@ -164,6 +176,7 @@ export default function QaBatchReport() {
   const doSign = async () => {
     if (!bid) return;
     setSigning(true);
+    setSignError(null);
     try {
       await qa(`/api/batches/${bid}/report-signoff`, {
         method: "POST",
@@ -173,7 +186,7 @@ export default function QaBatchReport() {
       setNote("");
       signoff.reload();
     } catch (e: any) {
-      toast.error(e?.message || String(e));
+      setSignError(e?.message || String(e));
     } finally {
       setSigning(false);
     }
@@ -189,12 +202,13 @@ export default function QaBatchReport() {
     });
     if (!ok) return;
     setSigning(true);
+    setSignError(null);
     try {
       await qa(`/api/batches/${bid}/report-signoff/revoke`, { method: "POST" });
       toast.success(t("qa.report.revoked"));
       signoff.reload();
     } catch (e: any) {
-      toast.error(e?.message || String(e));
+      setSignError(e?.message || String(e));
     } finally {
       setSigning(false);
     }
@@ -212,7 +226,11 @@ export default function QaBatchReport() {
     return (
       <Page title={t("qa.report.title")}>
         <QaNav />
-        <ErrorHint error={batch.error} onRetry={() => batch.reload()} />
+        <ErrorHint
+          error={batch.error}
+          errorStatus={batch.errorStatus}
+          onRetry={() => batch.reload()}
+        />
       </Page>
     );
   }
@@ -229,7 +247,7 @@ export default function QaBatchReport() {
           <button
             type="button"
             onClick={() => nav(`/qa/executions/${b.id}`)}
-            className="inline-flex items-center gap-1 text-[13px] text-primary hover:underline"
+            className="inline-flex items-center gap-1 text-[0.8125rem] text-primary hover:underline"
           >
             <ArrowLeft className="size-3.5" />
             {t("qa.report.backDetail")}
@@ -284,11 +302,11 @@ export default function QaBatchReport() {
           </div>
           <div>
             <div className="text-xs text-muted-foreground">{t("qa.batch.environment")}</div>
-            <div className="mt-0.5 truncate text-[13px]">{b.environment_name || t("qa.env.default")}</div>
+            <div className="mt-0.5 truncate text-[0.8125rem]">{b.environment_name || t("qa.env.default")}</div>
           </div>
           <div>
             <div className="text-xs text-muted-foreground">{t("qa.batch.task")}</div>
-            <div className="mt-0.5 truncate text-[13px]">
+            <div className="mt-0.5 truncate text-[0.8125rem]">
               {b.task_id ? (
                 <Link to={`/qa/tasks/${b.task_id}`} className="text-primary hover:underline">
                   {b.task_name || b.task_id.slice(0, 8)}
@@ -300,7 +318,7 @@ export default function QaBatchReport() {
           </div>
           <div>
             <div className="text-xs text-muted-foreground">{t("qa.tasks.colRequirement")}</div>
-            <div className="mt-0.5 truncate text-[13px]">
+            <div className="mt-0.5 truncate text-[0.8125rem]">
               {b.requirement_id ? (
                 <ReqLink id={b.requirement_id} code={b.requirement_code} title={b.requirement_title} />
               ) : (
@@ -310,17 +328,17 @@ export default function QaBatchReport() {
           </div>
           <div>
             <div className="text-xs text-muted-foreground">{t("qa.batch.deployEvent")}</div>
-            <div className="mt-0.5 truncate font-mono text-[12px]">
+            <div className="mt-0.5 truncate font-mono text-[0.75rem]">
               {b.deploy_event_id ? `#${b.deploy_event_id}` : "—"}
             </div>
           </div>
           <div>
             <div className="text-xs text-muted-foreground">{t("qa.tasks.colCreator")}</div>
-            <div className="mt-0.5 truncate text-[13px]">{b.created_by_name || "—"}</div>
+            <div className="mt-0.5 truncate text-[0.8125rem]">{b.created_by_name || "—"}</div>
           </div>
           <div>
             <div className="text-xs text-muted-foreground">{t("qa.report.time")}</div>
-            <div className="mt-0.5 truncate font-mono text-[12px]">
+            <div className="mt-0.5 truncate font-mono text-[0.75rem]">
               {fmtWhen(b.started_at || b.created_at)} → {fmtWhen(b.ended_at)}
             </div>
           </div>
@@ -334,7 +352,8 @@ export default function QaBatchReport() {
         <MiniTable
           data={features}
           rowKey={(r) => r.feature_id}
-          emptyText={t("common.noData")}
+          loading={batch.loading && features.length === 0}
+          emptyText={<EmptyState title={t("qa.report.noScope")} />}
           columns={[
             {
               key: "name",
@@ -345,7 +364,7 @@ export default function QaBatchReport() {
                 </Link>
               ),
             },
-            { key: "stage", header: t("qa.features.colStage"), width: "100px", cell: (r) => r.stage || "—" },
+            { key: "stage", header: t("qa.features.colStage"), width: "100px", cell: (r) => <StageBadge stage={r.stage} /> },
             { key: "passed", header: t("qa.stats.passed"), width: "70px", cell: (r) => r.passed },
             { key: "failed", header: t("qa.stats.failed"), width: "70px", cell: (r) => r.failed },
             { key: "total", header: t("qa.stats.cases"), width: "70px", cell: (r) => r.total },
@@ -358,20 +377,38 @@ export default function QaBatchReport() {
           rowKey="id"
           dataSource={b.run_items || []}
           columns={runCols}
-          emptyText={t("common.noData")}
+          loading={batch.loading && !(b.run_items || []).length}
+          emptyText={<EmptyState title={t("qa.report.noRuns")} />}
         />
       </Card>
 
-      {report.data && (
+      {report.error ? (
+        <Card title={t("qa.report.secPlayback")} className="mb-4">
+          <ErrorHint
+            error={report.error}
+            errorStatus={report.errorStatus}
+            onRetry={() => report.reload()}
+          />
+        </Card>
+      ) : report.data ? (
         <Card title={t("qa.report.secPlayback")} className="mb-4">
           <QaReportView report={report.data.report} assetUrl={report.data.assetUrl} />
         </Card>
-      )}
+      ) : null}
 
       <Card title={t("qa.report.secFailures")} className="mb-4">
+        {ai.error ? (
+          <div className="mb-3">
+            <ErrorHint
+              error={ai.error}
+              errorStatus={ai.errorStatus}
+              onRetry={() => ai.reload()}
+            />
+          </div>
+        ) : null}
         {ai.data?.status === "done" ? (
-          <div className="space-y-3 text-[13px]">
-            {ai.data.summary && <p className="m-0 text-[14px]">{ai.data.summary}</p>}
+          <div className="space-y-3 text-[0.8125rem]">
+            {ai.data.summary && <p className="m-0 text-[0.875rem]">{ai.data.summary}</p>}
             {ai.data.reasons?.length > 0 && (
               <ul className="m-0 list-disc pl-5 text-muted-foreground">
                 {ai.data.reasons.map((r, i) => (
@@ -385,11 +422,11 @@ export default function QaBatchReport() {
                   <li key={i} className="mb-1.5">
                     <div className="flex flex-wrap items-center gap-2">
                       {d.case && <span className="font-medium">{d.case}</span>}
-                      {d.owner && <Badge tone={d.owner === "product" ? "danger" : "neutral"}>{d.owner}</Badge>}
+                      {d.owner && <OwnerBadge owner={d.owner} />}
                     </div>
                     {d.cause && <div className="mt-0.5">{d.cause}</div>}
                     {d.action && (
-                      <div className="mt-0.5 text-[12px] text-muted-foreground">
+                      <div className="mt-0.5 text-[0.75rem] text-muted-foreground">
                         {t("qa.exec.suggestion")}
                         {d.action}
                       </div>
@@ -407,9 +444,9 @@ export default function QaBatchReport() {
             )}
           </div>
         ) : b.failed === 0 ? (
-          <div className="text-[13px] text-muted-foreground">{t("qa.exec.allPassedNoAi")}</div>
+          <div className="text-[0.8125rem] text-muted-foreground">{t("qa.exec.allPassedNoAi")}</div>
         ) : (
-          <div className="flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2 text-[0.8125rem] text-muted-foreground">
             <span>{ai.data?.status === "pending" ? t("qa.exec.aiPending") : t("qa.exec.aiEmpty")}</span>
             <Link to={`/qa/executions/${b.id}`} className="text-primary hover:underline">
               {t("qa.report.goAi")}
@@ -424,7 +461,7 @@ export default function QaBatchReport() {
                 <Link
                   key={r.id}
                   to={`/qa/runs/${r.id}/report`}
-                  className="rounded-lg border border-border px-2.5 py-1 text-[12px] text-primary hover:bg-muted"
+                  className="rounded-lg border border-border px-2.5 py-1 text-[0.75rem] text-primary hover:bg-muted"
                 >
                   {t("qa.report.openRun")} · {r.id.slice(0, 8)}
                 </Link>
@@ -434,9 +471,19 @@ export default function QaBatchReport() {
       </Card>
 
       <Card title={t("qa.report.secSignoff")}>
+        {signoff.error ? (
+          <div className="mb-3">
+            <ErrorHint
+              error={signoff.error}
+              errorStatus={signoff.errorStatus}
+              onRetry={() => signoff.reload()}
+            />
+          </div>
+        ) : null}
+        {signError ? <InlineError className="mb-3" message={signError} /> : null}
         {s?.signed && s.signoff ? (
           <div className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-center gap-2 text-[13px]">
+            <div className="flex flex-wrap items-center gap-2 text-[0.8125rem]">
               <ShieldCheck className="size-4 text-success" />
               <Badge tone={s.stale ? "warning" : "success"}>
                 {s.stale ? t("qa.report.stale") : t("qa.report.signed")}
@@ -445,7 +492,7 @@ export default function QaBatchReport() {
                 {s.signoff.signed_by_name || "—"} · {fmtWhen(s.signoff.signed_at)}
               </span>
             </div>
-            <div className="grid grid-cols-2 gap-3 text-[12px] sm:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 text-[0.75rem] sm:grid-cols-4">
               <div>
                 <div className="text-muted-foreground">{t("qa.report.fingerprint")}</div>
                 <div className="truncate font-mono">{s.signoff.report_hash}</div>
@@ -464,7 +511,7 @@ export default function QaBatchReport() {
               </div>
             </div>
             {s.signoff.note && (
-              <div className="rounded-lg bg-muted px-3 py-2 text-[12px]">
+              <div className="rounded-lg bg-muted px-3 py-2 text-[0.75rem]">
                 <span className="text-muted-foreground">{t("qa.report.note")}：</span>
                 {s.signoff.note}
               </div>
@@ -479,7 +526,7 @@ export default function QaBatchReport() {
           <Hint>{t("qa.report.noReport")}</Hint>
         ) : (
           <div className="flex flex-col gap-3">
-            <p className="m-0 text-[13px] text-muted-foreground">{t("qa.report.signHint")}</p>
+            <p className="m-0 text-[0.8125rem] text-muted-foreground">{t("qa.report.signHint")}</p>
             <div className="flex flex-wrap items-end gap-2">
               <div className="w-[320px] max-w-full">
                 <Input
@@ -492,7 +539,7 @@ export default function QaBatchReport() {
               </div>
               <Button
                 size="sm"
-                className="rounded-lg"
+                className="h-9 rounded-lg px-4 text-[0.8125rem]"
                 disabled={signing || !(s?.can_sign ?? true)}
                 onClick={doSign}
               >

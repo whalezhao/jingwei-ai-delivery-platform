@@ -7,7 +7,7 @@ export default function LangSwitch() {
   const { i18n } = useTranslation();
   const lang: Lang = i18n.resolvedLanguage === "en" ? "en" : "zh";
   return (
-    <div className="inline-flex items-center rounded-lg border border-border bg-card p-0.5 text-[13px]">
+    <div className="inline-flex items-center rounded-lg border border-border bg-card p-0.5 text-[0.8125rem]">
       {(
         [
           ["zh", "中文"],

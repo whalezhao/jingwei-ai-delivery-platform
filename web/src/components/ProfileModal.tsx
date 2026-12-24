@@ -6,13 +6,16 @@ import AvatarPicker from "./AvatarPicker";
 import { Button } from "./motion/button/index";
 import {
   CenterMorphModal,
+  CenterMorphModalClose,
   CenterMorphModalContent,
 } from "./motion/center-morph-modal";
 import { Input } from "./motion/input";
 import EffortSelect from "../ui/EffortSelect";
 import AutoCompactSelect, { useAutoCompactHint } from "../ui/AutoCompactSelect";
-import { Field, useForm } from "../ui/form";
+import { EMAIL_PATTERN, Field, URL_PATTERN, useForm } from "../ui/form";
 import { toast } from "../ui/toast";
+import InlineError from "../ui/InlineError";
+import { roleLabel } from "../lib/roles";
 
 /** 登录人自己的资料（PersonOut 的前端影子） */
 export interface Me {
@@ -64,14 +67,17 @@ export default function ProfileModal({
     form.values.llm_auto_compact,
     form.values.llm_model,
   );
-  const [pw, setPw] = useState(emptyPw);
-  const [pwErr, setPwErr] = useState("");
+  const pwForm = useForm(emptyPw);
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwActionError, setPwActionError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{
     ok: boolean;
     text: string;
   } | null>(null);
+  const dirty = form.dirty || pwForm.dirty;
 
   useEffect(() => {
     if (!open || !me) return;
@@ -86,8 +92,9 @@ export default function ProfileModal({
       llm_auto_compact: me.llm_auto_compact ?? "",
       am_user_key: "",
     });
-    setPw(emptyPw);
-    setPwErr("");
+    pwForm.reset(emptyPw);
+    setPwActionError(null);
+    setSaveError(null);
     setTestResult(null);
     // form 的 reset 引用稳定，不随渲染变化
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -95,9 +102,18 @@ export default function ProfileModal({
 
   const save = async () => {
     if (!me) return;
+    setSaveError(null);
     if (
       !form.validate({
         name: { required: true, message: t("profileModal.nameRequired") },
+        gitlab_email: {
+          pattern: EMAIL_PATTERN,
+          message: t("profileModal.emailInvalid"),
+        },
+        llm_base_url: {
+          pattern: URL_PATTERN,
+          message: t("profileModal.urlInvalid"),
+        },
       })
     )
       return;
@@ -122,7 +138,7 @@ export default function ProfileModal({
       window.dispatchEvent(new Event("vega-me-updated"));
       onClose();
     } catch (e: any) {
-      toast.error(e.message);
+      setSaveError(e?.message || t("common.saveFailed"));
     } finally {
       setSaving(false);
     }
@@ -173,22 +189,37 @@ export default function ProfileModal({
     }
   };
 
+  const pwRules = {
+    old: { required: true, message: t("profileModal.oldPwRequired") },
+    new: {
+      required: true,
+      message: t("profileModal.pwMin"),
+      validate: (v: string) => v.length >= 6 || t("profileModal.pwMin"),
+    },
+    confirm: {
+      required: true,
+      message: t("profileModal.confirmRequired"),
+      validate: (v: string, values: typeof emptyPw) =>
+        v === values.new || t("profileModal.pwMismatch"),
+    },
+  };
+
   const changePw = async () => {
-    if (!pw.old) return setPwErr(t("profileModal.oldPwRequired"));
-    if (!pw.new) return setPwErr(t("profileModal.pwMin"));
-    if (pw.new.length < 6) return setPwErr(t("profileModal.pwMin"));
-    if (!pw.confirm) return setPwErr(t("profileModal.confirmRequired"));
-    if (pw.new !== pw.confirm) return setPwErr(t("profileModal.pwMismatch"));
+    if (pwBusy) return;
+    setPwActionError(null);
+    if (!pwForm.validate(pwRules)) return;
+    setPwBusy(true);
     try {
       await api("/api/auth/password", {
         method: "POST",
-        body: JSON.stringify({ old: pw.old, new: pw.new }),
+        body: JSON.stringify({ old: pwForm.values.old, new: pwForm.values.new }),
       });
       toast.success(t("profileModal.pwChanged"));
-      setPw(emptyPw);
-      setPwErr("");
+      pwForm.reset(emptyPw);
     } catch (e: any) {
-      toast.error(e.message);
+      setPwActionError(e?.message || t("common.actionFailed"));
+    } finally {
+      setPwBusy(false);
     }
   };
 
@@ -202,6 +233,7 @@ export default function ProfileModal({
   return (
     <CenterMorphModal
       open={open}
+      dirty={dirty}
       onOpenChange={(next) => {
         if (!next) onClose();
       }}
@@ -216,6 +248,15 @@ export default function ProfileModal({
           </h2>
           {me ? (
             <div className="flex flex-col gap-4 overflow-y-auto px-6 py-4">
+              <form
+                id="profile-form"
+                className="flex flex-col gap-4"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void save();
+                }}
+              >
+              <Section>{t("profileModal.profileSection")}</Section>
               <Field label={t("people.avatar")}>
                 <AvatarPicker
                   value={form.values.avatar}
@@ -226,17 +267,32 @@ export default function ProfileModal({
                 label={t("people.name")}
                 value={form.values.name}
                 onChange={(v) => form.set("name", v)}
+                onBlur={() =>
+                  form.validateField("name", {
+                    required: true,
+                    message: t("profileModal.nameRequired"),
+                  })
+                }
                 error={form.errors.name}
+                autoFocus
                 classNames={{ field: "rounded-lg" }}
               />
               <Input
+                type="email"
                 label={t("people.gitlabEmail")}
                 value={form.values.gitlab_email}
                 onChange={(v) => form.set("gitlab_email", v)}
+                onBlur={() =>
+                  form.validateField("gitlab_email", {
+                    pattern: EMAIL_PATTERN,
+                    message: t("profileModal.emailInvalid"),
+                  })
+                }
+                error={form.errors.gitlab_email}
                 placeholder={t("profileModal.emailPlaceholder")}
                 classNames={{ field: "rounded-lg" }}
               />
-              <div className="grid gap-1.5 rounded-lg bg-muted/50 px-3 py-2 text-[13px]">
+              <div className="grid gap-1.5 rounded-lg bg-muted/50 px-3 py-2 text-[0.8125rem]">
                 <div className="flex justify-between gap-3">
                   <span className="text-muted-foreground">
                     {t("profileModal.loginLabel")}
@@ -251,7 +307,7 @@ export default function ProfileModal({
                     {t("profileModal.rolesLabel")}
                   </span>
                   <span className="truncate">
-                    {(me.roles || []).join(t("profileModal.roleSep")) ||
+                    {(me.roles || []).map((r) => roleLabel(t, r)).join(t("profileModal.roleSep")) ||
                       t("people.notSet")}
                   </span>
                 </div>
@@ -259,9 +315,17 @@ export default function ProfileModal({
 
               <Section>{t("profileModal.llmSection")}</Section>
               <Input
+                type="url"
                 label="LLM Base URL"
                 value={form.values.llm_base_url}
                 onChange={(v) => form.set("llm_base_url", v)}
+                onBlur={() =>
+                  form.validateField("llm_base_url", {
+                    pattern: URL_PATTERN,
+                    message: t("profileModal.urlInvalid"),
+                  })
+                }
+                error={form.errors.llm_base_url}
                 placeholder="https://…/v1"
                 classNames={{ field: "rounded-lg" }}
               />
@@ -311,7 +375,7 @@ export default function ProfileModal({
                 {testResult && (
                   <span
                     role="status"
-                    className={`text-[13px] ${
+                    className={`text-[0.8125rem] ${
                       testResult.ok ? "text-emerald-600" : "text-destructive"
                     }`}
                   >
@@ -332,42 +396,64 @@ export default function ProfileModal({
                 />
               )}
 
+              {saveError ? <InlineError message={saveError} /> : null}
+              </form>
+
+              <form
+                id="pw-form"
+                className="flex flex-col gap-4 border-t border-border pt-4"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void changePw();
+                }}
+              >
               <Section>{t("profileModal.pwSection")}</Section>
               <Input
                 label={t("profileModal.oldPw")}
                 type="password"
-                value={pw.old}
-                onChange={(v) => setPw({ ...pw, old: v })}
+                value={pwForm.values.old}
+                onChange={(v) => pwForm.set("old", v)}
+                error={pwForm.errors.old}
+                autoComplete="current-password"
                 classNames={{ field: "rounded-lg" }}
               />
               <Input
                 label={t("profileModal.newPw")}
                 type="password"
-                value={pw.new}
-                onChange={(v) => setPw({ ...pw, new: v })}
+                value={pwForm.values.new}
+                onChange={(v) => pwForm.set("new", v)}
+                onBlur={() => pwForm.validateField("new", pwRules.new)}
+                error={pwForm.errors.new}
+                autoComplete="new-password"
                 classNames={{ field: "rounded-lg" }}
               />
               <Input
                 label={t("profileModal.confirmPw")}
                 type="password"
-                value={pw.confirm}
-                onChange={(v) => setPw({ ...pw, confirm: v })}
+                value={pwForm.values.confirm}
+                onChange={(v) => pwForm.set("confirm", v)}
+                onBlur={() => pwForm.validateField("confirm", pwRules.confirm)}
+                error={pwForm.errors.confirm}
+                autoComplete="new-password"
                 classNames={{ field: "rounded-lg" }}
-                error={pwErr || undefined}
               />
+              {pwActionError ? <InlineError message={pwActionError} /> : null}
               <div>
-                <Button variant="outline" size="sm" onClick={changePw}>
-                  {t("profileModal.pwSection")}
+                <Button type="submit" variant="outline" size="sm" disabled={pwBusy}>
+                  {pwBusy ? t("common.saving") : t("profileModal.pwSection")}
                 </Button>
               </div>
+              </form>
             </div>
           ) : null}
           <div className="flex justify-end gap-2 border-t border-border px-6 py-3">
-            <Button variant="outline" size="sm" onClick={onClose}>
-              {t("common.cancel")}
-            </Button>
-            <Button size="sm" onClick={save} disabled={saving}>
-              {t("profileModal.save")}
+            <CenterMorphModalClose>
+              <Button type="button" variant="outline" size="sm">
+                {t("common.cancel")}
+              </Button>
+            </CenterMorphModalClose>
+            <Button type="submit" form="profile-form" size="sm" disabled={saving}>
+              {saving ? t("common.saving") : t("profileModal.save")}
             </Button>
           </div>
         </div>

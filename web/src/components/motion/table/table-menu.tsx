@@ -9,8 +9,9 @@ import { cn } from "@/lib/utils";
 export type TableMenuItem = {
   label: string;
   icon?: ReactNode;
-  onSelect: () => void;
+  onSelect?: () => void;
   destructive?: boolean;
+  disabled?: boolean;
 };
 
 const MENU_WIDTH = 188;
@@ -84,12 +85,12 @@ export function TableMenu({
         ? createPortal(
             <>
               <div
-                className="fixed inset-0 z-40"
+                className="fixed inset-0 z-[var(--z-drawer)]"
                 onPointerDown={() => setCoords(null)}
               />
               <motion.div
                 role="menu"
-                className="fixed z-50 overflow-hidden rounded-xl border border-border bg-background p-1 shadow-xl"
+                className="fixed z-[var(--z-popover)] overflow-hidden rounded-xl border border-border bg-background p-1 shadow-xl"
                 style={{ top: coords.top, left: coords.left, width: MENU_WIDTH }}
                 initial={
                   reduce ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: -4 }
@@ -104,12 +105,15 @@ export function TableMenu({
                     key={item.label}
                     type="button"
                     role="menuitem"
+                    disabled={item.disabled}
                     onClick={() => {
+                      if (item.disabled) return;
                       setCoords(null);
-                      item.onSelect();
+                      item.onSelect?.();
                     }}
                     className={cn(
                       "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors [&_svg]:h-4 [&_svg]:w-4",
+                      item.disabled && "cursor-not-allowed opacity-50",
                       item.destructive
                         ? "text-rose-500 hover:bg-rose-500/10"
                         : "text-foreground hover:bg-muted",

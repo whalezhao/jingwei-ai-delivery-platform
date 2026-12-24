@@ -32,13 +32,15 @@ export function ComboboxTrigger({ children, className }: ComboboxTriggerProps) {
         context.setOpen(true);
       }}
       className={cn(
-        "relative z-20 flex h-10 w-full min-w-52 cursor-text items-center justify-between gap-3 rounded-xl border border-border bg-transparent px-3 text-sm text-foreground transition-[border-color] hover:border-(--color-border-strong)",
-        "focus-within:ring-2 focus-within:ring-foreground/20",
+        "relative z-20 flex h-10 w-full min-w-52 cursor-text items-center justify-between gap-3 rounded-xl border border-border-strong bg-transparent px-3 text-sm text-foreground transition-[border-color] hover:border-primary",
+        "focus-within:ring-2 focus-within:ring-primary focus-within:ring-inset",
         context.disabled && "pointer-events-none opacity-50",
         className,
       )}
     >
-      <span className="min-w-0 flex-1 text-left">{children}</span>
+      <span className="flex h-full min-w-0 flex-1 items-center text-left">
+        {children}
+      </span>
       <span aria-hidden className="shrink-0 text-muted-foreground">
         <ChevronsUpDown className="size-4" />
       </span>
@@ -88,12 +90,22 @@ export interface ComboboxInputProps
   > {
   ref?: Ref<HTMLInputElement>;
   wrapperClassName?: string;
+  /** 是否在输入框前显示搜索图标（默认显示；嵌进 trigger 时通常隐藏）。 */
+  showIcon?: boolean;
+  /** 展开搜索时的占位符（关闭态仍用 placeholder 展示未选状态）。 */
+  openPlaceholder?: string;
+  /** 关闭态找不到匹配选项时回退显示原始 value（如手输分支、历史值）。 */
+  rawValueFallback?: boolean;
 }
 
 export function ComboboxInput({
   ref,
+  id: idProp,
   className,
   wrapperClassName,
+  showIcon = true,
+  openPlaceholder,
+  rawValueFallback = false,
   "aria-label": ariaLabel,
   onChange,
   onClick,
@@ -135,6 +147,7 @@ export function ComboboxInput({
       else context.setOpen(true);
     } else if (event.key === "Escape" && context.open) {
       event.preventDefault();
+      event.stopPropagation();
       context.setOpen(false, true);
     }
   };
@@ -142,17 +155,21 @@ export function ComboboxInput({
   return (
     <div
       className={cn(
-        "flex min-w-0 flex-1 items-center gap-2",
+        "flex h-full min-w-0 flex-1 items-center gap-2",
         wrapperClassName,
       )}
     >
-      <Search aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      {showIcon ? (
+        <Search aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      ) : null}
       <input
         {...props}
         ref={mergeRefs(ref, context.inputRef)}
-        id={context.inputId}
+        id={idProp ?? context.inputId}
         role="combobox"
-        aria-label={ariaLabel ?? t("common.search")}
+        aria-label={
+          ariaLabel ?? (idProp !== undefined ? undefined : t("common.search"))
+        }
         aria-autocomplete="list"
         aria-expanded={context.open}
         aria-controls={context.listId}
@@ -161,8 +178,12 @@ export function ComboboxInput({
         }
         autoComplete="off"
         disabled={context.disabled}
-        value={context.open ? context.query : (selectedLabel ?? "")}
-        placeholder={placeholder}
+        value={
+          context.open
+            ? context.query
+            : (selectedLabel ?? (rawValueFallback ? (context.value ?? "") : ""))
+        }
+        placeholder={context.open ? (openPlaceholder ?? placeholder) : placeholder}
         onPointerDown={(event) => {
           onPointerDown?.(event);
           if (event.defaultPrevented || context.open) return;
@@ -185,7 +206,12 @@ export function ComboboxInput({
         }}
         onKeyDown={handleKeyDown}
         className={cn(
-          "h-10 min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed",
+          "h-full min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed",
+          !context.open &&
+            rawValueFallback &&
+            context.value &&
+            selectedLabel === undefined &&
+            "font-mono text-[0.75rem]",
           className,
         )}
       />

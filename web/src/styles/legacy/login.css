@@ -1,0 +1,167 @@
+/* 拆自原 global.css（login）；统一归入 components 层，避免压过 Tailwind utilities。 */
+@layer components {
+/* ---------- 登录页 ---------- */
+/* 深色品牌栏 + 浅色表单栏：登录页是全站唯一的深色时刻，进场即品牌 */
+
+.login-wrap {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(440px, 46%) 1fr;
+}
+
+.login-brand {
+  position: relative;
+  overflow: hidden;
+  background: var(--brand-deep); /* 蓝调墨色，与强调色同族 */
+  color: var(--white);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 64px 64px 48px;
+}
+/* 蓝图网格底纹，向上淡出 */
+.login-brand::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 44px 44px;
+  -webkit-mask-image: radial-gradient(130% 110% at 18% 0%, var(--black) 25%, transparent 72%);
+  mask-image: radial-gradient(130% 110% at 18% 0%, var(--black) 25%, transparent 72%);
+  pointer-events: none;
+}
+/* 右上一盏蓝，打破平面 */
+.login-brand::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(56% 44% at 82% 6%, rgba(43, 74, 203, 0.3), transparent 70%);
+  pointer-events: none;
+}
+/* 幽灵字标贴底出血：不居中、压边 */
+.login-ghost {
+  position: absolute;
+  left: -0.05em;
+  bottom: -0.16em;
+  font-family: var(--vega-font);
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  line-height: 0.8;
+  font-size: min(200px, 15vw);
+  color: rgba(255, 255, 255, 0.05);
+  white-space: nowrap;
+  user-select: none;
+  pointer-events: none;
+}
+.login-ghost b {
+  font-weight: 800;
+  color: rgba(43, 74, 203, 0.18);
+}
+.login-brand > *:not(.login-ghost) {
+  position: relative;
+  z-index: 1;
+}
+.brand-lockup {
+  display: flex;
+  align-items: center;
+}
+.login-brand .tagline {
+  margin: 18px 0 0;
+  font-size: 0.875rem;
+  color: rgba(255, 255, 255, 0.52);
+  letter-spacing: 0.46em;
+}
+
+.login-flow {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-width: 400px;
+}
+.login-flow li {
+  display: flex;
+  align-items: baseline;
+  gap: 18px;
+  padding: 20px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 0.875rem;
+  color: rgba(255, 255, 255, 0.78);
+  letter-spacing: 0.01em;
+}
+.login-flow li:last-child {
+  border-bottom: none;
+}
+.login-flow .n {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.75rem;
+  color: var(--brand-sky);
+  letter-spacing: 0.08em;
+}
+
+.login-panel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 48px 24px;
+  background: var(--bg);
+}
+/* 登录卡片：白底 + 发丝边 + 蓝调投影 */
+.login-form {
+  width: 400px;
+  max-width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 40px 36px;
+  box-shadow:
+    0 1px 2px rgba(9, 88, 217, 0.05),
+    0 18px 44px rgba(13, 21, 38, 0.1);
+}
+/* 窄屏品牌栏隐藏时，卡片内补一枚字标 */
+.login-form .mobile-brand {
+  display: none;
+  margin-bottom: 20px;
+}
+.login-form h2 {
+  margin: 0 0 4px;
+  font-size: 1.625rem;
+  font-weight: 600;
+  letter-spacing: -0.4px;
+}
+.login-form .sub {
+  margin-bottom: 28px;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+/* 头部品牌组合：字标 + 平台名 */
+.app-brand {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 12px;
+}
+.app-brand-name {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--ink-2);
+  letter-spacing: 0.08em;
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
+}
+
+@media (max-width: 880px) {
+  .login-wrap {
+    grid-template-columns: 1fr;
+  }
+  .login-brand {
+    display: none;
+  }
+  .login-form .mobile-brand {
+    display: block;
+  }
+}
+
+
+}

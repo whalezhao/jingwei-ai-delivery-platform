@@ -1,10 +1,12 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { ChevronLeft, ChevronRight, Pause, Play, RefreshCw, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, ImageOff, Pause, Play, RefreshCw, X } from "lucide-react";
 import Page from "../Page";
 import i18n, { type MsgKey } from "../i18n";
-import { useHiddenPolling } from "./qa/kit";
+import { ReportStatusBadge, useHiddenPolling } from "./qa/kit";
+import { fmtClock, fmtTime, timeTitle } from "../lib/time";
+import { mergeSearchParams } from "../lib/searchParams";
 import {
   dur,
   qa,
@@ -19,20 +21,11 @@ import {
   type QaReportTask,
   type QaRunDetail,
 } from "../qa";
-import Badge, { type BadgeTone } from "../ui/Badge";
 import { Button } from "../components/motion/button/index";
 import { toast } from "../ui/toast";
-
-/** 原始报告里的状态值 → 平台语义色 + 中文标签 */
-const ST: Record<string, [BadgeTone, MsgKey]> = {
-  passed: ["success", "qa.report.stPassed"],
-  success: ["success", "qa.report.stPassed"],
-  succeeded: ["success", "qa.report.stPassed"],
-  failed: ["danger", "qa.report.stFailed"],
-  warning: ["warning", "qa.report.stWarning"],
-  "not-run": ["neutral", "qa.report.stNotRun"],
-  skipped: ["neutral", "qa.report.stNotRun"],
-};
+import { useFocusTrap } from "../lib/hooks/use-focus-trap";
+import { cn } from "@/lib/utils";
+import { lockBodyScroll } from "@/lib/scrollLock";
 
 const PHASE: Record<string, MsgKey> = {
   beforeEach: "qa.report.phaseBefore",
@@ -68,16 +61,9 @@ const clean = (text: string) =>
 const num = (n: number | null | undefined) =>
   n == null ? "—" : n.toLocaleString("en-US");
 
-const clock = (value: number | string | null | undefined) => {
-  if (value == null) return "—";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? "—"
-    : date.toLocaleTimeString(undefined, { hour12: false });
-};
+const clock = (value: number | string | null | undefined) => fmtClock(value);
 
-const stamp = (value: string | null | undefined) =>
-  value ? new Date(value).toLocaleString() : "—";
+const stamp = (value: string | null | undefined) => fmtTime(value);
 
 const caseKey = (item: QaReportCase) => item.caseUuid || item.id;
 
@@ -85,12 +71,6 @@ type PlayFrame = { frame: QaReportKeyframe; step: QaReportStep };
 
 const playFrames = (item: QaReportCase): PlayFrame[] =>
   item.steps.flatMap((step) => step.keyframes.map((frame) => ({ frame, step })));
-
-function StatusBadge({ status }: { status: string }) {
-  const { t } = useTranslation();
-  const hit = ST[status];
-  return <Badge tone={hit?.[0] ?? "neutral"}>{hit ? t(hit[1]) : status || "—"}</Badge>;
-}
 
 /** 折叠的等宽 JSON / 文本块；空值直接不渲染，避免满屏 "{}" */
 function JsonBlock({ label, value }: { label: string; value: unknown }) {
@@ -100,10 +80,10 @@ function JsonBlock({ label, value }: { label: string; value: unknown }) {
   if (!text.trim() || text === "{}" || text === "[]") return null;
   return (
     <details className="group">
-      <summary className="cursor-pointer list-none text-[11.5px] text-muted-foreground transition-colors select-none hover:text-foreground">
+      <summary className="cursor-pointer list-none text-[0.6875rem] text-muted-foreground transition-colors select-none hover:text-foreground">
         {label}
       </summary>
-      <pre className="mt-1 max-h-64 overflow-auto rounded-md border border-border/60 bg-muted/40 p-2 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-foreground/80">
+      <pre className="mt-1 max-h-64 overflow-auto rounded-md border border-border/60 bg-muted/40 p-2 font-mono text-[0.6875rem] leading-relaxed break-words whitespace-pre-wrap text-foreground/80">
         {text}
       </pre>
     </details>
@@ -126,7 +106,7 @@ function UsageLine({ usage }: { usage: unknown }) {
   if (typeof u.time_cost === "number") parts.push(`${num(u.time_cost)}ms`);
   if (!parts.length) return <JsonBlock label={t("qa.report.usage")} value={usage} />;
   return (
-    <div className="mt-1 text-[11px] text-muted-foreground tabular-nums">
+    <div className="mt-1 text-[0.6875rem] text-muted-foreground tabular-nums">
       {t("qa.report.usage")} · {parts.join(" · ")}
     </div>
   );
@@ -137,25 +117,25 @@ function TaskRow({ task }: { task: QaReportTask }) {
   return (
     <div className="rounded-md border border-border/60 bg-card px-2.5 py-1.5">
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-        <span className="text-[11px] text-muted-foreground tabular-nums">{task.index}</span>
-        <span className="text-[12px] font-medium text-foreground">{clean(task.title)}</span>
-        <StatusBadge status={task.status} />
-        <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">
+        <span className="text-[0.6875rem] text-muted-foreground tabular-nums">{task.index}</span>
+        <span className="text-[0.75rem] font-medium text-foreground">{clean(task.title)}</span>
+        <ReportStatusBadge status={task.status} />
+        <span className="ml-auto text-[0.6875rem] text-muted-foreground tabular-nums">
           {dur(task.durationMs)}
         </span>
       </div>
       {task.detail && (
-        <div className="mt-0.5 text-[12px] whitespace-pre-wrap text-foreground/85">
+        <div className="mt-0.5 text-[0.75rem] whitespace-pre-wrap text-foreground/85">
           {clean(task.detail)}
         </div>
       )}
       {task.error && (
-        <div className="mt-1 rounded bg-danger/5 px-2 py-1 text-[11.5px] whitespace-pre-wrap text-danger">
+        <div className="mt-1 rounded bg-danger/5 px-2 py-1 text-[0.6875rem] whitespace-pre-wrap text-danger">
           {clean(task.error)}
         </div>
       )}
       {task.thought && (
-        <div className="mt-1 text-[11.5px] whitespace-pre-wrap text-muted-foreground">
+        <div className="mt-1 text-[0.6875rem] whitespace-pre-wrap text-muted-foreground">
           {clean(task.thought)}
         </div>
       )}
@@ -174,9 +154,9 @@ function ExecutionBlock({ execution }: { execution: QaReportExecution }) {
   return (
     <div className="rounded-lg border border-border/70 bg-muted/25 p-2.5">
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-        <span className="text-[12px] font-medium text-foreground">{clean(execution.name)}</span>
-        <StatusBadge status={execution.status} />
-        <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">
+        <span className="text-[0.75rem] font-medium text-foreground">{clean(execution.name)}</span>
+        <ReportStatusBadge status={execution.status} />
+        <span className="ml-auto text-[0.6875rem] text-muted-foreground tabular-nums">
           {dur(execution.durationMs)}
         </span>
       </div>
@@ -196,7 +176,7 @@ function StepDetail({ step }: { step: QaReportStep }) {
   return (
     <div className="mt-2 space-y-2">
       {step.thought && (
-        <p className="m-0 text-[12.5px] whitespace-pre-wrap text-foreground/80">
+        <p className="m-0 text-[0.75rem] whitespace-pre-wrap text-foreground/80">
           {clean(step.thought)}
         </p>
       )}
@@ -211,6 +191,54 @@ function StepDetail({ step }: { step: QaReportStep }) {
 }
 
 /** AI 明细视图里的单步：文本 + 折叠的执行明细，画面交给「回放」页 */
+/** 报告图片统一走 onError 占位，避免坏图留下空白或破图标。 */
+function SafeImg({
+  src,
+  alt,
+  className,
+  fallbackClassName,
+  loading,
+  compact = false,
+}: {
+  src: string;
+  alt: string;
+  className?: string;
+  fallbackClassName?: string;
+  loading?: "lazy";
+  compact?: boolean;
+}) {
+  const { t } = useTranslation();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+  if (failed) {
+    return (
+      <span
+        role="img"
+        data-img-fallback="1"
+        aria-label={alt || t("qa.report.imageError")}
+        className={cn(
+          "inline-flex items-center justify-center gap-1 bg-muted text-[0.6875rem] text-muted-foreground",
+          fallbackClassName ?? className,
+        )}
+      >
+        <ImageOff className="size-4 shrink-0" aria-hidden="true" />
+        {compact ? null : <span>{t("qa.report.imageError")}</span>}
+      </span>
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading={loading}
+      className={className}
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
 function StepRow({
   step,
   onSeek,
@@ -228,39 +256,39 @@ function StepRow({
     step.outputData != null ||
     step.metrics != null;
   return (
-    <div className="relative">
+    <div className="relative" style={{ contentVisibility: "auto", containIntrinsicSize: "auto 80px" }}>
       <span
         className={`absolute top-[6px] -left-[17px] size-2 rounded-full ring-4 ring-card ${
           DOT[step.status] || "bg-muted-foreground/40"
         }`}
       />
       <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
-        <span className="text-[11px] text-muted-foreground tabular-nums">{step.index}</span>
-        <span className="rounded bg-muted px-1.5 py-px text-[10.5px] text-muted-foreground">
+        <span className="text-[0.6875rem] text-muted-foreground tabular-nums">{step.index}</span>
+        <span className="rounded bg-muted px-1.5 py-px text-[0.625rem] text-muted-foreground">
           {PHASE[step.phase] ? t(PHASE[step.phase]) : step.phase}
         </span>
-        <span className="text-[13px] font-medium text-foreground">{clean(step.title)}</span>
-        <StatusBadge status={step.status} />
+        <span className="text-[0.8125rem] font-medium text-foreground">{clean(step.title)}</span>
+        <ReportStatusBadge status={step.status} />
         {step.continuedAfterError && (
-          <span className="text-[11px] text-warning">{t("qa.report.continued")}</span>
+          <span className="text-[0.6875rem] text-warning">{t("qa.report.continued")}</span>
         )}
-        <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">
+        <span className="ml-auto text-[0.6875rem] text-muted-foreground tabular-nums">
           {dur(step.durationMs)} · {clock(step.startedAt)}
         </span>
       </div>
 
       {step.summary && (
-        <p className="mt-1 mb-0 text-[12.5px] whitespace-pre-wrap text-muted-foreground">
+        <p className="mt-1 mb-0 text-[0.75rem] whitespace-pre-wrap text-muted-foreground">
           {clean(step.summary)}
         </p>
       )}
       {step.error && (
-        <div className="mt-1.5 rounded-md border border-danger/20 bg-danger/5 px-2.5 py-1.5 text-[11.5px] whitespace-pre-wrap text-danger">
+        <div className="mt-1.5 rounded-md border border-danger/20 bg-danger/5 px-2.5 py-1.5 text-[0.6875rem] whitespace-pre-wrap text-danger">
           {clean(step.error)}
         </div>
       )}
       {step.notRunReason && (
-        <div className="mt-1 text-[11.5px] text-muted-foreground">
+        <div className="mt-1 text-[0.6875rem] text-muted-foreground">
           {t("qa.report.notRunReason")}：{clean(step.notRunReason)}
         </div>
       )}
@@ -270,7 +298,7 @@ function StepRow({
           <button
             type="button"
             onClick={() => setOpen(!open)}
-            className="text-[11.5px] text-primary hover:underline"
+            className="text-[0.6875rem] text-primary hover:underline"
           >
             {open ? t("qa.report.hideDetail") : t("qa.report.showDetail")}
           </button>
@@ -279,7 +307,7 @@ function StepRow({
           <button
             type="button"
             onClick={() => onSeek(step.id)}
-            className="text-[11.5px] text-muted-foreground hover:text-foreground hover:underline"
+            className="text-[0.6875rem] text-muted-foreground hover:text-foreground hover:underline"
           >
             {t("qa.report.seekPlayback")} · {step.keyframes.length}
           </button>
@@ -295,12 +323,12 @@ function Attempts({ attempts }: { attempts: QaReportAttempt[] }) {
   const { t } = useTranslation();
   if (attempts.length < 2) return null;
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border/70 bg-muted/20 px-4 py-1.5 text-[11.5px] text-muted-foreground">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border/70 bg-muted/20 px-4 py-1.5 text-[0.6875rem] text-muted-foreground">
       <span>{t("qa.report.attempts")}</span>
       {attempts.map((attempt) => (
         <span key={attempt.index} className="inline-flex items-center gap-1.5">
           {t("qa.report.attemptN", { n: attempt.index })}
-          <StatusBadge status={attempt.status} />
+          <ReportStatusBadge status={attempt.status} />
           <span className="tabular-nums">{dur(attempt.durationMs)}</span>
         </span>
       ))}
@@ -353,8 +381,6 @@ function Playback({
   const current = frames[Math.min(index, total - 1)];
   if (!current) return null;
 
-  const status = ST[current.step.status];
-
   // 步骤章节：按帧顺序分组，记录每步的起始帧
   const chapters: { step: QaReportStep; start: number; count: number }[] = [];
   frames.forEach((item, i) => {
@@ -384,28 +410,29 @@ function Playback({
         title={t("qa.report.lightboxHint")}
         className="block w-full cursor-zoom-in bg-black"
       >
-        <img
+        <SafeImg
           key={current.frame.id}
           src={assetUrl(current.frame.url)}
           alt={clean(current.frame.label)}
           className="mx-auto h-[clamp(220px,42vh,440px)] w-full object-contain"
+          fallbackClassName="flex h-[clamp(220px,42vh,440px)] w-full items-center justify-center gap-2 bg-muted text-xs text-muted-foreground"
         />
       </button>
 
       <div className="space-y-2 px-3 py-2.5">
-        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[12px]">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-[0.75rem]">
           <span className="text-muted-foreground tabular-nums">#{current.step.index}</span>
           <span className="min-w-0 truncate font-medium text-foreground">
             {clean(current.step.title)}
           </span>
-          {status && <StatusBadge status={current.step.status} />}
-          <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">
+          {current.step.status && <ReportStatusBadge status={current.step.status} />}
+          <span className="ml-auto text-[0.6875rem] text-muted-foreground tabular-nums">
             {clean(current.frame.label)} · {clock(current.frame.time)}
           </span>
         </div>
 
         {current.step.error && (
-          <p className="m-0 line-clamp-2 text-[11.5px] whitespace-pre-wrap text-danger">
+          <p className="m-0 line-clamp-2 text-[0.6875rem] whitespace-pre-wrap text-danger">
             {clean(current.step.error)}
           </p>
         )}
@@ -447,14 +474,14 @@ function Playback({
             aria-label={t("qa.report.playerTitle")}
             className="min-w-0 flex-1 accent-primary"
           />
-          <span className="w-14 text-right text-[11px] text-muted-foreground tabular-nums">
+          <span className="w-14 text-right text-[0.6875rem] text-muted-foreground tabular-nums">
             {index + 1} / {total}
           </span>
           <button
             type="button"
             aria-label={t("qa.report.speed")}
             onClick={() => setSpeed((value) => (value === 4 ? 1 : value === 1 ? 2 : 4))}
-            className="rounded-md border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground tabular-nums transition-colors hover:text-foreground"
+            className="rounded-md border border-border px-1.5 py-0.5 text-[0.6875rem] text-muted-foreground tabular-nums transition-colors hover:text-foreground"
           >
             {speed}x
           </button>
@@ -462,7 +489,7 @@ function Playback({
             <button
               type="button"
               onClick={() => seek(failIndex)}
-              className="rounded-md border border-danger/30 px-1.5 py-0.5 text-[11px] text-danger transition-colors hover:bg-danger/5"
+              className="rounded-md border border-danger/30 px-1.5 py-0.5 text-[0.6875rem] text-danger transition-colors hover:bg-danger/5"
             >
               {t("qa.report.jumpFailure")}
             </button>
@@ -478,7 +505,7 @@ function Playback({
                 type="button"
                 onClick={() => seek(start)}
                 aria-current={active ? "step" : undefined}
-                className={`inline-flex max-w-56 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
+                className={`inline-flex max-w-56 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[0.6875rem] transition-colors ${
                   active
                     ? "border-primary/40 bg-primary/10 text-foreground"
                     : "border-border bg-card text-muted-foreground hover:text-foreground"
@@ -511,15 +538,17 @@ function Playback({
                 title={`#${item.step.index} ${clean(item.step.title)}`}
                 className={`shrink-0 overflow-hidden rounded border transition-shadow ${
                   i === index
-                    ? "border-primary ring-2 ring-primary/40"
+                    ? "border-primary ring-2 ring-primary"
                     : "border-border opacity-70 hover:opacity-100"
                 }`}
               >
-                <img
+                <SafeImg
                   src={assetUrl(item.frame.url)}
                   alt=""
+                  compact
                   loading="lazy"
                   className="aspect-video w-24 object-cover"
+                  fallbackClassName="flex aspect-video w-24 items-center justify-center bg-muted text-muted-foreground"
                 />
               </button>
             </Fragment>
@@ -549,11 +578,11 @@ function PlaybackCase({
   return (
     <section id={`play-${caseKey(item)}`}>
       <header className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
-        <StatusBadge status={item.status} />
-        <h3 className="m-0 min-w-0 truncate text-[14px] font-semibold text-foreground">
+        <ReportStatusBadge status={item.status} />
+        <h3 className="m-0 min-w-0 truncate text-[0.875rem] font-semibold text-foreground">
           {clean(item.name)}
         </h3>
-        <span className="ml-auto flex items-center gap-3 text-[11.5px] text-muted-foreground tabular-nums">
+        <span className="ml-auto flex items-center gap-3 text-[0.6875rem] text-muted-foreground tabular-nums">
           <span>
             {t("qa.report.keyframes")} {frames.length}
           </span>
@@ -562,7 +591,7 @@ function PlaybackCase({
       </header>
       <Attempts attempts={item.attempts} />
       {frames.length === 0 ? (
-        <div className="rounded-xl border border-border bg-card py-10 text-center text-[12.5px] text-muted-foreground">
+        <div className="rounded-xl border border-border bg-card py-10 text-center text-[0.75rem] text-muted-foreground">
           {t("qa.report.noFrames")}
         </div>
       ) : (
@@ -591,14 +620,15 @@ function CaseBlock({
   return (
     <section
       id={`case-${caseKey(item)}`}
+      style={{ contentVisibility: "auto", containIntrinsicSize: "auto 240px" }}
       className="overflow-hidden rounded-xl border border-border bg-card"
     >
       <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border px-4 py-3">
-        <StatusBadge status={item.status} />
-        <h3 className="m-0 min-w-0 truncate text-[14px] font-semibold text-foreground">
+        <ReportStatusBadge status={item.status} />
+        <h3 className="m-0 min-w-0 truncate text-[0.875rem] font-semibold text-foreground">
           {clean(item.name)}
         </h3>
-        <span className="ml-auto flex items-center gap-3 text-[11.5px] text-muted-foreground tabular-nums">
+        <span className="ml-auto flex items-center gap-3 text-[0.6875rem] text-muted-foreground tabular-nums">
           {project.shardCount ? (
             <span>{t("qa.report.shard", { i: (project.shardIndex ?? 0) + 1, n: project.shardCount })}</span>
           ) : null}
@@ -610,7 +640,7 @@ function CaseBlock({
       </header>
       <Attempts attempts={item.attempts} />
       {item.steps.length === 0 ? (
-        <div className="px-4 py-6 text-[12.5px] text-muted-foreground">{t("common.noData")}</div>
+        <div className="px-4 py-6 text-[0.75rem] text-muted-foreground">{t("common.noData")}</div>
       ) : (
         <div className="relative space-y-4 px-4 py-4 pl-9 before:absolute before:top-5 before:bottom-5 before:left-[19px] before:w-px before:bg-border">
           {item.steps.map((step) => (
@@ -636,36 +666,43 @@ function Lightbox({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(true, dialogRef, { onEscape: onClose });
+  useEffect(() => lockBodyScroll(), []);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-      else if (event.key === "ArrowRight") onIndex(Math.min(index + 1, frames.length - 1));
+      if (event.key === "ArrowRight") onIndex(Math.min(index + 1, frames.length - 1));
       else if (event.key === "ArrowLeft") onIndex(Math.max(index - 1, 0));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [frames.length, index, onIndex, onClose]);
+  }, [frames.length, index, onIndex]);
 
   const frame = frames[index];
   if (!frame) return null;
   return (
+    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- 灯箱遮罩点击关闭，Esc 由 useFocusTrap 处理
     <div
-      className="fixed inset-0 z-[80] grid place-items-center bg-black/72 p-6 backdrop-blur-sm"
+      ref={dialogRef}
+      tabIndex={-1}
+      className="fixed inset-0 z-[var(--z-modal)] grid place-items-center bg-black/72 p-6 backdrop-blur-sm outline-none"
       role="dialog"
       aria-modal="true"
       aria-label={clean(frame.label)}
       onClick={onClose}
     >
+      {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions -- 仅阻止灯箱内容点击冒泡到遮罩 */}
       <figure
         className="m-0 flex max-h-full max-w-[min(1280px,94vw)] flex-col items-center gap-2"
         onClick={(event) => event.stopPropagation()}
       >
-        <img
+        <SafeImg
           src={assetUrl(frame.url)}
           alt={clean(frame.label)}
           className="max-h-[84vh] w-auto max-w-full rounded-lg border border-white/10 object-contain"
+          fallbackClassName="flex h-[min(60vh,420px)] w-[min(80vw,720px)] items-center justify-center rounded-lg border border-white/10 bg-white/10 text-xs text-white/80"
         />
-        <figcaption className="flex items-center gap-3 text-[12px] text-white/75 tabular-nums">
+        <figcaption className="flex items-center gap-3 text-[0.75rem] text-white/75 tabular-nums">
           <span>{clean(frame.label)}</span>
           <span>{clock(frame.time)}</span>
           <span>
@@ -685,7 +722,7 @@ function Lightbox({
         <>
           <button
             type="button"
-            aria-label="prev"
+            aria-label={t("qa.report.prevFrame")}
             disabled={index === 0}
             onClick={(event) => {
               event.stopPropagation();
@@ -697,7 +734,7 @@ function Lightbox({
           </button>
           <button
             type="button"
-            aria-label="next"
+            aria-label={t("qa.report.nextFrame")}
             disabled={index >= frames.length - 1}
             onClick={(event) => {
               event.stopPropagation();
@@ -717,14 +754,14 @@ function Lightbox({
 function Summary({ stats }: { stats: QaReportData["stats"] }) {
   const { t } = useTranslation();
   return (
-    <div className="mb-3 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[12px] text-muted-foreground">
+    <div className="mb-3 flex flex-wrap items-baseline gap-x-5 gap-y-1 text-[0.75rem] text-muted-foreground">
       <span className="tabular-nums">
-        <b className="text-[15px] font-semibold text-success">{num(stats.passed)}</b>{" "}
+        <b className="text-[0.9375rem] font-semibold text-success">{num(stats.passed)}</b>{" "}
         {t("qa.report.passed")}
       </span>
       <span className="tabular-nums">
         <b
-          className={`text-[15px] font-semibold ${
+          className={`text-[0.9375rem] font-semibold ${
             stats.failed > 0 ? "text-danger" : "text-foreground"
           }`}
         >
@@ -734,7 +771,7 @@ function Summary({ stats }: { stats: QaReportData["stats"] }) {
       </span>
       {stats.notRun > 0 && (
         <span className="tabular-nums">
-          <b className="text-[15px] font-semibold text-foreground">{num(stats.notRun)}</b>{" "}
+          <b className="text-[0.9375rem] font-semibold text-foreground">{num(stats.notRun)}</b>{" "}
           {t("qa.report.notRun")}
         </span>
       )}
@@ -758,14 +795,14 @@ function UsageDetails({ stats }: { stats: QaReportData["stats"] }) {
   const calls = stats.models.reduce((sum, row) => sum + (row.calls || 0), 0);
   return (
     <details className="mt-4 overflow-hidden rounded-xl border border-border bg-card">
-      <summary className="cursor-pointer px-4 py-2 text-[11.5px] text-muted-foreground select-none hover:text-foreground">
+      <summary className="cursor-pointer px-4 py-2 text-[0.6875rem] text-muted-foreground select-none hover:text-foreground">
         {t("qa.report.usageTitle")} · {num(calls)} {t("qa.report.calls")} ·{" "}
         {num(stats.tokens.total)} {t("qa.report.tokens")} · {dur(stats.modelCallTimeMs)}
       </summary>
       <div className="overflow-x-auto border-t border-border">
-        <table className="w-full border-collapse text-[12px]">
+        <table className="w-full border-collapse text-[0.75rem]">
           <thead>
-            <tr className="border-b border-border text-left text-[11px] text-muted-foreground">
+            <tr className="border-b border-border text-left text-[0.6875rem] text-muted-foreground">
               <th className="px-3 py-2 font-medium">{t("qa.report.model")}</th>
               <th className="px-3 py-2 font-medium">{t("qa.report.calls")}</th>
               <th className="px-3 py-2 font-medium">prompt</th>
@@ -781,7 +818,7 @@ function UsageDetails({ stats }: { stats: QaReportData["stats"] }) {
                 <td className="px-3 py-1.5">
                   <div className="truncate text-foreground">{clean(row.model)}</div>
                   {row.description && (
-                    <div className="truncate text-[11px] text-muted-foreground">
+                    <div className="truncate text-[0.6875rem] text-muted-foreground">
                       {clean(row.description)}
                     </div>
                   )}
@@ -814,8 +851,24 @@ export function QaReportView({
   const [view, setView] = useState<"play" | "detail">(() =>
     report.stats.keyframes === 0 ? "detail" : "play",
   );
-  const [playCase, setPlayCase] = useState("");
-  const [playIndex, setPlayIndex] = useState(0);
+  const [search, setSearch] = useSearchParams();
+  const playCase = search.get("case") ?? "";
+  const frameParam = search.get("frame");
+  const playIndex = frameParam && /^\d+$/.test(frameParam) ? Number(frameParam) : 0;
+  const setPlayCase = useCallback(
+    (key: string) => {
+      setSearch((prev) => mergeSearchParams(prev, { case: key || null, frame: null }));
+    },
+    [setSearch],
+  );
+  const setPlayIndex = useCallback(
+    (index: number) => {
+      setSearch((prev) => mergeSearchParams(prev, { frame: index > 0 ? index : null }), {
+        replace: true,
+      });
+    },
+    [setSearch],
+  );
 
   const onZoom = useCallback(
     (frames: QaReportKeyframe[], index: number) => setZoom({ frames, index }),
@@ -840,8 +893,9 @@ export function QaReportView({
     if (!hit) return;
     const frames = playFrames(hit.item);
     const at = stepId ? Math.max(frames.findIndex((f) => f.step.id === stepId), 0) : 0;
-    setPlayCase(key);
-    setPlayIndex(at);
+    setSearch((prev) =>
+      mergeSearchParams(prev, { case: key || null, frame: at > 0 ? at : null }),
+    );
     setView("play");
     window.setTimeout(
       () => document.getElementById("qa-playback")?.scrollIntoView({ behavior: "smooth", block: "start" }),
@@ -870,7 +924,7 @@ export function QaReportView({
                 role="tab"
                 aria-selected={view === key}
                 onClick={() => setView(key)}
-                className={`rounded-md px-3 py-1 text-[12px] transition-colors ${
+                className={`rounded-md px-3 py-1 text-[0.75rem] transition-colors ${
                   view === key
                     ? "bg-primary/10 text-primary"
                     : "text-muted-foreground hover:text-foreground"
@@ -892,12 +946,9 @@ export function QaReportView({
                       <button
                         key={key}
                         type="button"
-                        onClick={() => {
-                          setPlayCase(key);
-                          setPlayIndex(0);
-                        }}
+                        onClick={() => setPlayCase(key)}
                         aria-current={active ? "true" : undefined}
-                        className={`inline-flex max-w-64 items-center gap-1.5 truncate rounded-full border px-2.5 py-1 text-[11.5px] transition-colors ${
+                        className={`inline-flex max-w-64 items-center gap-1.5 truncate rounded-full border px-2.5 py-1 text-[0.6875rem] transition-colors ${
                           active
                             ? "border-primary/40 bg-primary/10 text-foreground"
                             : "border-border bg-card text-muted-foreground hover:text-foreground"
@@ -927,7 +978,7 @@ export function QaReportView({
                   }}
                 />
               ) : (
-                <div className="rounded-xl border border-border bg-card px-4 py-10 text-center text-[12.5px] text-muted-foreground">
+                <div className="rounded-xl border border-border bg-card px-4 py-10 text-center text-[0.75rem] text-muted-foreground">
                   {t("common.noData")}
                 </div>
               )}
@@ -945,7 +996,7 @@ export function QaReportView({
                           .getElementById(`case-${caseKey(item)}`)
                           ?.scrollIntoView({ behavior: "smooth", block: "start" })
                       }
-                      className="max-w-64 truncate rounded-full border border-border bg-card px-2.5 py-1 text-[11.5px] text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+                      className="max-w-64 truncate rounded-full border border-border bg-card px-2.5 py-1 text-[0.6875rem] text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
                       title={clean(item.name)}
                     >
                       {clean(item.name)}
@@ -969,8 +1020,10 @@ export function QaReportView({
 
           <UsageDetails stats={report.stats} />
 
-      <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-        <span>{t("qa.report.generatedAt")} {stamp(report.generatedAt)}</span>
+      <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.6875rem] text-muted-foreground">
+        <span title={timeTitle(report.generatedAt)}>
+          {t("qa.report.generatedAt")} {stamp(report.generatedAt)}
+        </span>
         {report.group.sdkVersion && <span>SDK {report.group.sdkVersion}</span>}
         {report.group.deviceType && <span>{report.group.deviceType}</span>}
         {report.legacy && <span className="text-warning">{t("qa.report.legacy")}</span>}
@@ -1049,7 +1102,7 @@ export default function QaReport() {
           {run?.batch_id && (
             <Link
               to={`/qa/batches/${run.batch_id}`}
-              className="text-[13px] text-primary hover:underline"
+              className="text-[0.8125rem] text-primary hover:underline"
             >
               {t("qa.report.back")}
             </Link>
@@ -1067,31 +1120,35 @@ export default function QaReport() {
         </>
       }
     >
-      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-muted-foreground">
-        {run && <StatusBadge status={run.status} />}
+      <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[0.75rem] text-muted-foreground">
+        {run && <ReportStatusBadge status={run.status} />}
         {run?.environment_name && <span>{run.environment_name}</span>}
         {run?.model_name && <span className="truncate">{run.model_name}</span>}
-        {run?.started_at && <span className="tabular-nums">{stamp(run.started_at)}</span>}
+        {run?.started_at && (
+          <span className="tabular-nums" title={timeTitle(run.started_at)}>
+            {stamp(run.started_at)}
+          </span>
+        )}
         {run?.duration_ms != null && <span className="tabular-nums">{dur(run.duration_ms)}</span>}
-        <span className="font-mono text-[11px] text-muted-foreground/70">
+        <span className="font-mono text-[0.6875rem] text-muted-foreground/70">
           {rid?.slice(0, 8)}
         </span>
       </div>
 
       {state === "loading" && (
-        <div className="rounded-xl border border-border bg-card px-4 py-10 text-center text-[13px] text-muted-foreground">
+        <div className="rounded-xl border border-border bg-card px-4 py-10 text-center text-[0.8125rem] text-muted-foreground">
           {t("qa.report.loading")}
         </div>
       )}
 
       {state === "error" && (
         <div className="rounded-xl border border-danger/25 bg-danger/5 px-4 py-6">
-          <div className="text-[13px] font-medium text-danger">{t("qa.report.loadFailed")}</div>
-          <div className="mt-1 text-[12px] text-muted-foreground">{error}</div>
+          <div className="text-[0.8125rem] font-medium text-danger">{t("qa.report.loadFailed")}</div>
+          <div className="mt-1 text-[0.75rem] text-muted-foreground">{error}</div>
           <button
             type="button"
             onClick={() => rid && void load(rid)}
-            className="mt-3 inline-flex h-8 items-center rounded-lg border border-border px-3 text-[13px] text-foreground hover:bg-muted/40"
+            className="mt-3 inline-flex h-8 items-center rounded-lg border border-border px-3 text-[0.8125rem] text-foreground hover:bg-muted/40"
           >
             {t("common.retry")}
           </button>
@@ -1101,11 +1158,11 @@ export default function QaReport() {
       {state === "empty" && (
         <div className="rounded-xl border border-border bg-card px-4 py-10 text-center">
           {run && ACTIVE.has(run.status) ? (
-            <div className="text-[13px] text-muted-foreground">{t("qa.report.running")}</div>
+            <div className="text-[0.8125rem] text-muted-foreground">{t("qa.report.running")}</div>
           ) : (
             <>
-              <div className="text-[13px] font-medium text-foreground">{t("qa.report.noData")}</div>
-              <div className="mt-1 text-[12px] text-muted-foreground">{t("qa.report.noDataHint")}</div>
+              <div className="text-[0.8125rem] font-medium text-foreground">{t("qa.report.noData")}</div>
+              <div className="mt-1 text-[0.75rem] text-muted-foreground">{t("qa.report.noDataHint")}</div>
               {run?.report_available && (
                 <Button variant="outline" size="sm" className="mt-3 rounded-lg" onClick={openOriginal}>
                   {t("qa.report.original")}

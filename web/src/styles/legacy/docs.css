@@ -1,0 +1,292 @@
+/* 拆自原 global.css（docs）；统一归入 components 层，避免压过 Tailwind utilities。 */
+@layer components {
+/* ---------- Markdown / 文档预览 ---------- */
+.md-body {
+  font-size: 0.8125rem;
+  line-height: 1.7;
+  color: var(--ink);
+  word-break: break-word;
+}
+.md-body h1, .md-body h2, .md-body h3, .md-body h4 {
+  margin: 14px 0 8px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+.md-body h1 { font-size: 1.125rem; }
+.md-body h2 { font-size: 1rem; }
+.md-body h3 { font-size: 0.875rem; }
+.md-body p { margin: 6px 0; }
+.md-body ul, .md-body ol { padding-left: 20px; margin: 6px 0; }
+.md-body ul { list-style: disc; }
+.md-body ol { list-style: decimal; }
+.md-body li { margin: 3px 0; }
+.md-body code {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  background: rgba(0, 0, 0, 0.05);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 0.75rem;
+}
+.md-body pre {
+  background: rgba(0, 0, 0, 0.04);
+  border-radius: 8px;
+  padding: 10px 12px;
+  overflow: auto;
+  max-height: 420px;
+}
+.md-body pre code { background: none; padding: 0; }
+.md-body blockquote {
+  margin: 8px 0;
+  padding: 4px 12px;
+  border-left: 3px solid rgba(43, 74, 203, 0.35);
+  color: var(--muted);
+}
+/* 宽表格在容器内横向滚动，不把对话/预览栏撑宽 */
+.md-body table {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 8px 0;
+  font-size: 0.75rem;
+}
+.md-body th, .md-body td { border: 1px solid rgba(0, 0, 0, 0.12); padding: 4px 9px; }
+.md-body a { color: var(--accent); }
+.md-body img { max-width: 100%; }
+/* AI 回复里的方案块：左侧主色条卡片，与普通对话区分 */
+.rc-plan-block {
+  margin: 10px 0;
+  padding: 8px 12px 10px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: rgba(43, 74, 203, 0.03);
+}
+.rc-plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.rc-plan-title {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+/* 问答选择框（Claude ask 呈现）：悬在输入框上方，选项整行可点 */
+.rc-ask {
+  margin-top: 8px;
+  border: 1px solid rgba(43, 74, 203, 0.35);
+  border-radius: 10px;
+  background: var(--white);
+  box-shadow: 0 6px 18px rgba(43, 74, 203, 0.1);
+  overflow: hidden;
+}
+.rc-ask-title {
+  padding: 9px 12px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink);
+  background: rgba(43, 74, 203, 0.04);
+}
+.rc-ask-opt {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: none;
+  text-align: left;
+  font-size: 0.75rem;
+  color: var(--ink);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.rc-ask-opt:hover {
+  background: rgba(43, 74, 203, 0.06);
+}
+.rc-ask-num {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  font-size: 0.6875rem;
+  color: var(--muted);
+}
+.rc-ask-opt:hover .rc-ask-num {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+/* 输入框底部工具条：附件 / 团队专家 / EGM，都是小按钮，悬浮出面板 */
+.rc-sender-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+/* 输入框内部右下角（发送按钮下方）的上下文环，悬浮看用量明细 */
+.rc-ctx-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--muted-icon);
+  font-size: 0.75rem;
+}
+.rc-ctx-pop {
+  font-size: 0.75rem;
+  line-height: 1.8;
+}
+.rc-ctx-title {
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+.rc-ctx-sub {
+  color: var(--muted-icon);
+}
+.rc-assets {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 240px;
+}
+.rc-assets-tip {
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: rgba(0, 0, 0, 0.45);
+}
+.rc-ask-label {
+  font-weight: 600;
+  flex: none;
+}
+.rc-ask-desc {
+  color: var(--muted);
+}
+.txt-body {
+  font-size: 0.8125rem;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 60vh;
+  overflow: auto;
+  margin: 0;
+}
+/* docx-preview 默认是灰底固定页宽；改成白底连续页，窄容器缩放由 DocxRenderer 用 zoom 计算 */
+.docx-body .docx-wrapper {
+  background: transparent;
+  padding: 0;
+  display: block;
+}
+.docx-body .docx-wrapper > section.docx {
+  margin: 0 auto 12px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
+}
+
+/* 文档/方案版本 chips */
+.ver-final {
+  color: var(--success);
+  font-weight: 600;
+}
+.doc-chip .v-act {
+  margin-left: 6px;
+  color: var(--accent);
+  font-size: 0.6875rem;
+}
+
+/* 任务详情页 */
+.td-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.td-title {
+  font-size: 1rem;
+  font-weight: 600;
+  flex: 1;
+  min-width: 200px;
+}
+.td-meta {
+  margin-top: 10px;
+  font-size: 0.75rem;
+  color: var(--muted);
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.td-scope {
+  margin-top: 10px;
+  background: rgba(43, 74, 203, 0.06);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 0.8125rem;
+}
+.td-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 8px;
+  padding: 6px 10px;
+  margin-top: 8px;
+  font-size: 0.75rem;
+}
+.td-pill.self {
+  border-color: var(--accent);
+  background: rgba(43, 74, 203, 0.05);
+}
+.td-evt-wrap {
+  max-height: 62vh;
+  overflow: auto;
+  padding-right: 4px;
+}
+/* 定稿方案 / 定稿需求：宽屏并排两栏、各自滚动，窄屏回落单栏。
+   用 flex 而非 auto-fit 网格：下方同需求任务卡会跨满所有自动列，宽屏算出 3 列时
+   第 3 列不算空列、不会被折叠，会留下整列空白。 */
+.td-docs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 16px;
+  align-items: flex-start;
+}
+.td-doc {
+  flex: 1 1 380px;
+  min-width: 0;
+}
+.td-full {
+  flex: 1 1 100%;
+}
+
+/* 预设头像选择器（只读内置头像，无上传） */
+.avatar-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.avatar-opt {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  line-height: 0;
+  cursor: pointer;
+}
+.avatar-opt.on {
+  border-color: var(--accent);
+}
+.avatar-opt.none {
+  opacity: 0.55;
+}
+
+
+}

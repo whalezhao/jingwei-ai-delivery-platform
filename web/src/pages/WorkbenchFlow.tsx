@@ -58,7 +58,6 @@ import {
   type PlanReviewSummary,
   type Req,
   type StageFlowRef,
-  type StageLink,
   type St,
   type Sys,
   type Task,
@@ -130,7 +129,7 @@ function reviewResultText(review: PlanReviewSummary | null): string {
   if (review.status === "running") return i18n.t("workbench.planReview.running");
   if (review.status === "done")
     return (Number(review.blockers) || 0) > 0
-      ? i18n.t("workbench.planReview.blockers", { n: review.blockers })
+      ? i18n.t("workbench.planReview.blockers", { n: review.blockers, count: review.blockers })
       : i18n.t("workbench.planReview.passed");
   if (review.status === "failed") return i18n.t("workbench.planReview.failed");
   return i18n.t("workbench.planReview.incomplete");
@@ -342,15 +341,27 @@ function CardShell({
     action?.onClick?.();
   };
   return (
+    // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- 仅 onClick 存在时通过展开属性设 role=button/tabIndex=0，并配 Enter/Space 处理
     <div
       className={`wb-card wb-stage st-${stage} s-${state}${className ? ` ${className}` : ""}`}
       data-card-id={ghost ? undefined : cardId}
       aria-hidden={ghost || undefined}
       style={ghost ? { visibility: "hidden" } : undefined}
       title={title}
-      role={onClick ? "button" : undefined}
-      tabIndex={onClick ? 0 : undefined}
-      onClick={onClick}
+      {...(onClick ? { role: "button", tabIndex: 0 } : {})}
+      aria-label={
+        onClick
+          ? (title ?? mainTitle ?? (typeof main === "string" ? main : undefined))
+          : undefined
+      }
+      onClick={
+        onClick
+          ? (event) => {
+              if ((event.target as HTMLElement).closest("a,button")) return;
+              onClick();
+            }
+          : undefined
+      }
       onKeyDown={onKeyDown}
     >
       <div className="wb-stage-head">
@@ -432,15 +443,11 @@ function TaskStageCard({
 }) {
   const { t } = useTranslation();
   const openTask = () => (task.can_open ? ctx.onOpenTask(task) : toast.info(t("errors.denied")));
-  const openReq = () => (r.can_open ? ctx.onOpenReq(r) : toast.info(t("errors.denied")));
   const err = errorStage(task, r, sys) === stage ? task.error : null;
   const timeTitle = t("workbench.createdUpdated", {
     created: fullT(task.created_at),
     updated: fullT(task.updated_at),
   });
-  const sysOwners = Array.isArray(sys?.owners) ? sys.owners : [];
-  const reqOwners = Array.isArray(r.owners) ? r.owners : [];
-  const owners = sysOwners.length ? sysOwners : reqOwners;
 
   if (stage === "dev") {
     const failed = task.status === "failed" || task.outcome === "failed";
@@ -753,9 +760,6 @@ function StageCard({
     onClick: openReq,
     denied: !req.can_open,
   });
-  const sysOwners = Array.isArray(sys?.owners) ? sys.owners : [];
-  const reqOwners = Array.isArray(req.owners) ? req.owners : [];
-  const owners = sysOwners.length ? sysOwners : reqOwners;
 
   if (stage === "doc") {
     const doc = req.doc;
@@ -1011,7 +1015,7 @@ function StageCard({
         stage="dev"
         state={state}
         badge={i18n.t(STEP_TEXT[state])}
-        main={tasks.length ? t("workbench.tasksN", { n: tasks.length }) : t("workbench.step.idle")}
+        main={tasks.length ? t("workbench.tasksN", { n: tasks.length, count: tasks.length }) : t("workbench.step.idle")}
         rows={[
           joinParts(
             tasks[0]?.runner_name ? `runner ${tasks[0].runner_name}` : null,
@@ -1790,7 +1794,8 @@ function layout(
   stageW: number,
   cardYs: Record<string, Record<number, { y: number; bottom: number }>>,
   laneYs: Record<string, Record<string, number>>,
-): { data: GraphData; width: number; height: number } {
+  targetHeight = 0,
+): { data: GraphData; width: number; height: number; contentHeight: number } {
   const nodes: any[] = [];
   const edges: any[] = [];
 
@@ -1809,7 +1814,6 @@ function layout(
   let top = LANE_HEAD_H + 8;
   rows.forEach((row, ri) => {
     const rework = row.find((d) => (d.datum as any).kind === "rework");
-    const historical = row.some((d) => !!(d.datum as any).historical);
     const hs = row.map((d) => heights[d.id] || 80);
     const reworkH = rework ? heights[rework.id] || 60 : 0;
     const rowH = Math.max(...hs);
@@ -2026,7 +2030,10 @@ function layout(
     });
   });
 
-  const height = Math.max(top, 1);
+  const contentHeight = Math.max(top, 1);
+  // 画布可用高度大于内容高度时，泳道表格本体（外框/列分隔线）向下延伸到画布底部；
+  // contentHeight 保持自然内容高度，供画布高度/最小高度计算，避免把撑开后的高度再喂回去
+  const height = Math.max(contentHeight, targetHeight);
   // 泳道：表头下沿一条渐隐细线 + 贯穿到底的列分隔线，压在连线和卡片下面（zIndex 低于边的 -1）
   nodes.push({
     id: "lane-header-rule",
@@ -2062,6 +2069,7 @@ function layout(
     data: { nodes, edges },
     width,
     height,
+    contentHeight,
   };
 }
 
@@ -2153,6 +2161,8 @@ export default function WorkbenchFlow({
   const [laneYs, setLaneYs] = useState<Record<string, Record<string, number>>>({});
   const [laneSlots, setLaneSlots] = useState<Record<string, Record<number, number>>>({});
   const [viewH, setViewH] = useState(0);
+  /** 泳道表格撑满画布时的内容坐标目标高度；可用高度不大于内容高度时保持 0、按自然内容高度排版 */
+  const [targetH, setTargetH] = useState(0);
 
   // 同一行内每个仓取各阶段子行最高值为统一槽高，子行才能跨阶段水平对齐
   const sizedRows = useMemo(
@@ -2189,13 +2199,21 @@ export default function WorkbenchFlow({
         };
       });
       el.querySelectorAll<HTMLElement>("[data-lane-id]").forEach((laneEl) => {
-        const lr = laneEl.getBoundingClientRect();
         const rowKey = laneEl.dataset.rowKey;
         const sid = Number(laneEl.dataset.laneId);
-        if (rowKey && sid) {
-          const m = (nextSlots[rowKey] ||= {});
-          if (lr.height > (m[sid] || 0)) m[sid] = Math.ceil(lr.height);
-        }
+        // 占位槽高度由 laneSlots 反推，量它只会把上一轮高度再喂回来；只量真实仓库子行的内容
+        if (!rowKey || !sid || laneEl.classList.contains("wb-lane-spacer")) return;
+        const body = laneEl.querySelector<HTMLElement>(".wb-lane-body");
+        if (!body) return;
+        const br = body.getBoundingClientRect();
+        if (!br.height) return;
+        // 量内容高度而非 .wb-lane 自身：.wb-lane 带 minHeight=laneSlots，直接量它会形成
+        // 「量高 → minHeight 取整 → 再量更高」的正反馈（ceil 每轮 +1px，最终无限 setState）。
+        const cs = getComputedStyle(laneEl);
+        const extra = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.borderTopWidth) || 0);
+        const m = (nextSlots[rowKey] ||= {});
+        const h = Math.ceil(br.height + extra);
+        if (h > (m[sid] || 0)) m[sid] = h;
       });
       el.querySelectorAll<HTMLElement>("[data-lane-anchor]").forEach((anchorEl) => {
         const ar = anchorEl.getBoundingClientRect();
@@ -2214,10 +2232,44 @@ export default function WorkbenchFlow({
   }, [sizedRows]);
 
   const built = useMemo(
-    () => layout(sizedRows, heights, stageW, cardYs, laneYs),
-    [sizedRows, heights, stageW, cardYs, laneYs],
+    () => layout(sizedRows, heights, stageW, cardYs, laneYs, targetH),
+    [sizedRows, heights, stageW, cardYs, laneYs, targetH],
   );
   builtRef.current = built;
+
+  // 画布占位高度：按「铺满当前宽度」缩放后的自然内容高度（不含画布撑高），
+  // 避免占位高度反过来把 .wb-flow 撑大或形成高度测量正反馈
+  const placeholderH = availW
+    ? Math.max(1, Math.ceil(built.contentHeight * Math.min(1, availW / built.width)))
+    : 0;
+
+  // .wb-flow 的最小高度 = 内容高度 + 自身 padding/border：flex-basis 0 + 动态 min-height，
+  // 视口变矮时能缩回内容高度（不会因画布曾撑高而滞留在旧高度），内容更高时仍由页面滚动。
+  const syncFlowMinHeight = useCallback((contentH: number) => {
+    const flow = hostRef.current?.parentElement;
+    if (!flow || contentH <= 0) return;
+    const cs = getComputedStyle(flow);
+    const extra =
+      (parseFloat(cs.paddingTop) || 0) +
+      (parseFloat(cs.paddingBottom) || 0) +
+      (parseFloat(cs.borderTopWidth) || 0) +
+      (parseFloat(cs.borderBottomWidth) || 0);
+    const next = `${Math.ceil(contentH + extra)}px`;
+    if (flow.style.minHeight !== next) flow.style.minHeight = next;
+  }, []);
+
+  // 图尚未加载时也先量一次容器宽度，让占位高度与最终画布一致
+  useLayoutEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const w = host.clientWidth;
+    if (!w) return;
+    setAvailW((prev) => (Math.abs(prev - w) < 2 ? prev : w));
+  }, []);
+
+  useLayoutEffect(() => {
+    if (placeholderH) syncFlowMinHeight(placeholderH);
+  }, [placeholderH, syncFlowMinHeight]);
 
   /** 上次真正 setData/render 时的数据签名：每 5s 轮询数据没变就跳过 G6 全量重绘 */
   const dataSigRef = useRef("");
@@ -2232,7 +2284,28 @@ export default function WorkbenchFlow({
     // 2px 死区：滚动条出现/消失导致的抖动不触发重排
     setAvailW((prev) => (Math.abs(prev - w) < 2 ? prev : w));
     const scale = Math.min(1, w / b.width); // 只缩不放：装得下就保持 1:1
-    const h = Math.max(1, Math.ceil(b.height * scale));
+    const contentH = Math.max(1, Math.ceil(b.contentHeight * scale));
+    syncFlowMinHeight(contentH);
+    // 宿主容器（.wb-flow）已撑开时，画布高度跟着撑满可用高度；内容更高时保持内容高度、页面滚动
+    let availableH = 0;
+    const parent = hostRef.current?.parentElement;
+    if (parent) {
+      const pcs = getComputedStyle(parent);
+      const pr = parent.getBoundingClientRect();
+      const inner =
+        pr.height -
+        (parseFloat(pcs.borderTopWidth) || 0) -
+        (parseFloat(pcs.borderBottomWidth) || 0) -
+        (parseFloat(pcs.paddingTop) || 0) -
+        (parseFloat(pcs.paddingBottom) || 0);
+      // 向下取到 0.01px：宿主高度不超过内容区高度，避免小数像素向上取整后撑出内部滚动条
+      if (inner > 0) availableH = Math.floor(inner * 100) / 100;
+    }
+    const h = Math.max(contentH, availableH);
+    // 可用高度大于内容高度时，布局在内容坐标系里把泳道外框/分隔线延伸到画布底部；
+    // 内容高于可用高度时保持 0，布局高度严格等于自然内容高度
+    const nextTargetH = availableH > contentH ? h / scale : 0;
+    setTargetH((prev) => (Math.abs(prev - nextTargetH) < 0.01 ? prev : nextTargetH));
     const v = viewRef.current;
     let resized = false;
     if (v.w !== w || v.h !== h || v.cw !== b.width) {
@@ -2251,7 +2324,7 @@ export default function WorkbenchFlow({
     graph.setData(b.data);
     graph.render();
     dataSigRef.current = sig;
-  }, []);
+  }, [syncFlowMinHeight]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -2261,7 +2334,25 @@ export default function WorkbenchFlow({
     let ro: ResizeObserver | undefined;
     let detachPan: (() => void) | undefined;
     let hintTimer: number | undefined;
+    let io: IntersectionObserver | undefined;
+    let resolveVisible: (() => void) | undefined;
     (async () => {
+      // G6 整包约 1.4MB：画布滚进视口才动态 import，首屏/视口外不下载也不建图
+      await new Promise<void>((resolve) => {
+        if (typeof IntersectionObserver === "undefined") {
+          resolve();
+          return;
+        }
+        resolveVisible = resolve;
+        io = new IntersectionObserver((entries) => {
+          if (!entries.some((e) => e.isIntersecting)) return;
+          io?.disconnect();
+          io = undefined;
+          resolve();
+        });
+        io.observe(host);
+      });
+      if (disposed) return;
       const [{ Graph, ExtensionCategory, register }, { ReactNode }] = await Promise.all([
         import("@antv/g6"),
         import("@antv/g6-extension-react"),
@@ -2491,15 +2582,18 @@ export default function WorkbenchFlow({
         host.removeEventListener("dblclick", onDblClick);
       };
 
-      // 视口宽度变化（窗口/侧栏折叠）时重新适配
+      // 视口宽度/高度变化（窗口/侧栏折叠/页面撑开）时重新适配
       ro = new ResizeObserver(() => {
         if (graphRef.current === graph) apply(graph);
       });
       ro.observe(host);
+      if (host.parentElement) ro.observe(host.parentElement);
     })();
 
     return () => {
       disposed = true;
+      io?.disconnect();
+      resolveVisible?.();
       ro?.disconnect();
       detachPan?.();
       window.clearTimeout(hintTimer);
@@ -2520,7 +2614,10 @@ export default function WorkbenchFlow({
 
   return (
     <>
-      <div ref={hostRef} style={{ width: "100%", height: viewH || built.height, overflow: "hidden" }} />
+      <div
+        ref={hostRef}
+        style={{ width: "100%", height: viewH || placeholderH, overflow: "hidden" }}
+      />
       <div className="wb-zoom">
         <button type="button" onClick={() => zoomApi.current.by(1 / 1.2)} title={t("workbench.zoomOut")} aria-label={t("workbench.zoomOut")}>
           −

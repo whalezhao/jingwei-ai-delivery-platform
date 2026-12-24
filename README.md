@@ -46,7 +46,7 @@ octo 群 ← 播报/派单 ← vega-api ← webhook ← GitLab 13.12
 | `api/vega` | Python 3.12 · FastAPI · SQLAlchemy async · SQLite（开发）/ PostgreSQL（部署）· APScheduler | api 与 runner 同仓两入口 |
 | `qa/` | Python 3.13 · FastAPI · SQLAlchemy async · Alembic · PostgreSQL | 测试服务 `qa-api` 与执行节点 `qa-worker`；用例、批次、环境、报告 |
 | `qa/runner` | Node 20 · Playwright · YAML 用例 | worker 内按 run 生成独立子目录执行，报告转 Markdown 落产物卷 |
-| `web/` | Vite 5 · React 19 · Tailwind v4 · beUI（源码内置）· motion · lucide-react | 工作台 / 需求池 / 对话 / 任务 / 测试 / 统计 |
+| `web/` | Vite 6 · React 19 · Tailwind v4 · beUI（源码内置）· motion · lucide-react | 工作台 / 需求池 / 对话 / 任务 / 测试 / 统计 |
 | GitLab 集成 | 自研 httpx 薄客户端（`vega/gitlab.py`） | 适配 13.12 的坑：webhook 全局单址 + 组 secret 识别、不发 merge 事件 → `merge_poll` 10 分钟轮询兜底 |
 | 通知 | octo bot API 直连（`vega/octo.py`） | @任务创建人 / 项目负责人 / 推送人 |
 | LLM | 人员 → 研发组 → 项目三级配置解析（`vega/llm.py`），runner 侧 claude CLI | 需求/方案/评审/CI 分析共用一套解析链 |
@@ -72,7 +72,7 @@ vega/
 
 ## 快速开始
 
-依赖：Python 3.12+（api）、Python 3.13 + uv（qa）、Node 20+（pnpm），以及 `claude` CLI（仅 runner 需要）。
+依赖：Python 3.12+（api）、Python 3.13 + uv（qa）、Node 22.18+（web pnpm；qa/runner 可用 Node 20+），以及 `claude` CLI（仅 runner 需要）。
 
 ```bash
 # 1. 后端

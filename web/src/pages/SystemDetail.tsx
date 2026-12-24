@@ -125,7 +125,7 @@ export default function SystemDetail() {
         <button
           type="button"
           onClick={() => nav("/systems")}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-[0.8125rem] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         >
           <ArrowLeft className="size-3.5" />
           {t("systemDetail.back")}
@@ -139,13 +139,13 @@ export default function SystemDetail() {
       ) : err ? (
         <ErrorState message={err} onRetry={load} />
       ) : events.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-border px-4 py-12 text-center text-[13px] text-muted-foreground">
+        <div className="rounded-xl border border-dashed border-border px-4 py-12 text-center text-[0.8125rem] text-muted-foreground">
           {t("systemDetail.empty")}
         </div>
       ) : (
         <section>
           <div className="mb-4 flex items-center gap-2">
-            <h2 className="m-0 text-[15px] font-semibold text-foreground">
+            <h2 className="m-0 text-[0.9375rem] font-semibold text-foreground">
               {t("systemDetail.timeline")}
             </h2>
             <Badge>{t("systemDetail.count", { n: events.length })}</Badge>
@@ -173,14 +173,14 @@ export default function SystemDetail() {
                           : t("systemDetail.requirement")}
                       </Badge>
                       <Badge>{t("systemDetail.version", { v: ev.version })}</Badge>
-                      <span className="text-[11px] text-muted-foreground">
+                      <span className="text-[0.6875rem] text-muted-foreground">
                         {ev.requirement_code}
                       </span>
                     </div>
-                    <div className="mt-1.5 break-words text-[14px] font-medium text-foreground group-hover:text-primary">
+                    <div className="mt-1.5 break-words text-[0.875rem] font-medium text-foreground group-hover:text-primary">
                       {ev.name}
                     </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12px] text-muted-foreground">
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[0.75rem] text-muted-foreground">
                       <span>{fmtTime(ev.time)}</span>
                       {ev.filename ? <span>{ev.filename}</span> : null}
                       <span className="inline-flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
@@ -215,7 +215,7 @@ export default function SystemDetail() {
                       : t("systemDetail.requirement")}
                   </Badge>
                   <Badge>{t("systemDetail.version", { v: selected.version })}</Badge>
-                  <span className="text-[11px] text-muted-foreground">
+                  <span className="text-[0.6875rem] text-muted-foreground">
                     {selected.requirement_code} · {fmtTime(selected.time)}
                   </span>
                 </div>
@@ -223,7 +223,7 @@ export default function SystemDetail() {
                   {selected.name}
                 </h3>
                 {selected.kind === "requirement" ? (
-                  <div className="mt-0.5 text-[12px] text-muted-foreground">
+                  <div className="mt-0.5 text-[0.75rem] text-muted-foreground">
                     {t("systemDetail.reqDoc")}
                     {selected.filename ? ` · ${selected.filename}` : ""}
                   </div>

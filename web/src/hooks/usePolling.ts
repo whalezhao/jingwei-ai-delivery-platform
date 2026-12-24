@@ -20,6 +20,7 @@ export function usePolling(
   const fnRef = useRef(fn);
   fnRef.current = fn;
   const runningRef = useRef(false);
+  const seqRef = useRef(0);
 
   useEffect(() => {
     if (!enabled || !(ms > 0)) return;
@@ -31,14 +32,22 @@ export function usePolling(
       try {
         const result = fnRef.current();
         if (result && typeof (result as Promise<void>).then === "function") {
+          const seq = ++seqRef.current;
+          const guardMs = Math.max(30_000, ms + 5_000);
           runningRef.current = true;
+          // 单次 tick 最长耗时保险：挂起请求（例如 devtools block）不能让轮询永久锁死
+          const guard = window.setTimeout(() => {
+            if (seq === seqRef.current) runningRef.current = false;
+          }, guardMs);
+          const release = () => {
+            window.clearTimeout(guard);
+            if (seq === seqRef.current) runningRef.current = false;
+          };
           (result as Promise<void>)
             .catch(() => {
               /* 错误由调用方在 fn 内处理，这里只防止 unhandled rejection */
             })
-            .finally(() => {
-              runningRef.current = false;
-            });
+            .finally(release);
         }
       } catch {
         /* fn 同步抛错不应终止后续 tick */
@@ -65,6 +74,8 @@ export function usePolling(
 
     return () => {
       cancelled = true;
+      runningRef.current = false;
+      seqRef.current += 1;
       if (timer !== undefined) clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };

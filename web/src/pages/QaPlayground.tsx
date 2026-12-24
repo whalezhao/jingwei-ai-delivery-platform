@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { QaNav, useHiddenPolling } from "./qa/kit";
+import { PlaygroundStatusBadge, QaNav, useHiddenPolling } from "./qa/kit";
 import {
   ExternalLink,
   MonitorPlay,
@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import Page from "../Page";
 import { useGroup } from "../group";
+import { mergeSearchParams } from "../lib/searchParams";
 import {
   closeQaPlaygroundSession,
   completeQaPlaygroundSession,
@@ -40,18 +41,8 @@ import { Input } from "../components/motion/input";
 import { Button } from "../components/motion/button/index";
 import { toast } from "../ui/toast";
 import { confirm } from "../ui/confirm";
+import { fmtTime, timeTitle } from "../lib/time";
 
-const STATUS_TONE: Record<string, "neutral" | "info" | "success" | "warning" | "danger"> = {
-  idle: "neutral",
-  starting: "info",
-  ready: "success",
-  busy: "info",
-  failed: "danger",
-  offline: "danger",
-};
-
-const when = (v: string | null | undefined) =>
-  v ? v.slice(0, 19).replace("T", " ") : "—";
 
 function absolute(url: string) {
   if (/^https?:\/\//.test(url)) return url;
@@ -62,13 +53,9 @@ export default function QaPlayground() {
   const { t } = useTranslation();
   const { projects, projectId, setProjectId } = useGroup();
   const [sp, setSp] = useSearchParams();
-  const [tab, setTabState] = useState(sp.get("tab") === "pool" ? "pool" : "session");
+  const tab = sp.get("tab") === "pool" ? "pool" : "session";
   const setTab = (next: string) => {
-    setTabState(next);
-    const q = new URLSearchParams(sp);
-    if (next === "session") q.delete("tab");
-    else q.set("tab", next);
-    setSp(q, { replace: true });
+    setSp((prev) => mergeSearchParams(prev, { tab: next === "session" ? null : next }));
   };
 
   const [environments, setEnvironments] = useState<QaEnv[]>([]);
@@ -251,7 +238,7 @@ export default function QaPlayground() {
         title: t("qa.playground.slot"),
         width: 120,
         render: (_, row) => (
-          <span className="font-mono text-[12px]">
+          <span className="font-mono text-[0.75rem]">
             #{row.container}-{row.slot}
           </span>
         ),
@@ -260,13 +247,13 @@ export default function QaPlayground() {
         title: t("qa.common.status"),
         dataIndex: "status",
         width: 100,
-        render: (value) => <Badge tone={STATUS_TONE[value] ?? "neutral"}>{value}</Badge>,
+        render: (value) => <PlaygroundStatusBadge status={value} />,
       },
       {
         title: t("qa.playground.owner"),
         dataIndex: "owner",
         render: (value, row) => (
-          <span className="truncate text-[12px]">
+          <span className="truncate text-[0.75rem]">
             {value || "—"}
             {row.label ? (
               <span className="text-muted-foreground"> · {row.label}</span>
@@ -278,7 +265,11 @@ export default function QaPlayground() {
         title: t("qa.playground.startedAt"),
         dataIndex: "started_at",
         width: 170,
-        render: (value) => <span className="font-mono text-[11px]">{when(value)}</span>,
+        render: (value) => (
+          <span className="font-mono text-[0.6875rem]" title={timeTitle(value)}>
+            {fmtTime(value)}
+          </span>
+        ),
       },
       {
         title: t("qa.common.actions"),
@@ -289,7 +280,7 @@ export default function QaPlayground() {
               {t("qa.playground.release")}
             </Button>
           ) : (
-            <span className="text-[12px] text-muted-foreground">—</span>
+            <span className="text-[0.75rem] text-muted-foreground">—</span>
           ),
       },
     ],
@@ -303,7 +294,7 @@ export default function QaPlayground() {
         title: t("qa.playground.slot"),
         width: 100,
         render: (_, row) => (
-          <span className="font-mono text-[12px]">
+          <span className="font-mono text-[0.75rem]">
             #{row.container}-{row.slot}
           </span>
         ),
@@ -311,20 +302,24 @@ export default function QaPlayground() {
       {
         title: t("qa.playground.owner"),
         width: 160,
-        render: (_, row) => <span className="truncate text-[12px]">{row.label || "—"}</span>,
+        render: (_, row) => <span className="truncate text-[0.75rem]">{row.label || "—"}</span>,
       },
       {
         title: t("qa.playground.reason"),
         dataIndex: "reason",
         render: (value) => (
-          <span className="truncate text-[12px] text-muted-foreground">{value || "—"}</span>
+          <span className="truncate text-[0.75rem] text-muted-foreground">{value || "—"}</span>
         ),
       },
       {
         title: t("qa.playground.startedAt"),
         dataIndex: "startedAt",
         width: 170,
-        render: (value) => <span className="font-mono text-[11px]">{when(value)}</span>,
+        render: (value) => (
+          <span className="font-mono text-[0.6875rem]" title={timeTitle(value)}>
+            {fmtTime(value)}
+          </span>
+        ),
       },
     ],
     [t],
@@ -342,31 +337,36 @@ export default function QaPlayground() {
       }
     >
       <QaNav />
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <span className="text-[12px] text-muted-foreground">{t("qa.flows.project")}</span>
-        <SearchSelect
-          value={projectId}
-          onChange={(value) => setProjectId(value == null ? null : Number(value))}
-          options={projects.map((project) => ({
-            value: project.id,
-            label: project.code ? `${project.name}（${project.code}）` : project.name,
-          }))}
-          placeholder={t("qa.flows.pickProject")}
-          className="w-[260px]"
-        />
-      </div>
-
       <Tabs value={tab} onValueChange={setTab} variant="segment">
-        <TabsList className="mb-3">
-          <TabsTrigger value="session">{t("qa.playground.tabSession")}</TabsTrigger>
-          <TabsTrigger value="pool">{t("qa.playground.tabPool")}</TabsTrigger>
-        </TabsList>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <TabsList wrapperClassName="min-w-0 flex-1 max-sm:basis-full">
+            <TabsTrigger value="session">{t("qa.playground.tabSession")}</TabsTrigger>
+            <TabsTrigger value="pool">{t("qa.playground.tabPool")}</TabsTrigger>
+          </TabsList>
+          <div className="flex min-w-0 items-center gap-2 max-sm:w-full">
+            <span className="shrink-0 text-[0.75rem] text-muted-foreground">
+              {t("qa.flows.project")}
+            </span>
+            <div className="min-w-0 w-[260px] max-sm:w-auto max-sm:flex-1">
+              <SearchSelect
+                value={projectId}
+                onChange={(value) => setProjectId(value == null ? null : Number(value))}
+                options={projects.map((project) => ({
+                  value: project.id,
+                  label: project.code ? `${project.name}（${project.code}）` : project.name,
+                }))}
+                placeholder={t("qa.flows.pickProject")}
+                className="w-full"
+              />
+            </div>
+          </div>
+        </div>
 
         <TabsContent value="session">
           <div className="rounded-xl border border-border bg-card p-4">
             <div className="grid gap-3 md:grid-cols-[220px_1fr_auto] md:items-end">
               <div className="flex flex-col gap-1.5">
-                <span className="px-1 text-[12px] font-medium text-muted-foreground">
+                <span className="px-1 text-sm font-medium text-foreground">
                   {t("qa.playground.environment")}
                 </span>
                 <SearchSelect
@@ -387,12 +387,17 @@ export default function QaPlayground() {
                 onChange={setPageUrl}
                 placeholder={t("qa.playground.pageUrlPlaceholder")}
               />
-              <Button size="sm" disabled={starting || projectId == null} onClick={() => void start()}>
+              <Button
+                size="sm"
+                className="h-9 rounded-lg px-4 text-[0.8125rem]"
+                disabled={starting || projectId == null}
+                onClick={() => void start()}
+              >
                 <Play className="size-3.5" />
                 {session ? t("qa.playground.restart") : t("qa.playground.start")}
               </Button>
             </div>
-            <p className="mt-2 text-[11px] text-muted-foreground">
+            <p className="mt-2 text-[0.6875rem] text-muted-foreground">
               {t("qa.playground.hint")}
             </p>
           </div>
@@ -405,10 +410,8 @@ export default function QaPlayground() {
           ) : (
             <div className="mt-3 overflow-hidden rounded-xl border border-border bg-card">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
-                <div className="flex items-center gap-2 text-[12px]">
-                  <Badge tone={STATUS_TONE[status?.status ?? "starting"] ?? "info"}>
-                    {status?.status ?? "starting"}
-                  </Badge>
+                <div className="flex items-center gap-2 text-[0.75rem]">
+                  <PlaygroundStatusBadge status={status?.status} />
                   <span className="font-mono text-muted-foreground">{session.id.slice(0, 8)}</span>
                   {status?.error ? (
                     <span className="text-destructive">{status.error}</span>
@@ -442,7 +445,7 @@ export default function QaPlayground() {
               />
               {replay.length > 0 ? (
                 <div className="border-t border-border px-4 py-3">
-                  <div className="mb-2 flex items-center gap-2 text-[12px] font-medium text-foreground">
+                  <div className="mb-2 flex items-center gap-2 text-[0.75rem] font-medium text-foreground">
                     <Unplug className="size-3.5" />
                     {t("qa.playground.replay", { n: replay.length })}
                   </div>
@@ -450,7 +453,7 @@ export default function QaPlayground() {
                     {replay.map((item, index) => (
                       <li
                         key={`${item.node}-${index}`}
-                        className="flex gap-2 border-b border-border/60 py-1 text-[11px] last:border-b-0"
+                        className="flex gap-2 border-b border-border/60 py-1 text-[0.6875rem] last:border-b-0"
                       >
                         <span className="w-6 shrink-0 font-mono text-muted-foreground">
                           {index + 1}
@@ -480,7 +483,7 @@ export default function QaPlayground() {
               [t("qa.playground.offline"), pool?.offline, "danger"],
             ].map(([label, value, tone]) => (
               <div key={String(label)} className="rounded-lg border border-border bg-card px-3 py-2">
-                <div className="text-[11px] text-muted-foreground">{label}</div>
+                <div className="text-[0.6875rem] text-muted-foreground">{label}</div>
                 <div className="mt-0.5 flex items-center gap-2">
                   <span className="text-xl font-semibold">{value ?? "—"}</span>
                   <Badge tone={tone as any}>{label}</Badge>

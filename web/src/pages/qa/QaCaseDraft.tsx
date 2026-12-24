@@ -11,11 +11,13 @@ import {
   Save,
   Send,
   Sparkles,
+  Square,
   Trash2,
   User,
   XCircle,
 } from "lucide-react";
 import Page from "../../ui/Page";
+import SearchSelect from "../../ui/SearchSelect";
 import { Button } from "../../components/motion/button/index";
 import { confirm } from "../../ui/confirm";
 import { toast } from "../../ui/toast";
@@ -32,7 +34,7 @@ import { Hint, QaNav } from "./kit";
 import QaCaseTree from "./QaCaseTree";
 import QaDebugModal, { type DebugTarget } from "./QaDebugModal";
 import QaStepYamlPanel from "./QaStepYamlPanel";
-import { updateStepOption, yamlRows, type Step } from "./stepYaml";
+import { updateStepOption, yamlErrorLine, yamlRows, type Step } from "./stepYaml";
 
 interface ChatMessage {
   role: "user" | "assistant";
@@ -54,9 +56,19 @@ interface ValidateResult {
 const PRIORITIES = ["P0", "P1", "P2", "P3"];
 
 const fieldCls =
-  "w-full rounded-lg border border-border bg-background px-3 py-2 text-[13px] text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-primary/60 focus:ring-2 focus:ring-primary/10";
+  "w-full rounded-lg border border-border-strong bg-background px-3 py-2 text-[0.8125rem] text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-primary focus:ring-2 focus:ring-primary focus:ring-inset";
 
-const labelCls = "mb-1.5 block text-[12px] font-medium text-muted-foreground";
+const labelCls = "mb-1.5 block text-[0.75rem] font-medium text-muted-foreground";
+
+function draftMetaKey(cid: string | undefined, fid: string | undefined) {
+  let who = "anon";
+  try {
+    who = localStorage.getItem("vega_me") || "anon";
+  } catch {
+    /* localStorage 不可用时退化为匿名键 */
+  }
+  return `qa_case_draft_meta:${who}:${cid ? `case:${cid}` : `feature:${fid || ""}`}`;
+}
 
 /**
  * AI 用例草稿页：独立页面，同时承载「AI 生成用例」和「AI 修改用例」。
@@ -96,6 +108,15 @@ export default function QaCaseDraft() {
   const [saving, setSaving] = useState(false);
 
   const [validation, setValidation] = useState<ValidateResult | null>(null);
+  const [saved, setSaved] = useState<{
+    yaml: string | null;
+    steps: Step[];
+    name: string;
+    description: string;
+    priority: string;
+    defectIds: string;
+    stageOverride: string;
+  } | null>(null);
   const [validating, setValidating] = useState(false);
   const [draftState, setDraftState] = useState<"idle" | "saving" | "saved">("idle");
 
@@ -107,6 +128,7 @@ export default function QaCaseDraft() {
 
   const chatRef = useRef<HTMLDivElement>(null);
   const aliveRef = useRef(true);
+  const streamRef = useRef<AbortController | null>(null);
 
   /* ------------------------------------------------------------ 初始化加载 */
   useEffect(() => {
@@ -121,6 +143,7 @@ export default function QaCaseDraft() {
     setSteps([]);
     setDiff(null);
     setValidation(null);
+    setSaved(null);
     setMode("rewrite");
     setDraftState("idle");
     setFeatureOptions([]);
@@ -152,6 +175,15 @@ export default function QaCaseDraft() {
           baseYaml = c.yaml_content || null;
           baseSteps = c.steps || [];
           draftPath = `/api/cases/${cid}/ai-draft`;
+          setSaved({
+            yaml: baseYaml,
+            steps: baseSteps,
+            name: c.name,
+            description: c.description || "",
+            priority: c.priority || "",
+            defectIds: c.defect_ids || "",
+            stageOverride: c.stage_override || "",
+          });
           setName(c.name);
           setDescription(c.description || "");
           setPriority(c.priority || "");
@@ -223,6 +255,20 @@ export default function QaCaseDraft() {
             /* 功能列表只是切换入口 */
           }
         }
+        // 草稿元数据（名称/优先级/描述）落在本地；后端草稿 schema 暂只存对话与 YAML
+        try {
+          const raw = localStorage.getItem(draftMetaKey(cid, fid));
+          if (raw) {
+            const meta = JSON.parse(raw);
+            if (meta && typeof meta === "object") {
+              if (typeof meta.name === "string") setName(meta.name);
+              if (typeof meta.priority === "string") setPriority(meta.priority);
+              if (typeof meta.description === "string") setDescription(meta.description);
+            }
+          }
+        } catch {
+          /* 草稿元数据损坏则忽略 */
+        }
         if (aliveRef.current) setHydrated(true);
       } catch (e: any) {
         if (aliveRef.current) setError(e?.message || String(e));
@@ -243,6 +289,14 @@ export default function QaCaseDraft() {
     const timer = window.setTimeout(async () => {
       const path = cid ? `/api/cases/${cid}/ai-draft` : `/api/features/${featureId}/ai-draft`;
       try {
+        localStorage.setItem(
+          draftMetaKey(cid, fid),
+          JSON.stringify({ name, priority, description }),
+        );
+      } catch {
+        /* localStorage 不可用时只依赖后端对话草稿 */
+      }
+      try {
         await qa(path, {
           method: "PUT",
           body: JSON.stringify({ messages, yaml, input }),
@@ -253,7 +307,7 @@ export default function QaCaseDraft() {
       }
     }, 800);
     return () => window.clearTimeout(timer);
-  }, [messages, yaml, input, hydrated, featureId, cid]);
+  }, [messages, yaml, input, name, priority, description, hydrated, featureId, cid, fid]);
 
   /* ------------------------------------------------------------ YAML 自动校验 */
   useEffect(() => {
@@ -300,6 +354,8 @@ export default function QaCaseDraft() {
       setMessages([...history, { role: "assistant", content: "" }]);
       setInput("");
       setBusy(true);
+      const ac = new AbortController();
+      streamRef.current = ac;
       try {
         await qaStream(
           `/api/features/${featureId}/ai/case-draft/stream`,
@@ -344,16 +400,35 @@ export default function QaCaseDraft() {
               });
             }
           },
+          { signal: ac.signal },
         );
       } catch (e: any) {
-        toast.error(e?.message || String(e));
-        setMessages((msgs) => msgs.slice(0, -1));
+        if (ac.signal.aborted) {
+          toast.info(t("qa.case.aiStopped"));
+          setMessages((msgs) => {
+            if (!msgs.length) return msgs;
+            const last = msgs[msgs.length - 1];
+            return last.role === "assistant" && !last.content ? msgs.slice(0, -1) : msgs;
+          });
+        } else {
+          toast.error(e?.message || String(e));
+          setMessages((msgs) => msgs.slice(0, -1));
+        }
       } finally {
+        if (streamRef.current === ac) streamRef.current = null;
         setBusy(false);
       }
     },
     [input, busy, featureId, modelReady, mode, yaml, messages, t],
   );
+
+  // 离开草稿页（含切换到其他功能/用例路由）时中止仍在进行的流式生成
+  useEffect(() => {
+    return () => {
+      streamRef.current?.abort();
+      streamRef.current = null;
+    };
+  }, [cid, fid]);
 
   const clearChat = async () => {
     const ok = await confirm({
@@ -366,6 +441,41 @@ export default function QaCaseDraft() {
     setDiff(null);
   };
 
+  const draftDiffers = useMemo(() => {
+    if (!isEdit || !saved) return false;
+    return (
+      yaml !== saved.yaml ||
+      name !== saved.name ||
+      description !== saved.description ||
+      priority !== saved.priority ||
+      defectIds !== saved.defectIds ||
+      stageOverride !== saved.stageOverride
+    );
+  }, [isEdit, saved, yaml, name, description, priority, defectIds, stageOverride]);
+
+  const discardDraft = async () => {
+    if (!saved) return;
+    const ok = await confirm({
+      title: t("qa.case.discardDraftTitle"),
+      description: t("qa.case.discardDraftDesc"),
+      confirmText: t("qa.case.discardDraft"),
+      danger: true,
+    });
+    if (!ok) return;
+    setYaml(saved.yaml);
+    setSteps(saved.steps);
+    setName(saved.name);
+    setDescription(saved.description);
+    setPriority(saved.priority);
+    setDefectIds(saved.defectIds);
+    setStageOverride(saved.stageOverride);
+    setMessages([]);
+    setInput("");
+    setDiff(null);
+    setValidation(null);
+    setYamlErrors([]);
+  };
+
   /* ------------------------------------------------------------ 保存 */
   const save = async () => {
     if (saving || !featureId) return;
@@ -376,6 +486,16 @@ export default function QaCaseDraft() {
     if (!yaml || !yaml.trim()) {
       toast.error(t("qa.caseEditor.needYaml"));
       return;
+    }
+    const currentErrors = validation?.ok === false ? validation.errors : yamlErrors;
+    if (currentErrors.length > 0) {
+      const ok = await confirm({
+        title: t("qa.case.saveInvalidTitle"),
+        description: t("qa.case.saveInvalidDesc", { n: currentErrors.length }),
+        confirmText: t("qa.case.saveAnyway"),
+        danger: true,
+      });
+      if (!ok) return;
     }
     const body = {
       name: name.trim(),
@@ -397,6 +517,11 @@ export default function QaCaseDraft() {
           }),
         });
         toast.success(t("qa.common.saved"));
+        try {
+          localStorage.removeItem(draftMetaKey(cid, fid));
+        } catch {
+          /* ignore */
+        }
         nav(`/qa/cases/${cid}/edit`, { replace: true });
       } else {
         const created = await qa<QaCase>(`/api/features/${featureId}/cases`, {
@@ -404,6 +529,11 @@ export default function QaCaseDraft() {
           body: JSON.stringify({ ...body, change_source: "ai" }),
         });
         toast.success(t("qa.caseEditor.created"));
+        try {
+          localStorage.removeItem(draftMetaKey(cid, fid));
+        } catch {
+          /* ignore */
+        }
         nav(`/qa/cases/${created.id}/edit`, { replace: true });
       }
     } catch (e: any) {
@@ -452,10 +582,65 @@ export default function QaCaseDraft() {
     setDebugOpen(true);
   };
 
+  const locateLine = (line: number) => {
+    const editor = document.querySelector<HTMLTextAreaElement>(
+      '[data-testid="qa-yaml-editor"]',
+    );
+    if (editor) {
+      const lines = (yaml || "").split("\n");
+      const before = lines.slice(0, line - 1).join("\n").length + (line > 1 ? 1 : 0);
+      const lineText = lines[line - 1] ?? "";
+      editor.focus();
+      editor.setSelectionRange(before, before + lineText.length);
+      const lh = parseFloat(getComputedStyle(editor).lineHeight) || 18;
+      editor.scrollTop = Math.max(0, (line - 3) * lh);
+      return;
+    }
+    const node =
+      document.querySelector(`[data-testid="qa-steps-scroll"] [data-line="${line}"]`) ??
+      document.querySelector(`[data-line="${line}"]`);
+    node?.scrollIntoView({ block: "center", behavior: "smooth" });
+  };
+
+  const simpleLineDiff = (before: string, after: string) => {
+    const a = before.split("\n");
+    const b = after.split("\n");
+    const dp = Array.from({ length: a.length + 1 }, () =>
+      new Array<number>(b.length + 1).fill(0),
+    );
+    for (let i = a.length - 1; i >= 0; i--) {
+      for (let j = b.length - 1; j >= 0; j--) {
+        dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    const out: string[] = [];
+    let i = 0;
+    let j = 0;
+    while (i < a.length || j < b.length) {
+      if (i < a.length && j < b.length && a[i] === b[j]) {
+        out.push(`  ${a[i]}`);
+        i++;
+        j++;
+      } else if (j < b.length && (i >= a.length || dp[i][j + 1] >= dp[i + 1][j])) {
+        out.push(`+ ${b[j]}`);
+        j++;
+      } else {
+        out.push(`- ${a[i]}`);
+        i++;
+      }
+    }
+    return out.join("\n");
+  };
+
   /* ------------------------------------------------------------ 步骤预览 */
   const rows = useMemo(() => yamlRows(yaml || "", steps), [yaml, steps]);
   const lineCount = useMemo(() => (yaml ? yaml.replace(/\n+$/, "").split("\n").length : 0), [yaml]);
   const errors = validation?.ok === false ? validation.errors : yamlErrors;
+  const shownDiff =
+    diff ||
+    (isEdit && saved && saved.yaml !== yaml
+      ? simpleLineDiff(saved.yaml || "", yaml || "")
+      : null);
 
   const examples = [
     t("qa.case.aiExample1"),
@@ -486,7 +671,7 @@ export default function QaCaseDraft() {
         <span className="flex items-center gap-2">
           <Link
             to={featureId ? `/qa/features/${featureId}` : "/qa/features"}
-            className="inline-flex items-center gap-1 text-[13px] font-normal text-muted-foreground hover:text-primary"
+            className="inline-flex items-center gap-1 text-[0.8125rem] font-normal text-muted-foreground hover:text-primary"
           >
             <ChevronLeft className="size-4" />
             {featureName || t("qa.caseEditor.backToFeature")}
@@ -501,18 +686,18 @@ export default function QaCaseDraft() {
       actions={
         <div className="flex items-center gap-2">
           {!isEdit && featureOptions.length > 0 && (
-            <select
+            <SearchSelect
               aria-label={t("qa.case.aiSelectFeature")}
               value={featureId}
-              onChange={(e) => nav(`/qa/cases/new/${e.target.value}`)}
-              className="h-[34px] max-w-[220px] rounded-lg border border-border bg-background px-2.5 text-[12px] text-foreground outline-none focus:border-primary/60"
-            >
-              {featureOptions.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
-                </option>
-              ))}
-            </select>
+              onChange={(v) => {
+                const next = v == null ? "" : String(v);
+                if (next && next !== featureId) nav(`/qa/cases/new/${next}`);
+              }}
+              options={featureOptions.map((f) => ({ value: f.id, label: f.name }))}
+              placeholder={t("qa.case.aiSelectFeature")}
+              searchPlaceholder={t("common.search")}
+              className="h-[34px] w-[200px] min-w-0 max-w-full rounded-lg border border-border-strong bg-background px-2.5 text-[0.75rem] text-foreground"
+            />
           )}
           <Link to={featureId ? `/qa/features/${featureId}` : "/qa/features"}>
             <Button variant="outline" size="sm" className="rounded-lg">
@@ -529,8 +714,25 @@ export default function QaCaseDraft() {
     >
       <QaNav />
 
+      {draftDiffers ? (
+        <div
+          role="status"
+          data-testid="qa-draft-differs"
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[0.75rem] text-warning"
+        >
+          <span>{t("qa.case.draftDiffers")}</span>
+          <button
+            type="button"
+            onClick={() => void discardDraft()}
+            className="rounded-md border border-warning/40 px-2 py-0.5 font-medium transition-colors hover:bg-warning/10"
+          >
+            {t("qa.case.discardDraft")}
+          </button>
+        </div>
+      ) : null}
+
       {modelReady === false ? (
-        <div className="mb-4 rounded-xl border border-warning/30 bg-warning/10 p-4 text-[13px] leading-relaxed text-foreground">
+        <div className="mb-4 rounded-xl border border-warning/30 bg-warning/10 p-4 text-[0.8125rem] leading-relaxed text-foreground">
           <p className="m-0">{t("qa.case.aiModelMissing")}</p>
           <Link
             to={`/systems/${systemId}/qa?tab=config`}
@@ -548,12 +750,12 @@ export default function QaCaseDraft() {
         {/* 中：AI 对话（吸顶定高，输入框始终露在状态栏上方） */}
         <section className="flex min-h-[520px] flex-col rounded-xl border border-border bg-card shadow-sm lg:sticky lg:top-4 lg:h-[calc(100vh-240px)] lg:max-h-[820px]">
           <header className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
-            <div className="flex items-center gap-2 text-[13px] font-semibold text-foreground">
+            <div className="flex items-center gap-2 text-[0.8125rem] font-semibold text-foreground">
               <Sparkles className="size-4 text-primary" />
               {isEdit ? t("qa.case.aiModify") : t("qa.case.aiGen")}
             </div>
             <div className="flex items-center gap-2">
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-[0.6875rem] text-muted-foreground">
                 {draftState === "saving"
                   ? t("qa.common.loading")
                   : draftState === "saved"
@@ -565,7 +767,7 @@ export default function QaCaseDraft() {
                   type="button"
                   onClick={clearChat}
                   title={t("qa.case.aiClearChat")}
-                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[0.6875rem] text-muted-foreground hover:bg-muted hover:text-foreground"
                 >
                   <Trash2 className="size-3.5" />
                   {t("qa.case.aiClearChat")}
@@ -580,10 +782,10 @@ export default function QaCaseDraft() {
                 <div className="mx-auto mb-3 grid size-10 place-items-center rounded-full bg-primary/10 text-primary">
                   <Bot className="size-5" />
                 </div>
-                <p className="m-0 text-[13px] font-medium text-foreground">
+                <p className="m-0 text-[0.8125rem] font-medium text-foreground">
                   {t("qa.case.aiEmptyHint")}
                 </p>
-                <p className="mt-1 text-[12px] text-muted-foreground">
+                <p className="mt-1 text-[0.75rem] text-muted-foreground">
                   {t("qa.case.aiPrompt")}
                 </p>
                 <div className="mt-4 flex flex-col gap-2 text-left">
@@ -592,7 +794,7 @@ export default function QaCaseDraft() {
                       key={ex}
                       type="button"
                       onClick={() => setInput(ex)}
-                      className="rounded-lg border border-border bg-background/60 px-3 py-2 text-[12px] text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+                      className="rounded-lg border border-border bg-background/60 px-3 py-2 text-[0.75rem] text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
                     >
                       {ex}
                     </button>
@@ -615,7 +817,7 @@ export default function QaCaseDraft() {
                     {m.role === "user" ? <User className="size-3.5" /> : <Bot className="size-3.5" />}
                   </div>
                   <div
-                    className={`max-w-[85%] whitespace-pre-wrap break-words rounded-xl px-3 py-2 text-[13px] leading-relaxed ${
+                    className={`max-w-[85%] whitespace-pre-wrap break-words rounded-xl px-3 py-2 text-[0.8125rem] leading-relaxed ${
                       m.role === "user"
                         ? "bg-primary text-primary-foreground"
                         : "border border-border bg-background/70 text-foreground"
@@ -644,7 +846,7 @@ export default function QaCaseDraft() {
                       m === "rewrite" ? "qa.case.aiModeRewriteTip" : "qa.case.aiModeAppendTip",
                     )}
                     onClick={() => setMode(m)}
-                    className={`rounded-md px-2 py-1 text-[11px] transition-colors ${
+                    className={`rounded-md px-2 py-1 text-[0.6875rem] transition-colors ${
                       mode === m
                         ? "bg-primary/10 font-medium text-primary"
                         : "text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -667,10 +869,10 @@ export default function QaCaseDraft() {
               }}
               disabled={modelReady === false}
               placeholder={t("qa.case.aiPlaceholder")}
-              className="w-full resize-none rounded-lg border border-border bg-background px-3 py-2 text-[13px] text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-primary/60 focus:ring-2 focus:ring-primary/10 disabled:opacity-60"
+              className="w-full resize-none rounded-lg border border-border-strong bg-background px-3 py-2 text-[0.8125rem] text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-primary focus:ring-2 focus:ring-primary focus:ring-inset disabled:opacity-60"
             />
             <div className="mt-2 flex items-center justify-between gap-2">
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-[0.6875rem] text-muted-foreground">
                 {modelReady === null ? t("qa.case.aiModelChecking") : ""}
               </span>
               <div className="flex items-center gap-2">
@@ -679,10 +881,21 @@ export default function QaCaseDraft() {
                     type="button"
                     onClick={() => send(t("qa.case.aiContinuePrompt"), "append")}
                     disabled={busy}
-                    className="text-[12px] text-primary hover:underline disabled:opacity-50"
+                    className="text-[0.75rem] text-primary hover:underline disabled:opacity-50"
                   >
                     {t("qa.case.aiContinue")}
                   </button>
+                )}
+                {busy && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="rounded-lg"
+                    onClick={() => streamRef.current?.abort()}
+                  >
+                    <Square className="size-3.5" />
+                    {t("qa.case.aiStop")}
+                  </Button>
                 )}
                 <Button
                   size="sm"
@@ -723,34 +936,34 @@ export default function QaCaseDraft() {
                 <label className={labelCls} htmlFor="draft-priority">
                   {t("qa.case.priority")}
                 </label>
-                <select
+                <SearchSelect
                   id="draft-priority"
                   value={priority}
-                  onChange={(e) => setPriority(e.target.value)}
+                  onChange={(v) => setPriority(v == null ? "" : String(v))}
+                  options={[
+                    { value: "", label: "—" },
+                    ...PRIORITIES.map((p) => ({ value: p, label: p })),
+                  ]}
+                  placeholder={t("qa.case.priority")}
                   className={fieldCls}
-                >
-                  <option value="">—</option>
-                  {PRIORITIES.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
               <div>
                 <label className={labelCls} htmlFor="draft-stage">
                   {t("qa.caseEditor.stageOverride")}
                 </label>
-                <select
+                <SearchSelect
                   id="draft-stage"
                   value={stageOverride}
-                  onChange={(e) => setStageOverride(e.target.value)}
+                  onChange={(v) => setStageOverride(v == null ? "" : String(v))}
+                  options={[
+                    { value: "", label: t("qa.caseEditor.stageFollow") },
+                    { value: "in_iteration", label: t("qa.caseEditor.stageIteration") },
+                    { value: "released", label: t("qa.caseEditor.stageReleased") },
+                  ]}
+                  placeholder={t("qa.caseEditor.stageOverride")}
                   className={fieldCls}
-                >
-                  <option value="">{t("qa.caseEditor.stageFollow")}</option>
-                  <option value="in_iteration">{t("qa.caseEditor.stageIteration")}</option>
-                  <option value="released">{t("qa.caseEditor.stageReleased")}</option>
-                </select>
+                />
               </div>
               <div>
                 <label className={labelCls} htmlFor="draft-defects">
@@ -796,39 +1009,38 @@ export default function QaCaseDraft() {
           {/* 步骤 / YAML 双列预览 */}
           <section className="flex min-h-[360px] min-w-0 flex-col rounded-xl border border-border bg-card shadow-sm">
             <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-              <div className="flex items-center gap-1.5 text-[12px] font-medium text-foreground">
+              <div className="flex items-center gap-1.5 text-[0.75rem] font-medium text-foreground">
                 <ListChecks className="size-4 text-primary" />
                 {t("qa.case.stepsColTitle")} / {t("qa.case.yamlColTitle")}
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-2 text-[0.6875rem]">
                 {environments.length > 0 && (
-                  <label className="inline-flex items-center gap-1 text-muted-foreground">
-                    {t("qa.case.debugEnv")}
-                    <select
+                  <div className="inline-flex items-center gap-1 text-muted-foreground">
+                    <label htmlFor="qa-debug-env">{t("qa.case.debugEnv")}</label>
+                    <SearchSelect
+                      id="qa-debug-env"
                       data-testid="qa-debug-env"
                       value={debugEnvId ?? ""}
-                      onChange={(e) => {
-                        setDebugEnvId(e.target.value);
+                      onChange={(v) => {
+                        const next = v == null ? "" : String(v);
+                        setDebugEnvId(next);
                         try {
                           if (projectId != null) {
-                            localStorage.setItem(`qa_debug_env:${projectId}`, e.target.value);
+                            localStorage.setItem(`qa_debug_env:${projectId}`, next);
                           }
                         } catch {
                           /* 本地记忆环境失败不影响调试 */
                         }
                       }}
-                      className="h-6 max-w-[160px] rounded-md border border-border bg-background px-1.5 text-[11px] text-foreground outline-none focus:border-primary/60"
-                    >
-                      {environments.map((env) => (
-                        <option key={env.id} value={env.id}>
-                          {env.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      options={environments.map((env) => ({ value: env.id, label: env.name }))}
+                      placeholder={t("qa.case.debugEnv")}
+                      searchPlaceholder={t("common.search")}
+                      className="h-6 w-[160px] min-w-0 max-w-full rounded-md border border-border-strong bg-background px-1.5 text-[0.6875rem] text-foreground"
+                    />
+                  </div>
                 )}
                 {yaml ? (
-                  <span className="rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                  <span className="rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted-foreground">
                     case.yaml
                   </span>
                 ) : null}
@@ -843,7 +1055,7 @@ export default function QaCaseDraft() {
                 ) : validation?.ok ? (
                   <span className="inline-flex items-center gap-1 text-success">
                     <CheckCircle2 className="size-3.5" />
-                    {t("qa.case.aiParsedCases", { n: validation.case_count })}
+                    {t("qa.case.aiParsedCases", { n: validation.case_count, count: validation.case_count })}
                   </span>
                 ) : null}
               </div>
@@ -854,10 +1066,10 @@ export default function QaCaseDraft() {
                 <div className="grid h-full min-h-[260px] place-items-center text-center">
                   <div>
                     <Sparkles className="mx-auto mb-2 size-6 text-muted-foreground/50" />
-                    <p className="m-0 text-[13px] text-muted-foreground">
+                    <p className="m-0 text-[0.8125rem] text-muted-foreground">
                       {t("qa.case.aiNoYamlYet")}
                     </p>
-                    <ol className="mx-auto mt-4 max-w-[300px] space-y-1.5 text-left text-[12px] text-muted-foreground">
+                    <ol className="mx-auto mt-4 max-w-[300px] space-y-1.5 text-left text-[0.75rem] text-muted-foreground">
                       <li>1. {t("qa.case.aiDraftStep1")}</li>
                       <li>2. {t("qa.case.aiDraftStep2")}</li>
                       <li>3. {t("qa.case.aiDraftStep3")}</li>
@@ -881,25 +1093,47 @@ export default function QaCaseDraft() {
 
             {errors.length > 0 && (
               <div className="border-t border-border bg-danger/5 px-4 py-3 text-danger">
-                <div className="flex items-center gap-1.5 text-[12px] font-medium">
+                <div className="flex items-center gap-1.5 text-[0.75rem] font-medium">
                   <XCircle className="size-3.5" />
                   {t("qa.case.yamlErrors")}
                 </div>
-                <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[12px]">
-                  {errors.map((err, i) => (
-                    <li key={i}>{err}</li>
-                  ))}
+                <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[0.75rem]">
+                  {errors.map((err, i) => {
+                    const line = yamlErrorLine(yaml || "", err);
+                    return (
+                      <li key={i}>
+                        {line != null ? (
+                          <button
+                            type="button"
+                            data-testid={`qa-yaml-error-${i}`}
+                            onClick={() => locateLine(line)}
+                            className="text-left hover:underline"
+                            title={t("qa.case.errorLine", { n: line })}
+                          >
+                            <span className="mr-1 font-mono">L{line}</span>
+                            {err}
+                          </button>
+                        ) : (
+                          err
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             )}
 
-            {diff && (
-              <details className="border-t border-border px-4 py-2.5 text-[12px]">
+            {shownDiff && (
+              <details
+                open
+                data-testid="qa-case-diff"
+                className="border-t border-border px-4 py-2.5 text-[0.75rem]"
+              >
                 <summary className="cursor-pointer text-muted-foreground">
                   {t("qa.case.aiDiff")}
                 </summary>
-                <pre className="thin-scroll mt-2 overflow-x-auto whitespace-pre-wrap rounded-lg bg-background/60 p-2.5 font-mono text-[11.5px] leading-relaxed text-foreground">
-                  {diff}
+                <pre className="thin-scroll mt-2 overflow-x-auto whitespace-pre-wrap rounded-lg bg-background/60 p-2.5 font-mono text-[0.6875rem] leading-relaxed text-foreground">
+                  {shownDiff}
                 </pre>
               </details>
             )}

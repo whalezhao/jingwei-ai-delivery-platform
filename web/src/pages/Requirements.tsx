@@ -164,7 +164,6 @@ export default function Requirements() {
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
-    setLoading(true);
     const p = new URLSearchParams();
     if (groupId) p.set("group_id", String(groupId));
     if (projectId) p.set("project_id", String(projectId));
@@ -285,7 +284,7 @@ export default function Requirements() {
 
   const remove = async (r: Req) => {
     const ok = await confirm({
-      title: t("requirements.deleteConfirm"),
+      title: t("requirements.deleteConfirm", { name: r.title }),
       description: t("requirements.deleteDesc"),
       confirmText: t("requirements.delete"),
       danger: true,
@@ -368,12 +367,14 @@ export default function Requirements() {
       title: t("requirements.colCode"),
       dataIndex: "code",
       width: 160,
-      render: (v) => <span className="font-mono text-[12px]">{v}</span>,
+      sortable: true,
+      render: (v) => <span className="font-mono text-[0.75rem]">{v}</span>,
     },
     {
       title: t("requirements.colType"),
       dataIndex: "req_type",
       width: 76,
+      sortable: true,
       render: (v) => {
         const pair = TYPE[v];
         return <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : v}</Badge>;
@@ -384,6 +385,7 @@ export default function Requirements() {
       dataIndex: "title",
       // 定宽列总和已超过窄屏容器，不声明宽度会被压到 64px
       width: 180,
+      sortable: true,
       render: (v, r) =>
         r.can_open ? (
           <span className="truncate">{v}</span>
@@ -395,6 +397,7 @@ export default function Requirements() {
       title: t("requirements.colProject"),
       dataIndex: "system_name",
       width: 120,
+      sortable: true,
       // 多仓：主系统 + 「+N」，悬停展开全部仓
       render: (_, r) => {
         const repos = reqRepos(r);
@@ -418,6 +421,7 @@ export default function Requirements() {
       title: t("requirements.colStatus"),
       dataIndex: "status",
       width: 92,
+      sortable: true,
       render: (v) => {
         const pair = STATUS[v];
         return <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : v}</Badge>;
@@ -432,6 +436,7 @@ export default function Requirements() {
       title: t("requirements.colIter"),
       dataIndex: "iteration_status",
       width: 84,
+      sortable: true,
       render: (v) => {
         const pair = ITER[v];
         return <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : v}</Badge>;
@@ -453,7 +458,7 @@ export default function Requirements() {
               setTagDraft(v || []);
               setTagging(r);
             }}
-            className="w-full truncate text-left text-[12px] text-muted-foreground transition-colors hover:text-foreground"
+            className="w-full truncate text-left text-[0.75rem] text-muted-foreground transition-colors hover:text-foreground"
           >
             {(v || []).join("、") || t("requirements.tagPlaceholder")}
           </button>
@@ -479,7 +484,7 @@ export default function Requirements() {
       title: t("requirements.colActions"),
       width: 128,
       render: (_, r) => (
-        <div className="flex items-center gap-2 text-[12px]">
+        <div className="flex items-center gap-2 text-[0.75rem]">
           {r.can_claim ? (
             <button
               type="button"
@@ -570,7 +575,7 @@ export default function Requirements() {
           onChange={setKeyword}
           placeholder={t("requirements.searchPlaceholder")}
           leftIcon={<Search />}
-          classNames={{ field: "rounded-lg" }}
+          compact
           className="w-[240px]"
         />
         <SearchSelect
@@ -615,6 +620,7 @@ export default function Requirements() {
           dataSource={shown}
           columns={columns}
           loading={loading}
+          resetPageKey={`${projectId ?? ""}|${groupId ?? ""}|${systemFilter ?? ""}|${statusFilter ?? ""}|${iterFilter ?? ""}|${tagFilter ?? ""}|${term}`}
           onRowClick={(r) =>
             r.can_open ? nav(`/reqs/${r.id}`) : toast.info(t("requirements.cannotOpen"))
           }
@@ -647,7 +653,13 @@ export default function Requirements() {
           className="max-w-[560px]"
         >
           {/* 头尾固定、中部滚动：系统候选多时弹窗不越过视口，保存按钮始终可见 */}
-          <div className="flex max-h-[85vh] flex-col p-6">
+          <form
+            className="flex max-h-[85vh] flex-col p-6"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void save();
+            }}
+          >
             <h2 className="m-0 shrink-0 text-lg font-semibold tracking-[-0.01em] text-foreground">
               {editing ? t("requirements.editTitle") : t("requirements.createTitle")}
             </h2>
@@ -674,7 +686,7 @@ export default function Requirements() {
                 />
               </Field>
               {formLocked ? (
-                <div className="rounded-lg bg-muted px-3 py-2 text-[12px] text-muted-foreground">
+                <div className="rounded-lg bg-muted px-3 py-2 text-[0.75rem] text-muted-foreground">
                   {t("requirements.linkedLocked")}
                 </div>
               ) : (
@@ -711,7 +723,7 @@ export default function Requirements() {
                                   )
                                 }
                                 className={
-                                  "rounded-full border px-2.5 py-1 text-[11.5px] transition-colors " +
+                                  "rounded-full border px-2.5 py-1 text-[0.6875rem] transition-colors " +
                                   (on
                                     ? "border-primary/40 bg-primary/10 text-primary"
                                     : "border-border bg-card text-muted-foreground hover:border-primary/40 hover:text-foreground")
@@ -723,13 +735,13 @@ export default function Requirements() {
                           })}
                         </div>
                       ) : (
-                        <p className="m-0 text-[12px] text-muted-foreground">
+                        <p className="m-0 text-[0.75rem] text-muted-foreground">
                           {t("requirements.linkedNoMatch")}
                         </p>
                       )}
                     </div>
                   ) : (
-                    <p className="m-0 text-[12px] text-muted-foreground">
+                    <p className="m-0 text-[0.75rem] text-muted-foreground">
                       {t("requirements.linkedEmpty")}
                     </p>
                   )}
@@ -764,6 +776,7 @@ export default function Requirements() {
             </div>
             <div className="mt-6 flex shrink-0 justify-end gap-2">
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 className="rounded-lg"
@@ -775,15 +788,15 @@ export default function Requirements() {
                 {t("common.cancel")}
               </Button>
               <Button
+                type="submit"
                 size="sm"
                 className="rounded-lg"
-                onClick={save}
                 disabled={saving}
               >
                 {saving ? t("common.saving") : t("common.save")}
               </Button>
             </div>
-          </div>
+          </form>
         </CenterMorphModalContent>
       </CenterMorphModal>
 
@@ -797,11 +810,17 @@ export default function Requirements() {
           ariaLabel={t("requirements.colTag")}
           className="max-w-[460px]"
         >
-          <div className="p-6">
+          <form
+            className="p-6"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void saveTags();
+            }}
+          >
             <h2 className="m-0 text-lg font-semibold tracking-[-0.01em] text-foreground">
               {t("requirements.colTag")}
             </h2>
-            <p className="m-0 mt-1 font-mono text-[12px] text-muted-foreground">
+            <p className="m-0 mt-1 font-mono text-[0.75rem] text-muted-foreground">
               {tagging?.code}
             </p>
             <div className="mt-4">
@@ -813,6 +832,7 @@ export default function Requirements() {
             </div>
             <div className="mt-6 flex justify-end gap-2">
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 className="rounded-lg"
@@ -820,11 +840,11 @@ export default function Requirements() {
               >
                 {t("common.cancel")}
               </Button>
-              <Button size="sm" className="rounded-lg" onClick={saveTags}>
+              <Button type="submit" size="sm" className="rounded-lg">
                 {t("common.save")}
               </Button>
             </div>
-          </div>
+          </form>
         </CenterMorphModalContent>
       </CenterMorphModal>
     </Page>

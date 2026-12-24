@@ -6,7 +6,8 @@
 ## Interface
 - `AmSelect`：`kind`（team/agent）、`teamId`、`value`、`onChange`、`onLabelChange`、`size` 等；正常渲染 `SearchSelect`，失败时降级为普通 `Input` — [AmSelect.tsx:AmSelect]
 - `AvatarPicker`：受控 `value`/`onChange`，渲染 `PRESET_AVATARS` 预设 — [AvatarPicker.tsx:AvatarPicker]
-- `DocPreview`：`{reqId, doc}`；按扩展名分派 Markdown/纯文本/docx（懒加载 `DocxRenderer`），其余格式提示下载——`DocMeta` 同时导出 — [DocPreview.tsx:DocPreview], [DocPreview.tsx:DocMeta]
+- `DocPreview`：`{reqId, doc}`；按扩展名分派 Markdown/纯文本/docx（懒加载 `MarkdownBody` / `DocxRenderer`），其余格式提示下载——`DocMeta` 同时导出 — [DocPreview.tsx:DocPreview], [DocPreview.tsx:DocMeta]
+- `MarkdownBody`：`{children: string}`；懒加载 `react-markdown` + `remark-gfm`，避免不需要 Markdown 的页面 chunk 静态连带 `vendor-markdown` — [MarkdownBody.tsx:MarkdownBody]
 - `DocxRenderer`：`{url}`；带 Bearer 下载 docx 字节，用 `docx-preview` 按页面宽度连续排版，窄容器按 `ResizeObserver` 等比 `zoom` — [DocxRenderer.tsx:DocxRenderer]
 - `EgmMark`：纯装饰 SVG，`aria-hidden="true"` — [EgmMark.tsx:EgmMark]
 - `EgmReportsDrawer`：`{system, onClose}`；`EgmSystem` 为 `{id, path}` — [EgmReportsDrawer.tsx:EgmReportsDrawer], [EgmReportsDrawer.tsx:EgmSystem]
@@ -29,9 +30,9 @@
 
 ## Side Effects
 - `AmSelect` 请求 `/api/am/teams` 或 `/api/am/agents?team_id=...`，失败弹 toast — [AmSelect.tsx:fetchOptions]
-- `DocPreview` 通过 `api()` 取 md/txt 内容；docx 由 `DocxRenderer` 走带 Bearer 的 `fetch` 下载原字节，动态导入 `docx-preview` 渲染 — [DocPreview.tsx:api], [DocxRenderer.tsx:renderAsync]
+- `DocPreview` 通过 `api()` 取 md/txt 内容，markdown 正文懒加载 `MarkdownBody`；docx 由 `DocxRenderer` 走带 Bearer 的 `fetch` 下载原字节，动态导入 `docx-preview` 渲染 — [DocPreview.tsx:api], [DocxRenderer.tsx:renderAsync]
 - `EgmReportsDrawer` 调用 `/api/systems/{id}/egm-reports` 与 `/egm-jobs`（GET/POST/DELETE） — [EgmReportsDrawer.tsx:load], [EgmReportsDrawer.tsx:run]
-- `GrokBall` 向 `document.head` 注入 `/grok-ball.js`，注册 window pointer/key/blur/focus 监听与 5s 空闲定时器 — [GrokBall.tsx:loadEngine], [GrokBall.tsx:listeners]
+- `GrokBall` 向 `document.head` 注入 `/grok-ball.f2686c92a7.js`，注册 window pointer/key/blur/focus 监听与 5s 空闲定时器 — [GrokBall.tsx:loadEngine], [GrokBall.tsx:listeners]
 - `ProfileModal` PUT `/api/people/{id}`、POST `/api/auth/password`，成功后派发 `vega-me-updated`；「连接测试」POST `/api/llm/test` 只读表单当前值，不落库 — [ProfileModal.tsx:save], [ProfileModal.tsx:changePw], [ProfileModal.tsx:testLlm]
 - `StatusBar` 每 15s GET `/api/status` — [StatusBar.tsx:load]
 - `LangSwitch` 调用 `setLang` 修改全局 i18n 语言 — [LangSwitch.tsx:onClick]

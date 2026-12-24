@@ -1,4 +1,4 @@
-import type { TextareaHTMLAttributes } from "react";
+import { useId, type TextareaHTMLAttributes } from "react";
 import { cn } from "@/lib/utils";
 
 export interface TextareaProps
@@ -18,24 +18,45 @@ export default function Textarea({
   error,
   className,
   rows = 4,
+  id: idProp,
+  "aria-describedby": ariaDescribedBy,
+  "aria-invalid": ariaInvalid,
   ...rest
 }: TextareaProps) {
+  const autoId = useId();
+  const id = idProp ?? autoId;
+  const errorId = `${id}-error`;
+  const describedBy =
+    [error ? errorId : null, ariaDescribedBy].filter(Boolean).join(" ") ||
+    undefined;
   return (
     <div className={cn("flex flex-col gap-1.5", className)}>
       {label ? (
-        <span className="px-1 text-sm font-medium text-foreground">{label}</span>
+        <label
+          htmlFor={id}
+          className="px-1 text-sm font-medium text-foreground"
+        >
+          {label}
+        </label>
       ) : null}
       <textarea
         {...rest}
+        id={id}
         rows={rows}
         value={value}
+        aria-invalid={error ? true : ariaInvalid}
+        aria-describedby={describedBy}
         onChange={(e) => onChange?.(e.target.value)}
         className={cn(
-          "w-full resize-y rounded-lg border border-border bg-card px-3 py-2 text-sm leading-relaxed outline-none placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/15",
+          "w-full resize-y rounded-lg border border-border-strong bg-card px-3 py-2 text-sm leading-relaxed outline-none placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
           error && "border-destructive",
         )}
       />
-      {error ? <span className="px-1 text-xs text-destructive">{error}</span> : null}
+      {error ? (
+        <span id={errorId} role="alert" className="px-1 text-xs text-destructive">
+          {error}
+        </span>
+      ) : null}
     </div>
   );
 }

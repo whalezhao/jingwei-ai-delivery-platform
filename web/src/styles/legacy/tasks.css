@@ -1,0 +1,262 @@
+/* 拆自原 global.css（tasks）；统一归入 components 层，避免压过 Tailwind utilities。 */
+@layer components {
+/* ===== 任务详情：主/子 Agent 泳道（ThoughtChain） ===== */
+.td-lane {
+  margin-bottom: 14px;
+}
+.td-lane-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  font-size: 0.8125rem;
+  margin-bottom: 8px;
+}
+.td-lane-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.td-lane-count {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(20, 23, 28, 0.05);
+  font-size: 0.6875rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 泳道里的思考链去掉卡片外框，用轨道把节点串成时间线；
+   聊天页共用同一个 Chain，视觉改动只作用于 .td-lane 内 */
+.td-lane .tc-chain {
+  padding: 0 0 0 2px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.td-lane .tc-chain-node {
+  position: relative;
+  gap: 10px;
+  padding-block: 0 12px;
+}
+.td-lane .tc-chain-node:last-child {
+  padding-block-end: 0;
+}
+.td-lane .tc-chain-node::before {
+  content: "";
+  position: absolute;
+  left: 11px;
+  top: 22px;
+  bottom: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+}
+.td-lane .tc-chain-node:last-child::before {
+  display: none;
+}
+/* 图标垫在轨道上：白底遮住竖线，22px 与标题行高对齐 */
+.td-lane .tc-chain-icon {
+  position: relative;
+  z-index: 1;
+  width: 22px;
+  height: 22px;
+  margin-top: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--surface);
+}
+.td-lane .tc-chain-dot {
+  margin-top: 0;
+}
+.td-lane .tc-chain-title {
+  font-size: 0.8125rem;
+  line-height: 22px;
+}
+.tc-body {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  background: rgba(0, 0, 0, 0.03);
+  border-radius: 8px;
+  font-size: 0.75rem;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 260px;
+  overflow: auto;
+}
+.tc-think {
+  color: var(--muted-cool);
+  font-style: italic;
+}
+
+/* ===== 工作台：agent 协作 chip ===== */
+.wb-chip.live {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+a.wb-chip.live:hover {
+  background: var(--accent-soft);
+}
+
+
+/* ===== 任务详情：Claude 式会话树（主会话可折叠 + L 形连线子会话） ===== */
+.sess-tree {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 4px;
+  margin-bottom: 12px;
+  background: var(--surface);
+}
+.sess-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.2s, box-shadow 0.2s;
+}
+.sess-row:hover {
+  background: rgba(20, 23, 28, 0.035);
+}
+.sess-row.on {
+  background: color-mix(in srgb, var(--primary) 7%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 16%, transparent);
+}
+.sess-caret {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.625rem;
+  color: var(--muted);
+  transition: transform 0.2s;
+}
+.sess-caret.open {
+  transform: rotate(90deg);
+}
+.sess-caret.leaf {
+  visibility: hidden;
+}
+.sess-ico {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--primary) 9%, transparent);
+  color: var(--primary);
+}
+.sess-ico.sub {
+  background: color-mix(in srgb, var(--violet) 10%, transparent);
+  color: var(--violet);
+}
+.sess-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.8125rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sess-row.main .sess-name {
+  font-weight: 600;
+}
+.sess-count {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(20, 23, 28, 0.05);
+  font-size: 0.6875rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.sess-row.on .sess-count {
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--primary);
+}
+.sess-live {
+  position: relative;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.sess-live::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0;
+  pointer-events: none;
+  animation: wb-pulse 1.4s ease-in-out infinite;
+}
+/* L 形树连线：竖线挂在分支左侧，横线指向子行 */
+.sess-branch {
+  position: relative;
+  padding-left: 26px;
+}
+.sess-branch::before {
+  content: "";
+  position: absolute;
+  left: 14px;
+  /* 从上一行中心连到本行中心；行高随 22px 图标变高，固定 -11px 会断开 */
+  top: -17px;
+  height: calc(50% + 17px);
+  border-left: 1px solid var(--line);
+}
+.sess-branch::after {
+  content: "";
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  width: 18px;
+  border-top: 1px solid var(--line);
+}
+
+/* Bubble 骨架加载泡（等首字节）与署名 */
+.rc-load {
+  display: inline-flex;
+  gap: 5px;
+  padding: 6px 2px;
+}
+.rc-load span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.25);
+  animation: rc-bounce 1.2s ease-in-out infinite;
+}
+.rc-load span:nth-child(2) { animation-delay: 0.15s; }
+.rc-load span:nth-child(3) { animation-delay: 0.3s; }
+.rc-load-sec {
+  margin-left: 6px;
+  font-style: normal;
+  font-size: 0.75rem;
+  line-height: 20px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+@keyframes rc-bounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.4; }
+  30% { transform: translateY(-4px); opacity: 1; }
+}
+
+}

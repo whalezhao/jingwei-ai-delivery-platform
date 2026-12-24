@@ -1,0 +1,417 @@
+/* 拆自原 global.css（chat）；统一归入 components 层，避免压过 Tailwind utilities。 */
+@layer components {
+/* ===== 需求对话：已引入文件卡片 + 思考块 + 思考链 ===== */
+.rc-filecards {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 4px 4px 10px;
+  border-bottom: 1px dashed var(--line);
+  margin-bottom: 8px;
+}
+.rc-filecards-label {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.rc-process {
+  margin: 8px 0 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+/* 动作行（对齐官方 demo：灰底圆角 + 类型图标 + 标签 + 等宽参数） */
+.tc-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+  padding: 6px 10px;
+  background: rgba(0, 0, 0, 0.04);
+  border: 1px solid rgba(0, 0, 0, 0.045);
+  border-radius: 8px;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+.tc-action-ico {
+  color: rgba(0, 0, 0, 0.45);
+  flex: none;
+  display: inline-flex;
+  font-size: 0.8125rem;
+}
+.tc-action-label {
+  flex: none;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: rgba(0, 0, 0, 0.72);
+  white-space: nowrap;
+}
+.tc-action code {
+  background: transparent;
+  padding: 0;
+  /* flex 项默认按内容宽度撑开，min-width:0 才能在行内换行而不是撑出气泡 */
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 0.6875rem;
+  color: rgba(0, 0, 0, 0.58);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tc-action.ok {
+  background: rgba(82, 196, 26, 0.06);
+  border-color: rgba(82, 196, 26, 0.16);
+}
+.tc-action.ok .tc-action-ico {
+  color: var(--success);
+}
+.tc-action.ok .tc-action-label {
+  color: var(--success);
+}
+.tc-action.err {
+  background: color-mix(in srgb, var(--danger) 7%, var(--white));
+  border-color: rgba(255, 77, 79, 0.18);
+}
+.tc-action.err .tc-action-ico,
+.tc-action.err .tc-action-label,
+.tc-action.err code {
+  color: var(--danger);
+}
+/* 思考正文块：左侧细竖线（官方 demo「深度思考」样式） */
+.tc-think-block {
+  border-left: 2px solid rgba(0, 0, 0, 0.1);
+  padding: 2px 0 2px 12px;
+  color: rgba(0, 0, 0, 0.58);
+  font-size: 0.75rem;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.tc-err {
+  color: var(--danger);
+}
+/* 子代理会话：嵌在 Agent 节点里，不再套一层卡片，靠左竖线表示层级 */
+.rc-subchain {
+  margin: 2px 0 4px;
+  padding-left: 10px;
+  border-left: 2px solid rgba(0, 0, 0, 0.08);
+}
+/* 子代理正文：只出现在嵌套链里，样式比主消息轻 */
+.tc-sub-text {
+  font-size: 0.75rem;
+  line-height: 1.7;
+  color: rgba(0, 0, 0, 0.62);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+/* Agent 状态板：一轮内的主/子代理总览，点行就地看该代理的实时记录 */
+.rc-agents {
+  flex: none;
+  margin-bottom: 8px;
+  border: 1px solid rgba(0, 0, 0, 0.06);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.78);
+  overflow: hidden;
+}
+.rc-agents-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 10px;
+  border: 0;
+  background: transparent;
+  font-size: 0.75rem;
+  text-align: left;
+  cursor: pointer;
+}
+.rc-agents-head b {
+  font-weight: 600;
+  color: rgba(0, 0, 0, 0.78);
+}
+.rc-agents-sum {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: rgba(0, 0, 0, 0.45);
+}
+.rc-agents-fold {
+  flex: none;
+  font-size: 0.6875rem;
+  color: var(--accent);
+}
+.rc-agents-list {
+  position: relative;
+  max-height: 232px;
+  overflow-y: auto;
+  border-top: 1px solid rgba(0, 0, 0, 0.05);
+}
+/* 展开记录时列表让位，记录本身在列表外单独滚，不会被裁成半截 */
+.rc-agents-list.compact {
+  max-height: 122px;
+}
+.rc-ag {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 10px;
+  border: 0;
+  background: transparent;
+  font-size: 0.75rem;
+  text-align: left;
+  cursor: pointer;
+}
+.rc-ag:hover {
+  background: rgba(43, 74, 203, 0.05);
+}
+.rc-ag.on {
+  background: rgba(43, 74, 203, 0.08);
+}
+.rc-ag-state {
+  flex: none;
+  display: inline-flex;
+  font-size: 0.75rem;
+}
+.rc-ag-state.work { color: var(--accent); }
+.rc-ag-state.wait { color: var(--warning); }
+.rc-ag-state.block,
+.rc-ag-state.error { color: var(--danger); }
+.rc-ag-state.done { color: var(--success); }
+.rc-ag-name {
+  flex: none;
+  max-width: 132px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: rgba(0, 0, 0, 0.78);
+}
+.rc-ag-tag {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 8px;
+  font-size: 0.6875rem;
+  line-height: 16px;
+}
+.rc-ag-tag.work { color: var(--accent); background: var(--accent-soft); }
+.rc-ag-tag.wait { color: var(--warning); background: color-mix(in srgb, var(--warning) 8%, var(--white)); }
+.rc-ag-tag.block,
+.rc-ag-tag.error { color: var(--danger); background: color-mix(in srgb, var(--danger) 7%, var(--white)); }
+.rc-ag-tag.done { color: var(--success); background: color-mix(in srgb, var(--success) 8%, var(--white)); }
+.rc-ag-act {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: rgba(0, 0, 0, 0.45);
+}
+.rc-ag-more {
+  flex: none;
+  font-size: 0.6875rem;
+  color: var(--accent);
+}
+/* 等人拍板的代理：选项直接在行下铺开，点了作为下一轮发言 */
+.rc-ag-ask {
+  padding: 0 10px 6px 24px;
+}
+.rc-ag-ask .rc-ask-opt {
+  margin-top: 4px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--white);
+}
+.rc-ag-ask .rc-ask-opt:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.rc-ag-view-wrap {
+  border-top: 1px solid rgba(0, 0, 0, 0.05);
+  background: rgba(43, 74, 203, 0.03);
+}
+.rc-ag-view-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px 2px;
+  font-size: 0.6875rem;
+  color: rgba(0, 0, 0, 0.55);
+}
+.rc-ag-view-head button {
+  border: 0;
+  background: transparent;
+  font-size: 0.6875rem;
+  color: var(--accent);
+  cursor: pointer;
+}
+.rc-ag-view {
+  max-height: 180px;
+  overflow-y: auto;
+  padding: 0 10px 6px 28px;
+}
+.rc-ag-view .rc-subchain {
+  margin: 0;
+  padding-left: 8px;
+}
+
+
+/* ===== 思考链（本地 Chain 组件，替代旧 ThoughtChain） ===== */
+.tc-chain {
+  padding: 12px 14px 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(20, 23, 28, 0.014);
+}
+.rc-subchain .tc-chain {
+  padding: 2px 0 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+/* 长链窗口化后「展开更早」的行，样式贴近普通链头 */
+.tc-chain-more {
+  display: block;
+  width: 100%;
+  padding: 2px 0 10px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 0.75rem;
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+}
+.tc-chain-more:hover { color: var(--accent); }
+.tc-chain-node {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding-block: 2px 10px;
+  min-width: 0;
+}
+.tc-chain-node:last-child {
+  padding-block-end: 2px;
+}
+.tc-chain-icon {
+  flex: none;
+  display: inline-flex;
+  margin-top: 3px;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+.tc-st-loading { color: var(--primary); }
+.tc-st-success { color: var(--success); }
+.tc-st-error { color: var(--danger); }
+.tc-st-abort { color: var(--muted); }
+.tc-chain-dot {
+  width: 6px;
+  height: 6px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--line);
+}
+.tc-chain-main {
+  flex: 1;
+  min-width: 0;
+}
+.tc-chain-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  outline: none;
+}
+.tc-chain-head:focus-visible {
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 2px var(--primary);
+}
+.tc-chain-head.is-collapsible { cursor: pointer; }
+.tc-chain-head.is-collapsible:hover .tc-chain-title { color: var(--accent); }
+.tc-chain-title {
+  min-width: 0;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.6;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.tc-chain-title.blink { animation: tc-blink 1.1s ease-in-out infinite; }
+@keyframes tc-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+.tc-chain-caret {
+  flex: none;
+  margin-left: auto;
+  color: var(--muted);
+  transition: transform 0.18s ease;
+}
+.tc-chain-head[aria-expanded="true"] .tc-chain-caret { transform: rotate(180deg); }
+.tc-chain-desc {
+  margin-block-end: 2px;
+  font-size: 0.75rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.tc-chain-content { margin-block-end: 10px; min-width: 0; }
+.tc-chain-footer { font-size: 0.6875rem; color: var(--muted); }
+
+/* 文件卡 / 来源 chips */
+.rc-fchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 0.75rem;
+  color: var(--ink-2);
+  text-align: left;
+}
+button.rc-fchip { cursor: pointer; transition: border-color 0.18s ease, color 0.18s ease; }
+button.rc-fchip:hover { border-color: var(--accent); color: var(--accent); }
+.rc-fchip-ico { flex: none; color: var(--muted); }
+.rc-fchip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rc-fchip-desc { flex: none; font-size: 0.6875rem; color: var(--muted); }
+.rc-srcchips { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.rc-srcchip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+  font-size: 0.6875rem;
+}
+.rc-srcchip em { font-style: normal; color: var(--muted); }
+
+
+}

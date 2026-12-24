@@ -20,7 +20,10 @@ test("uses batch report-assets when aggregated report is available", async () =>
   });
   const src = await loadBatchReport("b1", get, "http://qa");
   assert.equal(src?.report, report);
-  assert.equal(src?.assetUrl("screenshots/a.jpeg"), "http://qa/api/batches/b1/report-assets/screenshots/a.jpeg");
+  assert.equal(
+    src?.assetUrl("screenshots/a.jpeg"),
+    "http://qa/api/batches/b1/report-assets/screenshots/a.jpeg",
+  );
   assert.deepEqual(paths, ["/api/batches/b1/report-structured"]);
 });
 

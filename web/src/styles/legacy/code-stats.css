@@ -1,0 +1,180 @@
+/* 拆自原 global.css（code-stats）；统一归入 components 层，避免压过 Tailwind utilities。 */
+@layer components {
+/* ---------- 代码统计 ---------- */
+
+.cs-sec-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+.cs-sec-head h4 {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+.cs-sec-head span {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* 趋势图：一张图一条线，网格与坐标轴压低存在感 */
+.cs-trend {
+  position: relative;
+}
+.cs-trend svg {
+  display: block;
+}
+.cs-trend .cs-grid-line {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+.cs-trend .cs-axis {
+  fill: var(--muted);
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
+}
+.cs-trend .cs-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.cs-trend .cs-area {
+  fill: var(--accent);
+  opacity: 0.1;
+}
+.cs-trend .cs-dot {
+  fill: var(--accent);
+  stroke: var(--surface);
+  stroke-width: 2;
+}
+.cs-trend .cs-cross {
+  stroke: var(--accent);
+  stroke-opacity: 0.35;
+  stroke-width: 1;
+}
+.cs-tip {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12);
+  padding: 6px 10px;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 2;
+}
+.cs-tip b {
+  display: block;
+  font-size: 0.9375rem;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.cs-tip span {
+  color: var(--muted);
+}
+
+/* 排行/分布：一条一个色，长度就是数值 */
+.cs-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cs-bar-row {
+  display: grid;
+  grid-template-columns: minmax(72px, 132px) 1fr 76px;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.8125rem;
+}
+.cs-bars-wide .cs-bar-row {
+  grid-template-columns: minmax(120px, 340px) 1fr 76px;
+}
+.cs-bar-name {
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cs-medal {
+  margin-right: 4px;
+  font-weight: 400;
+}
+.cs-bar-track {
+  height: 10px;
+  border-radius: 5px;
+  background: rgba(43, 74, 203, 0.08);
+  overflow: hidden;
+}
+.cs-bar-fill {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: 0 5px 5px 0;
+  background: var(--accent);
+  transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.cs-bar-row:hover .cs-bar-fill {
+  background: var(--accent-deep);
+}
+.cs-bar-val {
+  text-align: right;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 表格里的迷你条：数值仍然写在旁边 */
+.cs-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cs-inline .cs-bar-track {
+  width: 72px;
+  flex: none;
+  height: 6px;
+  border-radius: 3px;
+}
+
+.cs-grid2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+@media (max-width: 1100px) {
+  .cs-grid2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 表头列宽拖拽：把手贴在表头右缘 */
+.react-resizable {
+  position: relative;
+}
+.col-resize-handle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 2;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+}
+.col-resize-handle:hover::after {
+  content: "";
+  position: absolute;
+  top: 25%;
+  right: 2px;
+  width: 2px;
+  height: 50%;
+  background: var(--accent);
+}
+
+
+}

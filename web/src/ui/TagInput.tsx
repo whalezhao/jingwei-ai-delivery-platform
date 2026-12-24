@@ -36,7 +36,7 @@ export default function TagInput({
   };
 
   return (
-    <div className="flex min-h-9 flex-wrap items-center gap-1.5 rounded-lg border border-border bg-card px-2 py-1.5 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/15">
+    <div className="flex min-h-9 flex-wrap items-center gap-1.5 rounded-lg border border-border-strong bg-card px-2 py-1.5 focus-within:border-primary focus-within:ring-2 focus-within:ring-primary focus-within:ring-inset">
       {value.map((tag) => (
         <Badge key={tag} className="gap-1 pr-1">
           {tag}

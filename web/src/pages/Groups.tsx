@@ -4,6 +4,8 @@ import { Plus, Search, TriangleAlert, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { api, isAdmin } from "../api";
 import ErrorState from "../ui/ErrorState";
+import InlineError from "../ui/InlineError";
+import EmptyState from "../ui/EmptyState";
 import type { MsgKey } from "../i18n";
 import AmSelect from "../components/AmSelect";
 import { useAmEnabled } from "../am";
@@ -14,7 +16,7 @@ import EffortSelect from "../ui/EffortSelect";
 import AutoCompactSelect, { useAutoCompactHint } from "../ui/AutoCompactSelect";
 import SearchSelect from "../ui/SearchSelect";
 import { confirm } from "../ui/confirm";
-import { Field, useForm } from "../ui/form";
+import { Field, URL_PATTERN, useForm } from "../ui/form";
 import { toast } from "../ui/toast";
 import { Alert, AlertDescription, AlertIcon } from "../components/motion/alert";
 import { Button } from "../components/motion/button/index";
@@ -109,9 +111,9 @@ const empty = {
 };
 
 const linkClass =
-  "text-[13px] text-muted-foreground transition-colors hover:text-foreground";
+  "text-[0.8125rem] text-muted-foreground transition-colors hover:text-foreground";
 const dangerLinkClass =
-  "text-[13px] text-destructive transition-colors hover:text-destructive/80";
+  "text-[0.8125rem] text-destructive transition-colors hover:text-destructive/80";
 
 export default function Groups() {
   const { t } = useTranslation();
@@ -143,44 +145,84 @@ export default function Groups() {
   >([]);
   const [octoGroupsErr, setOctoGroupsErr] = useState<string | null>(null);
   const [glBusy, setGlBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [addBusy, setAddBusy] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
+  const [auxError, setAuxError] = useState<string | null>(null);
+  const [namesError, setNamesError] = useState<string | null>(null);
+  const [membersLoading, setMembersLoading] = useState(false);
+  const [membersError, setMembersError] = useState<string | null>(null);
+  const admin = isAdmin();
+  const closeAdd = () => {
+    setAddOpen(false);
+    setAddPid(null);
+    setAddError(null);
+  };
 
   // 表格里显示中文名而不是 id：octo 群名按组用各组 bot 拉，am 团队名取当前用户的团队列表
   const [octoNames, setOctoNames] = useState<Record<string, string>>({});
   const [teamNames, setTeamNames] = useState<Record<string, string>>({});
 
   const loadNames = async (list: Group[]) => {
-    api<any[]>("/api/am/teams")
-      .then((teams) =>
-        setTeamNames(Object.fromEntries(teams.map((tm) => [tm.id, tm.name]))),
-      )
-      .catch(() => {});
-    for (const g of list) {
-      if (!g.octo_group_no) continue;
-      try {
-        const d = await api<{ items: { group_no: string; name: string }[] }>(
-          `/api/groups/${g.id}/octo-groups`,
-        );
-        setOctoNames((prev) => ({
-          ...prev,
-          ...Object.fromEntries((d.items || []).map((x) => [x.group_no, x.name])),
-        }));
-      } catch {
-        // 拉不到就退回显示群号
-      }
+    let failed = false;
+    const withOcto = list.filter((g) => g.octo_group_no);
+    const [teamsRes, octoMaps] = await Promise.all([
+      api<any[]>("/api/am/teams").catch(() => {
+        failed = true;
+        return null;
+      }),
+      Promise.all(
+        withOcto.map((g) =>
+          api<{ items: { group_no: string; name: string }[] }>(
+            `/api/groups/${g.id}/octo-groups`,
+          )
+            .then((d) => Object.fromEntries((d.items || []).map((x) => [x.group_no, x.name])))
+            .catch(() => {
+              // 拉不到就退回显示群号，但把降级原因亮出来
+              failed = true;
+              return {} as Record<string, string>;
+            }),
+        ),
+      ),
+    ]);
+    if (teamsRes) {
+      setTeamNames(
+        Object.fromEntries(teamsRes.map((tm) => [tm.id, tm.name])),
+      );
     }
+    if (octoMaps.length) {
+      setOctoNames((prev) => ({
+        ...prev,
+        ...Object.assign({}, ...octoMaps),
+      }));
+    }
+    setNamesError(failed ? t("groups.namesLoadFailed") : null);
   };
 
+  const loadAux = useCallback(async () => {
+    setAuxError(null);
+    try {
+      const [ps, prs] = await Promise.all([
+        api<any[]>("/api/people"),
+        api<any[]>("/api/projects"),
+      ]);
+      setPeople(ps);
+      setProjects(prs);
+    } catch (e: any) {
+      setAuxError(e?.message || t("common.loadFailed"));
+    }
+  }, [t]);
+
   const load = useCallback(async () => {
-    setLoading(true);
     try {
       const list = await api<Group[]>("/api/groups");
       setRows(list);
       setError(null);
-      loadNames(list);
+      void loadNames(list);
     } catch (e: any) {
       setError(e?.message || t("common.loadFailed"));
     } finally {
@@ -189,11 +231,11 @@ export default function Groups() {
   }, [t]);
   useEffect(() => {
     load();
-    api<any[]>("/api/people").then(setPeople).catch(() => {});
-    api<any[]>("/api/projects").then(setProjects).catch(() => {});
-  }, [load]);
+    void loadAux();
+  }, [load, loadAux]);
 
   const open = (g?: Group) => {
+    setSaveError(null);
     setEditing(g ?? ({ id: 0 } as Group));
     form.reset(
       g
@@ -223,9 +265,12 @@ export default function Groups() {
 
   const save = async () => {
     if (saving) return;
+    setSaveError(null);
     if (
       !form.validate({
         name: { required: true, message: t("common.required") },
+        gitlab_base_url: { pattern: URL_PATTERN, message: t("profileModal.urlInvalid") },
+        llm_base_url: { pattern: URL_PATTERN, message: t("profileModal.urlInvalid") },
       })
     )
       return;
@@ -248,13 +293,16 @@ export default function Groups() {
       setEditing(null);
       load();
     } catch (e: any) {
-      toast.error(e.message);
+      setSaveError(e?.message || t("common.saveFailed"));
     } finally {
       setSaving(false);
     }
   };
 
   const testBot = async (g: Group) => {
+    const key = `test:${g.id}`;
+    if (busyAction) return;
+    setBusyAction(key);
     try {
       const d = await api<any>(`/api/groups/${g.id}/octo-test`, { method: "POST" });
       if (d.ok)
@@ -266,21 +314,36 @@ export default function Groups() {
       else toast.error(t("groups.testFail"));
     } catch (e: any) {
       toast.error(e.message);
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const runScan = async (g: Group) => {
+    const key = `scan:${g.id}`;
+    if (busyAction) return;
+    setBusyAction(key);
     try {
       const d = await api<any>(`/api/groups/${g.id}/scan`, { method: "POST" });
-      toast.success(
-        `${t("groups.scanDone", {
-          projects: d.projects_added,
-          webhooks: d.webhooks_added,
-        })}${d.error ? `（${d.error}）` : ""}`,
-      );
-      nav("/projects");
+      if (d.error) toast.error(t("groups.scanFailed", { error: d.error }));
+      else
+        toast.success(
+          t("groups.scanDone", {
+            projects: t("groups.scanDoneProjects", {
+              projects: d.projects_added ?? 0,
+              count: d.projects_added ?? 0,
+            }),
+            webhooks: t("groups.scanDoneWebhooks", {
+              webhooks: d.webhooks_added ?? 0,
+              count: d.webhooks_added ?? 0,
+            }),
+          }),
+        );
+      nav("/systems");
     } catch (e: any) {
-      toast.error(e.message);
+      toast.error(t("groups.scanFailed", { error: e?.message || String(e) }));
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -316,7 +379,7 @@ export default function Groups() {
         `/api/groups/${mgroup.id}/gitlab-users/refresh`,
         { method: "POST" },
       );
-      toast.success(t("groups.refreshDone", { n: d.items?.length ?? 0 }));
+      toast.success(t("groups.refreshDone", { n: d.items?.length ?? 0, count: d.items?.length ?? 0 }));
     } catch (e: any) {
       toast.error(e.message);
     } finally {
@@ -326,17 +389,31 @@ export default function Groups() {
 
   const bindAccount = async (m: Member, accountId: number | null) => {
     if (!mgroup) return;
+    const key = `bind:${m.person_id}`;
+    if (busyAction) return;
+    setBusyAction(key);
     try {
-      await api(`/api/groups/${mgroup.id}/members/${m.person_id}/account`, {
-        method: "PUT",
-        body: JSON.stringify({ gitlab_account_id: accountId }),
-      });
+      const updated = await api<Member>(
+        `/api/groups/${mgroup.id}/members/${m.person_id}/account`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ gitlab_account_id: accountId }),
+        },
+      );
       toast.success(
         accountId ? t("groups.boundGitlab") : t("groups.unboundGitlab"),
       );
-      setMembers(await api<Member[]>(`/api/groups/${mgroup.id}/members`));
+      setMembers((prev) =>
+        prev.map((x) =>
+          x.person_id === m.person_id
+            ? { ...x, ...updated, gitlab_accounts: updated.gitlab_accounts ?? x.gitlab_accounts }
+            : x,
+        ),
+      );
     } catch (e: any) {
       toast.error(e.message);
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -345,6 +422,8 @@ export default function Groups() {
     setMembers([]);
     setOctoList([]);
     setOctoErr(null);
+    setMembersError(null);
+    setMembersLoading(true);
     try {
       const [ms, oc, ps] = await Promise.all([
         api<Member[]>(`/api/groups/${g.id}/members`),
@@ -359,37 +438,60 @@ export default function Groups() {
       setOctoErr(oc.error || null);
       setPeople(ps);
     } catch (e: any) {
-      setOctoErr(e?.message || t("common.loadFailed"));
-      toast.error(e?.message || t("common.loadFailed"));
+      setMembersError(e?.message || t("common.loadFailed"));
+    } finally {
+      setMembersLoading(false);
     }
   };
 
   const runMatch = async () => {
-    if (!mgroup) return;
+    if (!mgroup || busyAction) return;
+    setBusyAction("match");
     try {
       const d = await api<any>(`/api/groups/${mgroup.id}/match/run`, {
         method: "POST",
       });
       const s = d.stats || {};
-      toast.success(
-        `${t("groups.matchDone", {
-          gitlabCreated: s.gitlab_created ?? 0,
-          gitlabMerged: s.gitlab_merged ?? 0,
-          octoCreated: s.octo_created ?? 0,
-          autoExact: s.auto_exact ?? 0,
-          autoAi: s.auto_ai ?? 0,
-          pending: s.pending ?? 0,
-          keptManual: s.kept_manual ?? 0,
-        })}${s.error ? `（${s.error}）` : ""}`,
-      );
+      if (s.error) toast.error(t("groups.matchFailed", { error: s.error }));
+      else
+        toast.success(
+          t("groups.matchDone", {
+            gitlabCreated: s.gitlab_created ?? 0,
+            gitlabMerged: s.gitlab_merged ?? 0,
+            octoCreated: s.octo_created ?? 0,
+            autoExact: s.auto_exact ?? 0,
+            autoAi: s.auto_ai ?? 0,
+            pending: s.pending ?? 0,
+            keptManual: s.kept_manual ?? 0,
+          }),
+        );
       setMembers(await api<Member[]>(`/api/groups/${mgroup.id}/members`));
     } catch (e: any) {
-      toast.error(e.message);
+      toast.error(t("groups.matchFailed", { error: e?.message || String(e) }));
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const manualBind = async (m: Member, uid: string | null) => {
-    if (!mgroup) return;
+    if (!mgroup || busyAction) return;
+    if (uid) {
+      const other = members.find(
+        (x) => x.person_id !== m.person_id && x.octo_uid === uid,
+      );
+      if (other) {
+        const ok = await confirm({
+          title: t("groups.stealOctoConfirm", {
+            uid,
+            name: other.person_name,
+          }),
+          confirmText: t("common.confirm"),
+          danger: true,
+        });
+        if (!ok) return;
+      }
+    }
+    setBusyAction(`octo:${m.person_id}`);
     try {
       const d = await api<any>(`/api/groups/${mgroup.id}/match/${m.person_id}`, {
         method: "PUT",
@@ -402,9 +504,49 @@ export default function Groups() {
             : t("groups.boundOcto")
           : t("groups.unboundOcto"),
       );
-      setMembers(await api<Member[]>(`/api/groups/${mgroup.id}/members`));
+      const nickname = uid
+        ? octoList.find((o) => o.uid === uid)?.nickname || m.octo_nickname || null
+        : null;
+      setMembers((prev) =>
+        prev.map((x) => {
+          if (x.person_id === m.person_id) {
+            return uid
+              ? {
+                  ...x,
+                  octo_uid: uid,
+                  octo_nickname: nickname,
+                  match_status: "manual",
+                  match_confidence: 1,
+                  match_reason: "人工设定",
+                  manual_lock: true,
+                }
+              : {
+                  ...x,
+                  octo_uid: null,
+                  octo_nickname: null,
+                  match_status: "unmatched",
+                  match_confidence: null,
+                  match_reason: "人工解绑",
+                  manual_lock: false,
+                };
+          }
+          if (uid && x.octo_uid === uid) {
+            return {
+              ...x,
+              octo_uid: null,
+              octo_nickname: null,
+              match_status: "unmatched",
+              match_confidence: null,
+              manual_lock: false,
+            };
+          }
+          return x;
+        }),
+      );
     } catch (e: any) {
       toast.error(e.message);
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -438,12 +580,14 @@ export default function Groups() {
       title: t("groups.colGroup"),
       dataIndex: "name",
       width: 104,
+      sortable: true,
       render: (v) => <span className="font-medium text-foreground">{v}</span>,
     },
     {
       title: t("groups.colProject"),
       dataIndex: "project_name",
       width: 104,
+      sortable: true,
       render: (v) => (v ? v : <Badge>{t("groups.noProject")}</Badge>),
     },
     {
@@ -452,7 +596,7 @@ export default function Groups() {
       width: 148,
       render: (v, r) => (
         <span className="flex items-center gap-1.5">
-          <span className="truncate font-mono text-[11px]">
+          <span className="truncate font-mono text-[0.6875rem]">
             {v}
           </span>
           {r.has_gitlab_token ? (
@@ -471,7 +615,7 @@ export default function Groups() {
         v ? (
           <span className="flex items-center gap-1.5">
             <span className="truncate">
-              {octoNames[v] || <span className="font-mono text-[11px]">{v}</span>}
+              {octoNames[v] || <span className="font-mono text-[0.6875rem]">{v}</span>}
             </span>
             {r.has_octo_bot_token ? (
               <Badge tone="success">{t("integrations.ownBot")}</Badge>
@@ -493,7 +637,7 @@ export default function Groups() {
               v ? (
                 <span className="truncate">
                   {teamNames[v] || (
-                    <span className="font-mono text-[11px]">{v}</span>
+                    <span className="font-mono text-[0.6875rem]">{v}</span>
                   )}
                 </span>
               ) : (
@@ -527,31 +671,49 @@ export default function Groups() {
           <button type="button" className={linkClass} onClick={() => openMembers(r)}>
             {t("groups.members")}
           </button>
-          <button type="button" className={linkClass} onClick={() => open(r)}>
-            {t("common.edit")}
-          </button>
-          <button type="button" className={linkClass} onClick={() => runScan(r)}>
-            {t("groups.scanProjects")}
-          </button>
-          <button type="button" className={linkClass} onClick={() => testBot(r)}>
-            {t("groups.testBot")}
-          </button>
-          {isAdmin() ? (
+          {admin ? (
+            <button type="button" className={linkClass} onClick={() => open(r)}>
+              {t("common.edit")}
+            </button>
+          ) : null}
+          {admin ? (
+            <button
+              type="button"
+              className={linkClass}
+              onClick={() => runScan(r)}
+              disabled={busyAction === `scan:${r.id}`}
+            >
+              {busyAction === `scan:${r.id}` ? t("common.loading") : t("groups.scanProjects")}
+            </button>
+          ) : null}
+          {admin ? (
+            <button
+              type="button"
+              className={linkClass}
+              onClick={() => testBot(r)}
+              disabled={busyAction === `test:${r.id}`}
+            >
+              {busyAction === `test:${r.id}` ? t("common.loading") : t("groups.testBot")}
+            </button>
+          ) : null}
+          {admin ? (
             <button
               type="button"
               className={dangerLinkClass}
               onClick={async () => {
                 const ok = await confirm({
-                  title: t("groups.deleteConfirm"),
+                  title: t("groups.deleteConfirm", { name: r.name }),
+                  description: t("groups.deleteDesc"),
                   confirmText: t("common.delete"),
                   danger: true,
                 });
                 if (!ok) return;
                 try {
                   await api(`/api/groups/${r.id}`, { method: "DELETE" });
+                  toast.success(t("common.deleted"));
                   load();
                 } catch (e: any) {
-                  toast.error(e.message);
+                  toast.error(t("common.deleteFailed"), e.message);
                 }
               }}
             >
@@ -582,7 +744,11 @@ export default function Groups() {
           value={m.gitlab_account_id}
           onChange={(id) => bindAccount(m, id == null ? null : Number(id))}
           clearable
-          disabled={!isAdmin() || !(m.gitlab_accounts || []).length}
+          disabled={
+            !isAdmin() ||
+            !(m.gitlab_accounts || []).length ||
+            busyAction === `bind:${m.person_id}`
+          }
           placeholder={t("groups.selectBind")}
           options={(m.gitlab_accounts || []).map((a) => ({
             value: a.id,
@@ -604,7 +770,7 @@ export default function Groups() {
             manualBind(m, uid == null ? null : String(uid))
           }
           clearable
-          disabled={!isAdmin()}
+          disabled={!isAdmin() || busyAction === `octo:${m.person_id}`}
           placeholder={t("groups.selectOcto")}
           options={octoList.map((o) => ({
             value: o.uid,
@@ -641,7 +807,7 @@ export default function Groups() {
       width: 200,
       render: (_, m) => (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          {m.gitlab_account_id ? (
+          {admin && m.gitlab_account_id ? (
             <button
               type="button"
               className={linkClass}
@@ -650,7 +816,7 @@ export default function Groups() {
               {t("groups.unbindGitlab")}
             </button>
           ) : null}
-          {m.octo_uid ? (
+          {admin && m.octo_uid ? (
             <button
               type="button"
               className={linkClass}
@@ -659,24 +825,33 @@ export default function Groups() {
               {t("groups.unbindOcto")}
             </button>
           ) : null}
-          <button
-            type="button"
-            className={dangerLinkClass}
-            onClick={async () => {
-              try {
-                await api(`/api/groups/${mgroup!.id}/members/${m.person_id}`, {
-                  method: "DELETE",
+          {admin ? (
+            <button
+              type="button"
+              className={dangerLinkClass}
+              onClick={async () => {
+                const ok = await confirm({
+                  title: t("groups.removeMemberConfirm", { name: m.person_name }),
+                  confirmText: t("groups.remove"),
+                  danger: true,
                 });
-                setMembers(
-                  await api<Member[]>(`/api/groups/${mgroup!.id}/members`),
-                );
-              } catch (e: any) {
-                toast.error(e.message);
-              }
-            }}
-          >
-            {t("groups.remove")}
-          </button>
+                if (!ok) return;
+                try {
+                  await api(`/api/groups/${mgroup!.id}/members/${m.person_id}`, {
+                    method: "DELETE",
+                  });
+                  toast.success(t("common.deleted"));
+                  setMembers((prev) =>
+                    prev.filter((x) => x.person_id !== m.person_id),
+                  );
+                } catch (e: any) {
+                  toast.error(e.message);
+                }
+              }}
+            >
+              {t("groups.remove")}
+            </button>
+          ) : null}
         </div>
       ),
     },
@@ -687,7 +862,7 @@ export default function Groups() {
       title={t("nav.groups")}
       desc={t("groups.desc")}
       actions={
-        isAdmin() ? (
+        admin ? (
           <Button size="sm" className="rounded-lg" onClick={() => open()}>
             <Plus className="size-4" />
             {t("groups.new")}
@@ -700,10 +875,24 @@ export default function Groups() {
         onChange={setKeyword}
         placeholder={t("groups.searchPlaceholder")}
         leftIcon={<Search />}
-        classNames={{ field: "rounded-lg" }}
+        compact
         className="mb-3 max-w-sm"
       />
 
+      {auxError || namesError ? (
+        <InlineError
+          className="mb-3"
+          message={
+            auxError
+              ? t("groups.partialLoadFailed", { error: auxError })
+              : namesError
+          }
+          onRetry={() => {
+            if (auxError) void loadAux();
+            if (namesError) void loadNames(rows);
+          }}
+        />
+      ) : null}
       {error ? (
         <ErrorState message={error} onRetry={load} />
       ) : (
@@ -712,7 +901,25 @@ export default function Groups() {
           dataSource={grpShown}
           columns={columns}
           loading={loading}
-          emptyText={t("common.noData")}
+          resetPageKey={keyword}
+          emptyText={
+            gterm ? (
+              <EmptyState title={t("common.noResults")} />
+            ) : (
+              <EmptyState
+                title={t("emptyStates.groups.title")}
+                description={t("emptyStates.groups.description")}
+                action={
+                  admin ? (
+                    <Button size="sm" className="rounded-lg" onClick={() => open()}>
+                      <Plus className="size-3.5" />
+                      {t("groups.new")}
+                    </Button>
+                  ) : undefined
+                }
+              />
+            )
+          }
         />
       )}
 
@@ -728,7 +935,13 @@ export default function Groups() {
           }
           className="max-w-[720px]"
         >
-          <div className="flex max-h-[84vh] flex-col">
+          <form
+            className="flex max-h-[84vh] flex-col"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void save();
+            }}
+          >
             <h2 className="m-0 px-6 pb-1 pt-5 text-lg font-semibold tracking-[-0.01em] text-foreground">
               {editing?.id ? t("groups.editTitle") : t("groups.createTitle")}
             </h2>
@@ -737,7 +950,14 @@ export default function Groups() {
                 label={t("groups.name")}
                 value={form.values.name}
                 onChange={(v) => form.set("name", v)}
+                onBlur={() =>
+                  form.validateField("name", {
+                    required: true,
+                    message: t("common.required"),
+                  })
+                }
                 error={form.errors.name}
+                autoFocus
                 classNames={{ field: "rounded-lg" }}
               />
               <Field label={t("groups.project")} tip={t("groups.projectTooltip")}>
@@ -750,9 +970,17 @@ export default function Groups() {
                 />
               </Field>
               <Input
+                type="url"
                 label={t("groups.gitlabUrl")}
                 value={form.values.gitlab_base_url}
                 onChange={(v) => form.set("gitlab_base_url", v)}
+                onBlur={() =>
+                  form.validateField("gitlab_base_url", {
+                    pattern: URL_PATTERN,
+                    message: t("profileModal.urlInvalid"),
+                  })
+                }
+                error={form.errors.gitlab_base_url}
                 placeholder="https://git.example.com"
                 classNames={{ field: "rounded-lg" }}
               />
@@ -856,9 +1084,17 @@ export default function Groups() {
                 </Field>
               )}
               <Input
+                type="url"
                 label={t("groups.llmBaseUrl")}
                 value={form.values.llm_base_url}
                 onChange={(v) => form.set("llm_base_url", v)}
+                onBlur={() =>
+                  form.validateField("llm_base_url", {
+                    pattern: URL_PATTERN,
+                    message: t("profileModal.urlInvalid"),
+                  })
+                }
+                error={form.errors.llm_base_url}
                 placeholder="https://…/v1"
                 classNames={{ field: "rounded-lg" }}
               />
@@ -910,9 +1146,11 @@ export default function Groups() {
                   onCheckedChange={(v) => form.set("auto_webhook", v)}
                 />
               </Field>
+              {saveError ? <InlineError message={saveError} /> : null}
             </div>
             <div className="flex justify-end gap-2 border-t border-border px-6 py-3">
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 className="rounded-lg"
@@ -921,15 +1159,15 @@ export default function Groups() {
                 {t("common.cancel")}
               </Button>
               <Button
+                type="submit"
                 size="sm"
                 className="rounded-lg"
-                onClick={save}
                 disabled={saving}
               >
                 {saving ? t("common.saving") : t("common.save")}
               </Button>
             </div>
-          </div>
+          </form>
         </CenterMorphModalContent>
       </CenterMorphModal>
 
@@ -961,14 +1199,14 @@ export default function Groups() {
               <X className="size-4" />
             </button>
           </div>
-          <div className="flex-1 overflow-y-auto px-5 py-4">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-5 py-4">
             <div className="mb-3 flex flex-wrap items-center gap-2">
               <Button
                 variant="outline"
                 size="sm"
                 className="rounded-lg"
                 onClick={runMatch}
-                disabled={!isAdmin()}
+                disabled={!isAdmin() || busyAction === "match"}
               >
                 {t("groups.runMatch")}
               </Button>
@@ -976,7 +1214,11 @@ export default function Groups() {
                 variant="outline"
                 size="sm"
                 className="rounded-lg"
-                onClick={() => setAddOpen(true)}
+                onClick={() => {
+                  setAddPid(null);
+                  setAddError(null);
+                  setAddOpen(true);
+                }}
                 disabled={!isAdmin()}
               >
                 {t("groups.addMember")}
@@ -995,18 +1237,18 @@ export default function Groups() {
                   <AlertIcon className="pt-0.5">
                     <TriangleAlert className="size-4" />
                   </AlertIcon>
-                  <AlertDescription className="text-[13px]">
+                  <AlertDescription className="text-[0.8125rem]">
                     {t("groups.octoErr", { error: octoErr })}
                   </AlertDescription>
                 </Alert>
               ) : (
                 <span className="text-xs text-muted-foreground">
-                  {t("groups.octoMembersCount", { n: octoList.length })}
+                  {t("groups.octoMembersCount", { n: octoList.length, count: octoList.length })}
                 </span>
               )}
             </div>
             <Alert variant="info" className="mb-3 py-2">
-              <AlertDescription className="text-[13px]">
+              <AlertDescription className="text-[0.8125rem]">
                 {t("groups.matchIntro")}
               </AlertDescription>
             </Alert>
@@ -1017,12 +1259,32 @@ export default function Groups() {
               classNames={{ field: "rounded-lg" }}
               className="mb-3 max-w-xs"
             />
+            {membersError ? (
+              <InlineError
+                className="mb-3"
+                message={membersError}
+                onRetry={() => mgroup && void openMembers(mgroup)}
+              />
+            ) : null}
             <DataTable<Member>
               rowKey="id"
               dataSource={memShown}
               columns={memberColumns}
+              loading={membersLoading}
               rowHeight={56}
-              emptyText={t("common.noData")}
+              fill
+              className="min-h-0 flex-1"
+              resetPageKey={mkeyword}
+              emptyText={
+                mterm ? (
+                  <EmptyState title={t("common.noResults")} />
+                ) : (
+                  <EmptyState
+                    title={t("groups.noMembers")}
+                    description={t("groups.noMembersHint")}
+                  />
+                )
+              }
             />
           </div>
         </div>
@@ -1031,7 +1293,7 @@ export default function Groups() {
       <CenterMorphModal
         open={addOpen}
         onOpenChange={(next) => {
-          if (!next) setAddOpen(false);
+          if (!next) closeAdd();
         }}
       >
         <CenterMorphModalContent
@@ -1055,34 +1317,41 @@ export default function Groups() {
                   }),
                 }))}
               />
+              {people.length === 0 && !auxError ? (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {t("groups.noPeople")}
+                </p>
+              ) : null}
+              {addError ? <InlineError className="mt-3" message={addError} /> : null}
             </div>
             <div className="mt-6 flex justify-end gap-2">
               <Button
                 variant="outline"
                 size="sm"
                 className="rounded-lg"
-                onClick={() => setAddOpen(false)}
+                onClick={closeAdd}
               >
                 {t("common.cancel")}
               </Button>
               <Button
                 size="sm"
                 className="rounded-lg"
-                disabled={addBusy}
+                disabled={addBusy || !addPid}
                 onClick={async () => {
                   if (!addPid || addBusy) return;
                   setAddBusy(true);
+                  setAddError(null);
                   try {
                     await api(`/api/groups/${mgroup!.id}/members`, {
                       method: "POST",
                       body: JSON.stringify({ person_id: addPid }),
                     });
-                    setAddOpen(false);
+                    closeAdd();
                     setMembers(
                       await api<Member[]>(`/api/groups/${mgroup!.id}/members`),
                     );
                   } catch (e: any) {
-                    toast.error(e.message);
+                    setAddError(e?.message || t("common.saveFailed"));
                   } finally {
                     setAddBusy(false);
                   }

@@ -1,27 +1,67 @@
 import { Check, Copy } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
+import { toast } from "./toast";
+
+async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // HTTP 部署或权限被拒时走 execCommand 降级
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.top = "-9999px";
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  }
+  ta.remove();
+  return ok;
+}
 
 /** 一次性显示、可复制的命令/密钥：左等宽文本，右复制按钮。 */
 export default function CopyText({
   value,
   className,
+  onCopy,
 }: {
   value: string;
   className?: string;
+  onCopy?: () => void;
 }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
+  const codeRef = useRef<HTMLElement>(null);
 
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(value);
+    const ok = await copyToClipboard(value);
+    if (ok) {
       setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // 剪贴板被浏览器拒绝时不谎报成功；用户仍可手动选中文本
+      onCopy?.();
+      window.setTimeout(() => setCopied(false), 1500);
+      return;
     }
+    // 都失败时自动选中文本，并明确提示用户手动复制
+    const code = codeRef.current;
+    if (code) {
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    }
+    toast.error(t("common.copyFailed"));
   };
 
   return (
@@ -31,14 +71,17 @@ export default function CopyText({
         className,
       )}
     >
-      <code className="min-w-0 flex-1 break-all font-mono text-[12px] leading-5 text-foreground">
+      <code
+        ref={codeRef}
+        className="min-w-0 flex-1 break-all font-mono text-[0.75rem] leading-5 text-foreground"
+      >
         {value}
       </code>
       <button
         type="button"
         onClick={copy}
-        aria-label={t("common.copy")}
-        className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        aria-label={copied ? t("common.copied") : t("common.copy")}
+        className="relative grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors after:absolute after:-inset-2 after:content-[''] hover:bg-muted hover:text-foreground"
       >
         {copied ? (
           <Check className="size-3.5 text-success" />
@@ -46,6 +89,9 @@ export default function CopyText({
           <Copy className="size-3.5" />
         )}
       </button>
+      <span role="status" aria-live="polite" className="sr-only">
+        {copied ? t("common.copied") : ""}
+      </span>
     </div>
   );
 }

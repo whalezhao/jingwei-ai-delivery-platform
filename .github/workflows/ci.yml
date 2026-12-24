@@ -35,9 +35,9 @@ jobs:
         run: uv run pytest -q
 
   web:
-    name: web (build)
+    name: web (build + test + lint + e2e)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: web
@@ -55,6 +55,29 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: 类型检查与构建
         run: pnpm build
+      - name: 跑单元测试
+        run: pnpm test
+      - name: ESLint + jsx-a11y
+        run: pnpm lint
+      - name: Prettier 格式检查
+        run: pnpm format:check
+      - name: 安装 Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+      - name: 键盘无障碍冒烟（3 条）
+        env:
+          VEGA_E2E_MOCK: "1"
+          VEGA_WEB_URL: http://127.0.0.1:5173
+        run: |
+          pnpm dev --host 127.0.0.1 --port 5173 > /tmp/vega-web-dev.log 2>&1 &
+          ready=0
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:5173/ >/dev/null; then ready=1; break; fi
+            sleep 1
+          done
+          if [ "$ready" != "1" ]; then cat /tmp/vega-web-dev.log; exit 1; fi
+          node e2e/keyboard-combobox.mjs
+          node e2e/keyboard-modal-escape.mjs
+          node e2e/label-aria.mjs
 
   qa:
     name: qa (pytest + ruff)

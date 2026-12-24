@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import {
@@ -40,12 +40,15 @@ export default function QaCaseTree({
   const [cases, setCases] = useState<QaCase[]>([]);
   const [casesLoading, setCasesLoading] = useState(false);
   const [query, setQuery] = useState("");
+  const searchScopeId = useId();
   const [err, setErr] = useState("");
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     let alive = true;
     setErr("");
     setFeatures([]);
+    setLoaded(false);
     Promise.all([
       qa<QaFeature[]>(`/api/systems/${systemId}/features`),
       qa<Record<string, number>>(`/api/systems/${systemId}/features/case-counts`),
@@ -57,6 +60,9 @@ export default function QaCaseTree({
       })
       .catch((e: unknown) => {
         if (alive) setErr(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (alive) setLoaded(true);
       });
     return () => {
       alive = false;
@@ -173,7 +179,7 @@ export default function QaCaseTree({
             type="button"
             onClick={() => pick(f.id)}
             className={cn(
-              "flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[12px]",
+              "flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[0.75rem]",
               isSel
                 ? "bg-primary/10 font-medium text-primary"
                 : "text-foreground hover:bg-muted",
@@ -186,7 +192,7 @@ export default function QaCaseTree({
               <Folder className="h-3.5 w-3.5 shrink-0" />
             )}
             <span className="truncate">{f.name}</span>
-            <span className="ml-auto shrink-0 text-[10px] tabular-nums text-muted-foreground">
+            <span className="ml-auto shrink-0 text-[0.625rem] tabular-nums text-muted-foreground">
               {counts[f.id] ?? 0}
             </span>
           </button>
@@ -195,12 +201,12 @@ export default function QaCaseTree({
         {isSel && (
           <div className="mb-1 ml-5 border-l border-border pl-1.5">
             {casesLoading ? (
-              <div className="flex items-center gap-1.5 px-1.5 py-1.5 text-[11px] text-muted-foreground">
+              <div className="flex items-center gap-1.5 px-1.5 py-1.5 text-[0.6875rem] text-muted-foreground">
                 <Loader2 className="h-3 w-3 animate-spin" />
                 {t("qa.case.treeLoading")}
               </div>
             ) : shownCases.length === 0 ? (
-              <div className="px-1.5 py-1.5 text-[11px] text-muted-foreground">
+              <div className="px-1.5 py-1.5 text-[0.6875rem] text-muted-foreground">
                 {t("qa.case.treeNoCases")}
               </div>
             ) : (
@@ -210,7 +216,7 @@ export default function QaCaseTree({
                   type="button"
                   onClick={() => nav(`/qa/cases/${c.id}/ai`)}
                   className={cn(
-                    "flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[12px]",
+                    "flex w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[0.75rem]",
                     c.id === caseId
                       ? "bg-primary/10 font-medium text-primary"
                       : "text-foreground hover:bg-muted",
@@ -230,7 +236,7 @@ export default function QaCaseTree({
             <button
               type="button"
               onClick={() => nav(`/qa/cases/new/${f.id}`)}
-              className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+              className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[0.6875rem] text-muted-foreground hover:bg-muted hover:text-foreground"
             >
               <Plus className="h-3 w-3 shrink-0" />
               {t("qa.case.treeNewCase")}
@@ -245,8 +251,8 @@ export default function QaCaseTree({
   return (
     <aside className="flex max-h-[320px] flex-col overflow-hidden rounded-xl border border-border bg-card lg:sticky lg:top-4 lg:h-[calc(100vh-240px)] lg:max-h-[820px]">
       <div className="flex items-center justify-between border-b border-border px-3 py-2">
-        <span className="text-[12px] font-semibold">{t("qa.case.treeTitle")}</span>
-        <span className="text-[11px] tabular-nums text-muted-foreground">{features.length}</span>
+        <span className="text-[0.75rem] font-semibold">{t("qa.case.treeTitle")}</span>
+        <span className="text-[0.6875rem] tabular-nums text-muted-foreground">{features.length}</span>
       </div>
       <div className="border-b border-border p-2">
         <div className="relative">
@@ -255,22 +261,37 @@ export default function QaCaseTree({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t("qa.case.treeSearch")}
-            className="w-full rounded-md border border-border bg-background py-1 pr-2 pl-7 text-[12px] outline-none focus:border-primary"
+            aria-describedby={searchScopeId}
+            className="w-full rounded-md border border-border bg-background py-1 pr-2 pl-7 text-[0.75rem] outline-none focus:border-primary"
           />
         </div>
+        <p id={searchScopeId} className="mt-1 mb-0 text-[0.625rem] text-muted-foreground">
+          {t("qa.case.treeSearchScope")}
+        </p>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
         {err ? (
-          <div className="px-2 py-3 text-[11px] text-danger">
+          <div className="px-2 py-3 text-[0.6875rem] text-danger">
             {t("qa.case.treeLoadError")}: {err}
           </div>
-        ) : features.length === 0 ? (
-          <div className="flex items-center gap-1.5 px-2 py-3 text-[11px] text-muted-foreground">
+        ) : !loaded ? (
+          <div className="flex items-center gap-1.5 px-2 py-3 text-[0.6875rem] text-muted-foreground">
             <Loader2 className="h-3 w-3 animate-spin" />
             {t("qa.case.treeLoading")}
           </div>
+        ) : features.length === 0 ? (
+          <div className="px-2 py-3 text-[0.6875rem] text-muted-foreground">
+            <div>{t("qa.case.treeNoFeatures")}</div>
+            <button
+              type="button"
+              onClick={() => nav(`/systems/${systemId}/qa`)}
+              className="mt-1 text-primary hover:underline"
+            >
+              {t("qa.case.treeCreateFeature")}
+            </button>
+          </div>
         ) : visible && visible.size === 0 ? (
-          <div className="px-2 py-3 text-[11px] text-muted-foreground">
+          <div className="px-2 py-3 text-[0.6875rem] text-muted-foreground">
             {t("qa.case.treeNoMatch")}
           </div>
         ) : (

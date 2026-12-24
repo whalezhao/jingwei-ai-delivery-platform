@@ -4,12 +4,12 @@
 Vite + React 19 SPA 的应用根层：挂载入口、路由与认证守卫、全局壳层（侧栏/顶栏/状态条）、两个后端客户端（vega 与 qa）、跨页共享的筛选上下文与开关缓存，以及 claude 事件流到思考链/表情球的映射。页面组件在 `pages/`，通用部件在 `components/` 与 `ui/`。
 
 ## Interface
-- 入口：`main.tsx` 导入字体、`./i18n`、`styles/theme.css`、`global.css` 后 `createRoot(...).render(<App />)` — [main.tsx:1-9]
+- 入口：`main.tsx` 导入字体与样式；`await initI18n()` 只动态加载当前语言包后 `createRoot(...).render(<App />)` — [main.tsx:1-15]
 - `App`：按 `window.VEGA_HASH_ROUTER` 选择 `HashRouter`/`BrowserRouter`；`/login` 在守卫外，其余路径进 `Guard` — [App.tsx:App]
 - `Guard`：`token.get()` 有值才渲染 `GroupProvider + Shell`，否则 `<Navigate to="/login">`；订阅 `AUTH_EVENT` 重估登录态 — [App.tsx:Guard]
 - `Shell`：11 项 `MENU`（delivery/org/ops 三组）与全部路由表；`/` 与 `*` 均重定向 `/workbench` — [App.tsx:MENU], [App.tsx:Shell]
 - `Page.tsx`：旧导入路径兼容，仅转出 `./ui/Page` — [Page.tsx:1]
-- `api.ts`：`token`（`vega_token`）、`ApiError`、`api()`、`goLogin()`、`AUTH_EVENT`/`pingAuth()`、`login()`、`isAdmin()` — [api.ts:token], [api.ts:api], [api.ts:login]
+- `api.ts`：`token`（`vega_token`）、`ApiError`、`api()`、`detailText()`、`goLogin()`、`AUTH_EVENT`/`pingAuth()`、`login()`、`isAdmin()`、`apiBaseUrl()` — [api.ts:token], [api.ts:api], [api.ts:login]
 - `qa.ts`：`qaBase`、`QaError`、`qa()`、`qaStream()`（SSE `event: delta|done|error`）、`pct()`、`dur()`，以及 `QaSystem`/`QaTask`/`QaBatch`/`QaReportData` 等接口类型 — [qa.ts:qa], [qa.ts:qaStream], [qa.ts:QaReportData]
 - `group.tsx`：`GroupProvider`、`useGroup()`（`projects`/`projectId`/`groups`/`groupId`/`systems`/`refreshSystems`）、`ScopeSystem` — [group.tsx:GroupProvider], [group.tsx:useGroup]
 - `am.ts`：`useAmEnabled()`、`refreshAmEnabled()`，查 `/api/am/status` — [am.ts:useAmEnabled]
@@ -21,7 +21,7 @@ Vite + React 19 SPA 的应用根层：挂载入口、路由与认证守卫、全
 - 子目录约定：[components](./components/README.md)（应用级部件）、[ui](./ui/README.md)（基础控件与 toast/confirm/form）、[pages](./pages/README.md)（路由页面）、[lib](./lib/README.md)（动效/手势工具）、[i18n](./i18n/README.md)（文案与 `MsgKey`）、[styles](./styles/README.md)（Tailwind token 层）
 
 ## Invariants
-- `./i18n` 必须先于任何裸 `i18n.t()` 执行；`main.tsx` 在渲染 `App` 前导入它 — [main.tsx:4]
+- `initI18n()` 必须先完成再渲染 `App`：语言包按当前语言动态 import，首屏只加载一份；切语言由 `setLang` 异步加载另一份 — [main.tsx:initI18n]
 - token 不是 React state：登录/登出/401 只能靠 `AUTH_EVENT` 触发重渲染 — [api.ts:AUTH_EVENT], [App.tsx:Guard]
 - `api()` 遇 401（登录接口除外）先清 token、`goLogin()` 再抛错；`qa()` 遇 401 同样清 `vega_token` 并回登录页 — [api.ts:52-57], [qa.ts:31-35]
 - 路由模式由 `VEGA_HASH_ROUTER` 统一决定，`goLogin()` 相应写 `#/login` 或整页跳 `/login` — [App.tsx:581-589], [api.ts:goLogin]
@@ -49,4 +49,4 @@ Vite + React 19 SPA 的应用根层：挂载入口、路由与认证守卫、全
 - styles: [./styles/README.md](./styles/README.md) — Tailwind v4 语义 token 与玻璃/动画工具类。
 
 ## Verification
-- Run: `pnpm build`（在 `web/` 下执行；`tsc -b && vite build`，无独立 lint/test）
+- Run: `pnpm build && pnpm test && pnpm lint && pnpm format:check`（在 `web/` 下执行）

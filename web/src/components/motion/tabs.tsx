@@ -3,6 +3,7 @@
 
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { cancelFrame, frame, motion, MotionConfig, useReducedMotion, useSpring, type MotionValue, type Transition } from "motion/react";
+import { useTranslation } from "react-i18next";
 import {
   createContext,
   useCallback,
@@ -196,6 +197,7 @@ export function TabsList({
   wrapperClassName?: string;
 } & HTMLAttributes<HTMLDivElement>) {
   const { variant, value, icons, track, placed, setPlaced } = useTabs();
+  const { t } = useTranslation();
   const reduce = useReducedMotion();
   const tracked = icons === "selected" && variant !== "underline";
   const rootRef = useRef<HTMLDivElement>(null);
@@ -409,7 +411,7 @@ export function TabsList({
   return (
     <div ref={rootRef} className={cn("relative isolate flex w-full max-w-full min-w-0 items-center", edges.overflow && surfaceClass, wrapperClassName)}>
       {edges.overflow && (
-        <button type="button" aria-label="Scroll tabs left" aria-controls={viewportId} disabled={!edges.left} onClick={() => scroll(-1)} className={cn(controlClass, "left-0 rounded-l-full")}>
+        <button type="button" aria-label={t("common.scrollTabsLeft")} aria-controls={viewportId} disabled={!edges.left} onClick={() => scroll(-1)} className={cn(controlClass, "left-0 rounded-l-full")}>
           <ChevronLeft size={20} aria-hidden="true" />
         </button>
       )}
@@ -425,6 +427,7 @@ export function TabsList({
           if (event.target instanceof HTMLElement && event.target.getAttribute("role") === "tab") reveal(event.target);
         }}
       >
+        {/* eslint-disable-next-line jsx-a11y/interactive-supports-focus -- 焦点由 TabsTrigger 子项 roving tabindex 管理 */}
         <div {...props} ref={listRef} role="tablist" onKeyDown={onListKeyDown} className={cn(listClasses[variant], "w-max", tracked && "relative", className)}>
           {children}
         </div>
@@ -436,7 +439,7 @@ export function TabsList({
         <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 z-10 w-10 rounded-r-[inherit] backdrop-blur-[2px] [mask-image:linear-gradient(to_left,black,transparent)]" />
       )}
       {edges.overflow && (
-        <button type="button" aria-label="Scroll tabs right" aria-controls={viewportId} disabled={!edges.right} onClick={() => scroll(1)} className={cn(controlClass, "right-0 rounded-r-full")}>
+        <button type="button" aria-label={t("common.scrollTabsRight")} aria-controls={viewportId} disabled={!edges.right} onClick={() => scroll(1)} className={cn(controlClass, "right-0 rounded-r-full")}>
           <ChevronRight size={20} aria-hidden="true" />
         </button>
       )}
@@ -663,7 +666,7 @@ export function TabsContent({ value, children, className }: { value: string; chi
       initial={{ opacity: 0, y: reduce ? 0 : 4 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.18, ease: EASE_OUT }}
-      className={cn("mt-4 outline-none focus-visible:ring-2 focus-visible:ring-ring/40 rounded-md", className)}
+      className={cn("mt-4 outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset rounded-md", className)}
     >
       {children}
     </motion.div>

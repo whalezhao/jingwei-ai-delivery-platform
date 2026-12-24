@@ -14,6 +14,7 @@ export default function DocxRenderer({ url }: { url: string }) {
 
   useEffect(() => {
     let alive = true;
+    const ac = new AbortController();
     let ro: ResizeObserver | null = null;
     const host = hostRef.current;
     if (!host) return;
@@ -23,7 +24,10 @@ export default function DocxRenderer({ url }: { url: string }) {
     (async () => {
       try {
         const token = localStorage.getItem("vega_token") || "";
-        const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+        const r = await fetch(url, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: ac.signal,
+        });
         if (!r.ok) throw new Error(i18n.t("docPreview.downloadFailed", { status: r.status }));
         const buf = await r.arrayBuffer();
         await renderAsync(buf, host, undefined, {
@@ -33,7 +37,7 @@ export default function DocxRenderer({ url }: { url: string }) {
           renderHeaders: true,
           renderFooters: true,
         });
-        if (!alive) {
+        if (!alive || ac.signal.aborted) {
           host.innerHTML = "";
           return;
         }
@@ -49,6 +53,7 @@ export default function DocxRenderer({ url }: { url: string }) {
         ro.observe(host);
         setState("ready");
       } catch (e: any) {
+        if (ac.signal.aborted) return;
         host.innerHTML = "";
         if (alive) {
           setErr(e.message || i18n.t("docPreview.previewFailed"));
@@ -58,6 +63,7 @@ export default function DocxRenderer({ url }: { url: string }) {
     })();
     return () => {
       alive = false;
+      ac.abort();
       ro?.disconnect();
       host.innerHTML = "";
     };

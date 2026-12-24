@@ -46,7 +46,7 @@ octo group chat ← announcements ← vega-api ← webhooks ← GitLab 13.12
 | `api/vega` | Python 3.12 · FastAPI · SQLAlchemy async · SQLite (dev) / PostgreSQL (prod) · APScheduler | API and runner share this repo as two entrypoints |
 | `qa/` | Python 3.13 · FastAPI · SQLAlchemy async · Alembic · PostgreSQL | Test service `qa-api` and executor `qa-worker`: cases, batches, environments, reports |
 | `qa/runner` | Node 20 · Playwright · YAML cases | The worker creates an isolated directory per run; reports are converted to Markdown and kept as artifacts |
-| `web/` | Vite 5 · React 19 · Tailwind v4 · beUI (vendored) · motion · lucide-react | workbench / requirement pool / chat / tasks / tests / stats |
+| `web/` | Vite 6 · React 19 · Tailwind v4 · beUI (vendored) · motion · lucide-react | workbench / requirement pool / chat / tasks / tests / stats |
 | GitLab integration | In-house thin httpx client (`vega/gitlab.py`) | Works around GitLab 13.12 quirks: single global webhook URL + per-group secret, no merge events → 10-min `merge_poll` fallback |
 | Notifications | Direct octo bot API client (`vega/octo.py`) | mentions task creator / project owners / pusher |
 | LLM | 3-level config resolution person → group → project (`vega/llm.py`); claude CLI on runners | shared by requirement / plan / review / CI analysis |
@@ -72,7 +72,7 @@ vega/
 
 ## Quick start
 
-Prerequisites: Python 3.12+ (api), Python 3.13 + uv (qa), Node 20+ (pnpm), and the `claude` CLI (runner only).
+Prerequisites: Python 3.12+ (api), Python 3.13 + uv (qa), Node 22.18+ (web pnpm; qa/runner also runs on Node 20+), and the `claude` CLI (runner only).
 
 ```bash
 # 1. Backend

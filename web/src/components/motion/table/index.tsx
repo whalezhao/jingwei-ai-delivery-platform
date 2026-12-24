@@ -41,7 +41,7 @@ const DEFAULT_ROOT_FONT_SIZE = 16;
  * lays a rem column out against that size and a floor computed from 16 would
  * fall short by the same factor.
  */
-function useRootFontSize() {
+export function useRootFontSize() {
   const [size, setSize] = useState(DEFAULT_ROOT_FONT_SIZE);
   useEffect(() => {
     const measured = Number.parseFloat(
@@ -103,9 +103,7 @@ export function Table<T>({
   className,
 }: TableProps<T>) {
   const reduce = useReducedMotion();
-  const { t, i18n } = useTranslation();
-  const rowAriaDefault =
-    i18n.resolvedLanguage === "en" ? "Select row {{n}}" : "选择第 {{n}} 行";
+  const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement>(null);
   const thRefs: HeaderCellRefs = useRef<
     Record<string, HTMLTableCellElement | null>
@@ -270,6 +268,7 @@ export function Table<T>({
         style={{ height }}
       >
         <table
+          aria-rowcount={sortedRows.length + 1}
           className={cn("border-collapse", sized ? "w-max" : undefined)}
           style={{
             tableLayout: "fixed",
@@ -356,6 +355,7 @@ export function Table<T>({
                         rowRefs.current[entry.id] = el;
                       }}
                       data-selected={isSelected}
+                      aria-rowindex={vItem.index + 2}
                       style={{ height: rowHeight }}
                       onPointerEnter={
                         hasRowMenu
@@ -371,7 +371,7 @@ export function Table<T>({
                       onKeyDown={
                         onRowClick
                           ? (event) => {
-                              if (event.key !== "Enter") return;
+                              if (event.key !== "Enter" && event.key !== " ") return;
                               event.preventDefault();
                               onRowClick(entry.row, vItem.index);
                             }
@@ -393,7 +393,6 @@ export function Table<T>({
                               onCheckedChange={() => toggleRow(entry.id)}
                               aria-label={t("common.selectRow", {
                                 n: vItem.index + 1,
-                                defaultValue: rowAriaDefault,
                               })}
                             />
                           </div>

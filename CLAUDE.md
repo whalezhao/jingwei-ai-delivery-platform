@@ -37,11 +37,14 @@ uv run pytest -q
 uv run pytest tests/test_core.py -q
 uv run ruff check app worker.py               # ruff 已配置（line-length 100）
 
-# web（Node 20+，pnpm）
+# web（Node >=22.18，pnpm）
 cd web
 pnpm install
 pnpm dev        # :5173；/api /webhooks /am 代理到 127.0.0.1:8180（compose 的 nginx），不是 :8000
-pnpm build      # tsc -b && vite build，CI 的 web 关卡（无独立 lint/test）
+pnpm build      # tsc -b && vite build
+pnpm test       # node --test tests/*.test.ts
+pnpm lint       # ESLint + jsx-a11y
+pnpm format:check
 
 # 全栈
 cp .env.example .env
@@ -50,7 +53,7 @@ docker compose --profile runner up -d --build runner
 docker compose --profile bundled-db up -d --build      # 用内置 PG 时
 ```
 
-CI（`.github/workflows/ci.yml`）只跑 api pytest 和 web `pnpm build`；qa 测试不在 CI 里。
+CI（`.github/workflows/ci.yml`）跑 api pytest、web `build/test/lint/format:check` + 3 条键盘冒烟，以及 qa `ruff + pytest`。
 本地想关定时任务：`VEGA_DISABLE_SCHEDULER=1`（api 测试 conftest 已设）。
 
 ## 架构要点

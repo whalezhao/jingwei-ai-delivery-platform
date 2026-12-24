@@ -9,6 +9,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { motion } from "motion/react";
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { type PointerEvent as ReactPointerEvent, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { Checkbox } from "@/components/motion/checkbox";
@@ -57,6 +59,7 @@ export interface TableHeaderProps<T> {
 function columnMenuItems<T>(
   column: TableColumn<T>,
   index: number,
+  t: TFunction,
   onInsertColumn?: (index: number, position: InsertPosition) => void,
   onDeleteColumn?: (columnKey: string, index: number) => void,
 ) {
@@ -64,12 +67,12 @@ function columnMenuItems<T>(
     ...(onInsertColumn
       ? [
           {
-            label: "Insert before",
+            label: t("common.insertBefore"),
             icon: <ArrowLeftToLine />,
             onSelect: () => onInsertColumn(index, "before"),
           },
           {
-            label: "Insert after",
+            label: t("common.insertAfter"),
             icon: <ArrowRightToLine />,
             onSelect: () => onInsertColumn(index, "after"),
           },
@@ -78,7 +81,7 @@ function columnMenuItems<T>(
     ...(onDeleteColumn
       ? [
           {
-            label: "Delete column",
+            label: t("common.deleteColumn"),
             icon: <Trash2 />,
             destructive: true,
             onSelect: () => onDeleteColumn(column.key, index),
@@ -107,6 +110,7 @@ function ColumnHandle<T>({
   onEnter: () => void;
   onLeave: () => void;
 }) {
+  const { t } = useTranslation();
   useEffect(() => {
     window.addEventListener("scroll", onLeave, true);
     return () => window.removeEventListener("scroll", onLeave, true);
@@ -129,10 +133,10 @@ function ColumnHandle<T>({
       onPointerLeave={onLeave}
     >
       <TableMenu
-        ariaLabel={`${column.key} column options`}
+        ariaLabel={t("common.columnOptions", { column: column.key })}
         triggerClassName="flex h-2 w-6 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm transition-colors hover:bg-primary/90"
         trigger={<MoreHorizontal className="h-3 w-3" />}
-        items={columnMenuItems(column, index, onInsertColumn, onDeleteColumn)}
+        items={columnMenuItems(column, index, t, onInsertColumn, onDeleteColumn)}
       />
     </div>,
     document.body,
@@ -167,6 +171,7 @@ export function TableHeader<T>({
   onColumnActivate,
   onColumnDeactivate,
 }: TableHeaderProps<T>) {
+  const { t } = useTranslation();
   const hasColumnMenu = !!(onInsertColumn || onDeleteColumn);
   const activeIndex = columns.findIndex((c) => c.key === activeColumn);
   return (
@@ -183,15 +188,15 @@ export function TableHeader<T>({
         />
       ) : null}
       <thead>
-      <tr style={{ height: rowHeight }}>
+      <tr aria-rowindex={1} style={{ height: rowHeight }}>
         {selectable ? (
-          <th className="sticky top-0 z-10 border-border border-b bg-muted">
+          <th scope="col" className="sticky top-0 z-10 border-border border-b bg-muted">
             <div className="flex items-center justify-center">
               <Checkbox
                 checked={allSelected}
                 indeterminate={!allSelected && someSelected}
                 onCheckedChange={onToggleAll}
-                aria-label="Select all rows"
+                aria-label={t("common.selectAllRows")}
                 className="size-6"
               />
             </div>
@@ -204,6 +209,7 @@ export function TableHeader<T>({
           return (
             <th
               key={column.key}
+              scope="col"
               ref={(el) => {
                 thRefs.current[column.key] = el;
               }}
@@ -248,7 +254,7 @@ export function TableHeader<T>({
                 {reorderable ? (
                   <button
                     type="button"
-                    aria-label={`Reorder ${column.key} column`}
+                    aria-label={t("common.reorderColumn", { column: column.key })}
                     onPointerDown={(e) => onReorderStart(column.key, e)}
                     onPointerMove={onReorderMove}
                     onPointerUp={onReorderEnd}
@@ -294,7 +300,7 @@ export function TableHeader<T>({
                     value={
                       typeof column.header === "string" ? column.header : ""
                     }
-                    aria-label={`Rename ${column.key} column`}
+                    aria-label={t("common.renameColumn", { column: column.key })}
                     size={1}
                     onChange={(e) =>
                       onColumnRename(column.key, e.target.value)
@@ -318,7 +324,7 @@ export function TableHeader<T>({
               {resizable ? (
                 <button
                   type="button"
-                  aria-label={`Resize ${column.key} column`}
+                  aria-label={t("common.resizeColumn", { column: column.key })}
                   tabIndex={-1}
                   onPointerDown={(e) => onResizeStart(column.key, e)}
                   onPointerMove={onResizeMove}

@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Link2, Trash2, Zap } from "lucide-react";
 import type { QaFlowEdge } from "../qa";
 import { Button } from "../components/motion/button/index";
+import { confirm } from "../ui/confirm";
 import { flowPositions, NODE_H, NODE_W, type QaFlowNodeView } from "../lib/qaFlow";
 import { cn } from "@/lib/utils";
 
@@ -85,6 +86,29 @@ export default function QaFlowGraph({
     setConnectFrom(null);
   };
 
+  const requestRemoveEdge = async (edge: QaFlowEdge) => {
+    if (disabled) return;
+    const from = byId.get(edge.depends_on_case_id)?.name ?? edge.depends_on_case_id;
+    const to = byId.get(edge.case_id)?.name ?? edge.case_id;
+    const ok = await confirm({
+      title: t("qa.flows.deleteEdgeTitle"),
+      description: t("qa.flows.deleteEdgeDesc", { from, to }),
+      confirmText: t("common.delete"),
+      danger: true,
+    });
+    if (!ok) return;
+    onChange(
+      nodes,
+      edges.filter(
+        (item) =>
+          !(
+            item.case_id === edge.case_id &&
+            item.depends_on_case_id === edge.depends_on_case_id
+          ),
+      ),
+    );
+  };
+
   const removeNode = (caseId: string) => {
     onChange(
       nodes.filter((node) => node.case_id !== caseId),
@@ -101,12 +125,13 @@ export default function QaFlowGraph({
           <Zap className="size-3.5" />
           {t("qa.flows.autoLayout")}
         </Button>
-        <span className="text-[12px] text-muted-foreground">
+        <span className="text-[0.75rem] text-muted-foreground">
           {connectFrom
             ? t("qa.flows.connectHintActive")
             : t("qa.flows.connectHint")}
         </span>
       </div>
+      {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- 画布空白点击仅取消连线，节点与连线自身可键盘操作 */}
       <div
         className="relative min-h-[360px] w-full overflow-auto rounded-lg border border-border bg-card"
         style={{
@@ -145,27 +170,36 @@ export default function QaFlowGraph({
               return (
                 <g
                   key={`${edge.case_id}-${edge.depends_on_case_id}`}
-                  className="pointer-events-auto"
+                  role="button"
+                  tabIndex={disabled ? undefined : 0}
+                  aria-label={t("qa.flows.edgeAria", {
+                    from: source.name,
+                    to: target.name,
+                  })}
+                  data-testid="qa-flow-edge"
+                  className="qa-flow-edge pointer-events-auto outline-none"
+                  onKeyDown={(event) => {
+                    if (
+                      event.key === "Delete" ||
+                      event.key === "Backspace" ||
+                      event.key === "Enter" ||
+                      event.key === " "
+                    ) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      void requestRemoveEdge(edge);
+                    }
+                  }}
                 >
                   <path
                     d={path}
                     stroke="transparent"
-                    strokeWidth={14}
+                    strokeWidth={24}
                     fill="none"
                     className={disabled ? "" : "cursor-pointer"}
                     onClick={(event) => {
                       event.stopPropagation();
-                      if (disabled) return;
-                      onChange(
-                        nodes,
-                        edges.filter(
-                          (item) =>
-                            !(
-                              item.case_id === edge.case_id &&
-                              item.depends_on_case_id === edge.depends_on_case_id
-                            ),
-                        ),
-                      );
+                      void requestRemoveEdge(edge);
                     }}
                   >
                     <title>{t("qa.flows.clickEdgeToDelete")}</title>
@@ -173,7 +207,7 @@ export default function QaFlowGraph({
                   <path
                     d={path}
                     stroke="currentColor"
-                    className="text-muted-foreground"
+                    className="qa-flow-edge-visible text-muted-foreground"
                     strokeWidth={1.5}
                     fill="none"
                     markerEnd={`url(#${markerId})`}
@@ -189,15 +223,48 @@ export default function QaFlowGraph({
             return (
               <div
                 key={node.case_id}
+                role={disabled ? undefined : "button"}
+                tabIndex={disabled ? undefined : 0}
+                aria-label={t("qa.flows.nodeAria", { name: node.name })}
+                aria-pressed={connectFrom ? selected : undefined}
                 className={cn(
-                  "absolute rounded-lg border bg-card px-2.5 py-2 shadow-sm",
-                  selected ? "border-primary ring-1 ring-primary/30" : "border-border",
+                  "absolute rounded-lg border bg-card px-2.5 py-2 shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-inset",
+                  selected ? "border-primary ring-1 ring-primary" : "border-border",
                   disabled ? "" : "cursor-grab active:cursor-grabbing",
                 )}
                 style={{ left: node.x ?? 0, top: node.y ?? 0, width: NODE_W, minHeight: NODE_H }}
                 onClick={(event) => {
                   event.stopPropagation();
                   if (connectFrom) connect(node.case_id);
+                }}
+                onKeyDown={(event) => {
+                  if (disabled) return;
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (connectFrom && connectFrom !== node.case_id) connect(node.case_id);
+                    else setConnectFrom(node.case_id);
+                    return;
+                  }
+                  const step = event.shiftKey ? 40 : 10;
+                  const delta =
+                    event.key === "ArrowLeft"
+                      ? [-step, 0]
+                      : event.key === "ArrowRight"
+                        ? [step, 0]
+                        : event.key === "ArrowUp"
+                          ? [0, -step]
+                          : event.key === "ArrowDown"
+                            ? [0, step]
+                            : null;
+                  if (!delta) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  moveNode(
+                    node.case_id,
+                    Math.max(0, (node.x ?? 0) + delta[0]),
+                    Math.max(0, (node.y ?? 0) + delta[1]),
+                  );
                 }}
               >
                 <div
@@ -230,26 +297,26 @@ export default function QaFlowGraph({
                   }}
                 >
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="truncate text-[13px] font-medium text-foreground">
+                    <span className="truncate text-[0.8125rem] font-medium text-foreground">
                       {node.name}
                     </span>
                     {node.priority ? (
-                      <span className="rounded bg-muted px-1 text-[10px] text-muted-foreground">
+                      <span className="rounded bg-muted px-1 text-[0.625rem] text-muted-foreground">
                         {node.priority}
                       </span>
                     ) : null}
                     {node.condition ? (
-                      <span className="rounded bg-violet/10 px-1 text-[10px] text-violet">
+                      <span className="rounded bg-violet/10 px-1 text-[0.625rem] text-violet">
                         {t("qa.flows.conditionBadge")}
                       </span>
                     ) : null}
                     {(node.repeat_count ?? 1) > 1 ? (
-                      <span className="rounded bg-primary/10 px-1 text-[10px] text-primary">
+                      <span className="rounded bg-primary/10 px-1 text-[0.625rem] text-primary">
                         ×{node.repeat_count}
                       </span>
                     ) : null}
                   </div>
-                  <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                  <div className="mt-0.5 truncate text-[0.6875rem] text-muted-foreground">
                     {node.feature_name || "—"}
                   </div>
                 </div>

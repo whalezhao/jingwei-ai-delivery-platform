@@ -15,11 +15,16 @@ import {
 import Page from "../../ui/Page";
 import DataTable, { type DataTableColumn } from "../../ui/DataTable";
 import Badge from "../../ui/Badge";
+import SearchSelect from "../../ui/SearchSelect";
 import { Button } from "../../components/motion/button/index";
 import { confirm } from "../../ui/confirm";
 import { toast } from "../../ui/toast";
 import { qa, type QaCase, type QaCaseVersion } from "../../qa";
-import { Hint, fmtDur, fmtWhen, QaNav } from "./kit";
+import { ChangeSourceBadge, Hint, QaNav, ReportStatusBadge, fmtDur, fmtWhen } from "./kit";
+import { yamlErrorLine } from "./stepYaml";
+import { isDeepEqual } from "../../lib/dirty";
+import { useUnsavedGuard } from "../../hooks/useUnsavedGuard";
+import { mergeSearchParams } from "../../lib/searchParams";
 
 type TabKey = "edit" | "history" | "versions";
 
@@ -48,9 +53,9 @@ interface ValidateResult {
 const PRIORITIES = ["P0", "P1", "P2", "P3"];
 
 const fieldCls =
-  "w-full rounded-lg border border-border bg-background px-3 py-2 text-[13px] text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-primary/60 focus:ring-2 focus:ring-primary/10";
+  "w-full rounded-lg border border-border-strong bg-background px-3 py-2 text-[0.8125rem] text-foreground outline-none transition-colors placeholder:text-muted-foreground/70 focus:border-primary focus:ring-2 focus:ring-primary focus:ring-inset";
 
-const labelCls = "mb-1.5 block text-[12px] font-medium text-muted-foreground";
+const labelCls = "mb-1.5 block text-[0.75rem] font-medium text-muted-foreground";
 
 /**
  * 用例编辑页：独立路由（不再是功能详情里的抽屉/弹窗）。
@@ -60,11 +65,15 @@ export default function QaCaseEditor() {
   const { t } = useTranslation();
   const nav = useNavigate();
   const { fid, cid } = useParams();
-  const [search] = useSearchParams();
+  const [search, setSearch] = useSearchParams();
   const isNew = !cid;
   const tabParam = search.get("tab");
-  const [tab, setTab] = useState<TabKey>(
-    tabParam === "versions" || tabParam === "history" ? tabParam : "edit",
+  const tab: TabKey = tabParam === "versions" || tabParam === "history" ? tabParam : "edit";
+  const setTab = useCallback(
+    (next: TabKey) => {
+      setSearch((prev) => mergeSearchParams(prev, { tab: next === "edit" ? null : next }));
+    },
+    [setSearch],
   );
 
   const [loading, setLoading] = useState(true);
@@ -83,6 +92,26 @@ export default function QaCaseEditor() {
   const [stageOverride, setStageOverride] = useState("");
   const [yamlContent, setYamlContent] = useState("");
   const [changeNote, setChangeNote] = useState("");
+  const [baseline, setBaseline] = useState({
+    name: "",
+    description: "",
+    priority: "",
+    defectIds: "",
+    stageOverride: "",
+    yamlContent: "",
+    changeNote: "",
+  });
+  const snapshot = {
+    name,
+    description,
+    priority,
+    defectIds,
+    stageOverride,
+    yamlContent,
+    changeNote,
+  };
+  const dirty = !loading && !notFound && !isDeepEqual(snapshot, baseline);
+  const { allowNext } = useUnsavedGuard(dirty, { allowSearchChange: true });
 
   const [validation, setValidation] = useState<ValidateResult | null>(null);
   const [validating, setValidating] = useState(false);
@@ -113,6 +142,15 @@ export default function QaCaseEditor() {
           setDefectIds(c.defect_ids || "");
           setStageOverride(c.stage_override || "");
           setYamlContent(c.yaml_content || "");
+          setBaseline({
+            name: c.name,
+            description: c.description || "",
+            priority: c.priority || "",
+            defectIds: c.defect_ids || "",
+            stageOverride: c.stage_override || "",
+            yamlContent: c.yaml_content || "",
+            changeNote: "",
+          });
           try {
             const f = await qa<{ name: string }>(`/api/features/${c.feature_id}`);
             if (alive) setFeatureName(f.name);
@@ -124,7 +162,17 @@ export default function QaCaseEditor() {
           if (!alive) return;
           setFeatureId(f.id);
           setFeatureName(f.name);
-          setYamlContent(t("qa.case.defaultYaml"));
+          const defaultYaml = t("qa.case.defaultYaml");
+          setYamlContent(defaultYaml);
+          setBaseline({
+            name: "",
+            description: "",
+            priority: "",
+            defectIds: "",
+            stageOverride: "",
+            yamlContent: defaultYaml,
+            changeNote: "",
+          });
         } else {
           setNotFound(true);
         }
@@ -198,6 +246,18 @@ export default function QaCaseEditor() {
     if (tab === "versions" && cid) loadVersions();
   }, [tab, cid, loadHistory, loadVersions]);
 
+  const locateEditorLine = (line: number) => {
+    const el = document.getElementById("case-yaml") as HTMLTextAreaElement | null;
+    if (!el) return;
+    const lines = yamlContent.split("\n");
+    const before = lines.slice(0, line - 1).join("\n").length + (line > 1 ? 1 : 0);
+    const lineText = lines[line - 1] ?? "";
+    el.focus();
+    el.setSelectionRange(before, before + lineText.length);
+    const lh = parseFloat(getComputedStyle(el).lineHeight) || 20;
+    el.scrollTop = Math.max(0, (line - 3) * lh);
+  };
+
   /* ------------------------------------------------------------ 保存 / 回滚 */
   const save = async () => {
     if (saving) return;
@@ -210,6 +270,19 @@ export default function QaCaseEditor() {
       toast.error(t("qa.caseEditor.needYaml"));
       setTab("edit");
       return;
+    }
+    const currentErrors = validation?.ok === false ? validation.errors : [];
+    if (currentErrors.length > 0) {
+      const ok = await confirm({
+        title: t("qa.case.saveInvalidTitle"),
+        description: t("qa.case.saveInvalidDesc", { n: currentErrors.length }),
+        confirmText: t("qa.case.saveAnyway"),
+        danger: true,
+      });
+      if (!ok) {
+        setTab("edit");
+        return;
+      }
     }
     const body = {
       name: name.trim(),
@@ -227,6 +300,8 @@ export default function QaCaseEditor() {
           body: JSON.stringify({ ...body, change_source: "manual" }),
         });
         toast.success(t("qa.caseEditor.created"));
+        setBaseline({ ...snapshot });
+        allowNext();
         nav(`/qa/cases/${created.id}/edit`, { replace: true });
       } else {
         const updated = await qa<QaCase>(`/api/cases/${cid}`, {
@@ -239,6 +314,7 @@ export default function QaCaseEditor() {
         });
         setCaseData(updated);
         setChangeNote("");
+        setBaseline({ ...snapshot, changeNote: "" });
         toast.success(t("qa.common.saved"));
         loadVersions();
         if (tab === "history") loadHistory();
@@ -268,6 +344,15 @@ export default function QaCaseEditor() {
       setDefectIds(c.defect_ids || "");
       setStageOverride(c.stage_override || "");
       setYamlContent(c.yaml_content || "");
+      setBaseline({
+        name: c.name,
+        description: c.description || "",
+        priority: c.priority || "",
+        defectIds: c.defect_ids || "",
+        stageOverride: c.stage_override || "",
+        yamlContent: c.yaml_content || "",
+        changeNote,
+      });
       loadVersions();
     } catch (e: any) {
       toast.error(e?.message || String(e));
@@ -307,14 +392,7 @@ export default function QaCaseEditor() {
         title: t("qa.caseEditor.colResult"),
         dataIndex: "status",
         width: 110,
-        render: (v) =>
-          v === "success" ? (
-            <Badge tone="success">{t("qa.caseEditor.passed")}</Badge>
-          ) : v === "failed" ? (
-            <Badge tone="danger">{t("qa.caseEditor.failed")}</Badge>
-          ) : (
-            <Badge>{v || "—"}</Badge>
-          ),
+        render: (v) => <ReportStatusBadge status={v} />,
       },
       {
         title: t("qa.caseEditor.colDuration"),
@@ -358,13 +436,13 @@ export default function QaCaseEditor() {
         title: t("qa.case.changeSource"),
         dataIndex: "change_source",
         width: 110,
-        render: (v) => <Badge>{v || "—"}</Badge>,
+        render: (v) => <ChangeSourceBadge source={v} />,
       },
       {
         title: t("qa.caseEditor.changeNote"),
         dataIndex: "change_note",
         render: (v) => (
-          <span className="block max-w-[320px] truncate text-[12px] text-muted-foreground">
+          <span className="block max-w-[320px] truncate text-[0.75rem] text-muted-foreground">
             {v || "—"}
           </span>
         ),
@@ -382,7 +460,7 @@ export default function QaCaseEditor() {
           <button
             type="button"
             onClick={() => rollback(r)}
-            className="inline-flex items-center gap-1 text-[12px] text-primary hover:underline"
+            className="inline-flex items-center gap-1 text-[0.75rem] text-primary hover:underline"
           >
             <RotateCcw className="size-3" />
             {t("qa.case.rollback")}
@@ -436,7 +514,7 @@ export default function QaCaseEditor() {
         <span className="flex items-center gap-2">
           <Link
             to={featureId ? `/qa/features/${featureId}` : "/qa/features"}
-            className="inline-flex items-center gap-1 text-[13px] font-normal text-muted-foreground hover:text-primary"
+            className="inline-flex items-center gap-1 text-[0.8125rem] font-normal text-muted-foreground hover:text-primary"
           >
             <ChevronLeft className="size-4" />
             {featureName || t("qa.caseEditor.backToFeature")}
@@ -484,7 +562,7 @@ export default function QaCaseEditor() {
             key={item.key}
             type="button"
             onClick={() => setTab(item.key)}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] transition-colors ${
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[0.8125rem] transition-colors ${
               tab === item.key
                 ? "bg-primary/10 font-medium text-primary"
                 : "text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -516,34 +594,34 @@ export default function QaCaseEditor() {
                 <label className={labelCls} htmlFor="case-priority">
                   {t("qa.case.priority")}
                 </label>
-                <select
+                <SearchSelect
                   id="case-priority"
                   value={priority}
-                  onChange={(e) => setPriority(e.target.value)}
+                  onChange={(v) => setPriority(v == null ? "" : String(v))}
+                  options={[
+                    { value: "", label: "—" },
+                    ...PRIORITIES.map((p) => ({ value: p, label: p })),
+                  ]}
+                  placeholder={t("qa.case.priority")}
                   className={fieldCls}
-                >
-                  <option value="">—</option>
-                  {PRIORITIES.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
               <div>
                 <label className={labelCls} htmlFor="case-stage">
                   {t("qa.caseEditor.stageOverride")}
                 </label>
-                <select
+                <SearchSelect
                   id="case-stage"
                   value={stageOverride}
-                  onChange={(e) => setStageOverride(e.target.value)}
+                  onChange={(v) => setStageOverride(v == null ? "" : String(v))}
+                  options={[
+                    { value: "", label: t("qa.caseEditor.stageFollow") },
+                    { value: "in_iteration", label: t("qa.caseEditor.stageIteration") },
+                    { value: "released", label: t("qa.caseEditor.stageReleased") },
+                  ]}
+                  placeholder={t("qa.caseEditor.stageOverride")}
                   className={fieldCls}
-                >
-                  <option value="">{t("qa.caseEditor.stageFollow")}</option>
-                  <option value="in_iteration">{t("qa.caseEditor.stageIteration")}</option>
-                  <option value="released">{t("qa.caseEditor.stageReleased")}</option>
-                </select>
+                />
               </div>
               <div>
                 <label className={labelCls} htmlFor="case-defects">
@@ -586,7 +664,7 @@ export default function QaCaseEditor() {
                   <label className={`${labelCls} mb-0`} htmlFor="case-yaml">
                     {t("qa.caseEditor.yaml")} <span className="text-danger">*</span>
                   </label>
-                  <span className="text-[11px] text-muted-foreground">
+                  <span className="text-[0.6875rem] text-muted-foreground">
                     {t("qa.caseEditor.yamlHint")}
                   </span>
                 </div>
@@ -596,7 +674,7 @@ export default function QaCaseEditor() {
                   onChange={(e) => setYamlContent(e.target.value)}
                   spellCheck={false}
                   rows={20}
-                  className="w-full resize-y rounded-lg border border-border bg-background px-3 py-2.5 font-mono text-[12.5px] leading-relaxed text-foreground outline-none transition-colors focus:border-primary/60 focus:ring-2 focus:ring-primary/10"
+                  className="w-full resize-y rounded-lg border border-border-strong bg-background px-3 py-2.5 font-mono text-[0.75rem] leading-relaxed text-foreground outline-none transition-colors focus:border-primary focus:ring-2 focus:ring-primary focus:ring-inset"
                 />
               </div>
               {!isNew && (
@@ -619,39 +697,57 @@ export default function QaCaseEditor() {
           {/* 校验结果侧栏 */}
           <aside className="h-fit rounded-xl border border-border bg-card p-4 shadow-sm lg:sticky lg:top-4">
             <div className="mb-3 flex items-center justify-between">
-              <h3 className="m-0 text-[13px] font-semibold text-foreground">
+              <h3 className="m-0 text-[0.8125rem] font-semibold text-foreground">
                 {t("qa.caseEditor.validationTitle")}
               </h3>
               {validating ? (
-                <span className="text-[11px] text-muted-foreground">
+                <span className="text-[0.6875rem] text-muted-foreground">
                   {t("qa.caseEditor.validationPending")}
                 </span>
               ) : null}
             </div>
             {!validation ? (
-              <p className="m-0 text-[12px] text-muted-foreground">
+              <p className="m-0 text-[0.75rem] text-muted-foreground">
                 {t("qa.caseEditor.validationIdle")}
               </p>
             ) : validation.ok ? (
               <div className="rounded-lg border border-success/30 bg-success/10 p-3 text-success">
-                <div className="flex items-center gap-1.5 text-[13px] font-medium">
+                <div className="flex items-center gap-1.5 text-[0.8125rem] font-medium">
                   <CheckCircle2 className="size-4" />
                   {t("qa.case.validate")}
                 </div>
-                <p className="mt-1 text-[12px]">
-                  {t("qa.caseEditor.validationPassed", { n: validation.case_count })}
+                <p className="mt-1 text-[0.75rem]">
+                  {t("qa.caseEditor.validationPassed", { n: validation.case_count, count: validation.case_count })}
                 </p>
               </div>
             ) : (
               <div className="rounded-lg border border-danger/30 bg-danger/10 p-3 text-danger">
-                <div className="flex items-center gap-1.5 text-[13px] font-medium">
+                <div className="flex items-center gap-1.5 text-[0.8125rem] font-medium">
                   <XCircle className="size-4" />
                   {t("qa.caseEditor.validationFailed")}
                 </div>
-                <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[12px]">
-                  {validation.errors.map((err, i) => (
-                    <li key={i}>{err}</li>
-                  ))}
+                <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[0.75rem]">
+                  {validation.errors.map((err, i) => {
+                    const line = yamlErrorLine(yamlContent, err);
+                    return (
+                      <li key={i}>
+                        {line != null ? (
+                          <button
+                            type="button"
+                            data-testid={`qa-editor-yaml-error-${i}`}
+                            onClick={() => locateEditorLine(line)}
+                            className="text-left hover:underline"
+                            title={t("qa.case.errorLine", { n: line })}
+                          >
+                            <span className="mr-1 font-mono">L{line}</span>
+                            {err}
+                          </button>
+                        ) : (
+                          err
+                        )}
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             )}

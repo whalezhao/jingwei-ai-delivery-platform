@@ -1,26 +1,28 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { FileBarChart, RotateCcw, Trash2 } from "lucide-react";
 import Page from "../../ui/Page";
 import DataTable, { type DataTableColumn } from "../../ui/DataTable";
-import Badge, { type BadgeTone } from "../../ui/Badge";
+import Badge from "../../ui/Badge";
 import SearchSelect from "../../ui/SearchSelect";
 import { Button } from "../../components/motion/button/index";
 import { toast } from "../../ui/toast";
 import { confirm } from "../../ui/confirm";
+import EmptyState from "../../ui/EmptyState";
 import { useGroup } from "../../group";
 import { dur, qa, type QaBatch, type QaSystem } from "../../qa";
+import { mergeSearchParams, positiveIntParam } from "../../lib/searchParams";
 import {
   BatchStatus,
-  Hint,
   Progress,
   QaNav,
-  ErrorHint,
+  QueryState,
   RefreshButton,
   ReqLink,
   Toolbar,
   TriggerBadge,
+  VerdictBadge,
   fmtWhen,
   useQaData,
 } from "./kit";
@@ -28,24 +30,29 @@ import {
 type BatchList = { items: QaBatch[]; total: number };
 const PAGE = 20;
 
-const VERDICT: Record<string, [BadgeTone, string]> = {
-  healthy: ["success", "qa.exec.vHealthy"],
-  risky: ["warning", "qa.exec.vRisky"],
-  needs_attention: ["danger", "qa.exec.vAttention"],
-};
-
 export default function QaExecutions() {
   const { t } = useTranslation();
   const nav = useNavigate();
   const { projectId, groupId } = useGroup();
   const [sp, setSp] = useSearchParams();
-  const [page, setPage] = useState(1);
-  const [systemId, setSystemId] = useState<number | null>(null);
-  const [trigger, setTrigger] = useState<string | null>(null);
-  const [nameInput, setNameInput] = useState("");
-  const [name, setName] = useState("");
-  const [aiFilter, setAiFilter] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const updateParams = useCallback(
+    (patch: Record<string, string | number | null>, options?: { replace?: boolean }) => {
+      setSp((prev) => mergeSearchParams(prev, patch), options);
+    },
+    [setSp],
+  );
+  const page = positiveIntParam(sp, "page", 1);
+  const systemIdRaw = sp.get("system_id");
+  const systemId =
+    systemIdRaw && /^\d+$/.test(systemIdRaw) && Number(systemIdRaw) > 0 ? Number(systemIdRaw) : null;
+  const trigger = sp.get("trigger") || null;
+  const aiFilter = sp.get("ai") || null;
+  const name = sp.get("q") ?? "";
+  const [nameInput, setNameInput] = useState(name);
+  useEffect(() => {
+    setNameInput(name);
+  }, [name]);
+  const [busy] = useState(false);
 
   const requirementId = sp.get("requirement_id");
   const taskId = sp.get("task_id");
@@ -66,7 +73,11 @@ export default function QaExecutions() {
       return qa<BatchList>(`/api/batches?${p}`);
     },
     [page, systemId, trigger, name, taskId, requirementId, projectId, groupId, busy],
-    { initial: { items: [], total: 0 } },
+    {
+      initial: { items: [], total: 0 },
+      pollMs: 5000,
+      pollWhen: (data) => data.items.some((b) => b.status === "queued" || b.status === "running"),
+    },
   );
 
   const sysName = useMemo(() => {
@@ -75,6 +86,16 @@ export default function QaExecutions() {
     return m;
   }, [systems.data]);
 
+  const filtered = !!(
+    systemId ||
+    trigger ||
+    name ||
+    aiFilter ||
+    requirementId ||
+    taskId ||
+    projectId ||
+    groupId
+  );
   const rows = useMemo(() => {
     if (!aiFilter) return batches.data.items;
     return batches.data.items.filter((b) => {
@@ -84,11 +105,7 @@ export default function QaExecutions() {
   }, [batches.data.items, aiFilter]);
 
   const clearScope = () => {
-    const next = new URLSearchParams(sp);
-    next.delete("requirement_id");
-    next.delete("task_id");
-    setSp(next, { replace: true });
-    setPage(1);
+    updateParams({ requirement_id: null, task_id: null, page: null });
   };
 
   const rerun = async (b: QaBatch, ev: React.MouseEvent) => {
@@ -98,7 +115,7 @@ export default function QaExecutions() {
         `/api/batches/${b.id}/rerun-failed`,
         { method: "POST", body: JSON.stringify({}) },
       );
-      toast.success(t("qa.exec.rerunStarted"));
+      toast.success(t("qa.exec.rerunStarted", { n: r.case_count ?? 0, count: r.case_count ?? 0 }));
       batches.reload();
       if (r?.batch_id) nav(`/qa/executions/${r.batch_id}`);
     } catch (e: any) {
@@ -109,7 +126,7 @@ export default function QaExecutions() {
   const remove = async (b: QaBatch, ev: React.MouseEvent) => {
     ev.stopPropagation();
     const ok = await confirm({
-      title: t("qa.batch.deleteConfirm"),
+      title: t("qa.batch.deleteConfirm", { name: b.name || b.task_name || b.id.slice(0, 8) }),
       description: t("qa.batch.deleteDesc"),
       danger: true,
       confirmText: t("qa.common.delete"),
@@ -129,6 +146,8 @@ export default function QaExecutions() {
       title: t("qa.batch.colName"),
       dataIndex: "name",
       width: 140,
+      sortable: true,
+      sortValue: (b) => b.name || b.task_name || b.id,
       render: (_v, b) => (
         <div className="min-w-0">
           <Link
@@ -138,7 +157,7 @@ export default function QaExecutions() {
           >
             {b.name || b.task_name || b.id.slice(0, 8)}
           </Link>
-          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          <div className="flex items-center gap-1.5 text-[0.6875rem] text-muted-foreground">
             <span className="font-mono">{b.id.slice(0, 8)}</span>
             {b.pinned && <Badge tone="info">{t("qa.tasks.pinnedTag")}</Badge>}
             <span>{fmtWhen(b.created_at)}</span>
@@ -179,12 +198,14 @@ export default function QaExecutions() {
       title: t("qa.batch.environment"),
       width: 72,
       render: (_v, b) => (
-        <span className="text-[12px]">{b.environment_name || "—"}</span>
+        <span className="text-[0.75rem]">{b.environment_name || "—"}</span>
       ),
     },
     {
       title: t("qa.common.status"),
       width: 104,
+      sortable: true,
+      sortValue: (b) => b.status,
       render: (_v, b) => <BatchStatus status={b.status} />,
     },
     {
@@ -196,13 +217,12 @@ export default function QaExecutions() {
       title: t("qa.exec.colAi"),
       width: 100,
       render: (_v, b) => {
-        const v = b.ai_verdict ? VERDICT[b.ai_verdict] : null;
-        if (v) return <Badge tone={v[0]}>{t(v[1] as any)}</Badge>;
+        if (b.ai_verdict) return <VerdictBadge verdict={b.ai_verdict} />;
         if (b.status === "completed" && b.failed === 0)
-          return <span className="text-[12px] text-muted-foreground">{t("qa.exec.aiNotNeeded")}</span>;
+          return <span className="text-[0.75rem] text-muted-foreground">{t("qa.exec.aiNotNeeded")}</span>;
         if (b.ai_status === "pending" || b.ai_status === "running")
           return <Badge tone="info">{t("qa.exec.aiRunning")}</Badge>;
-        return <span className="text-[12px] text-muted-foreground">{t("qa.exec.aiUndecided")}</span>;
+        return <span className="text-[0.75rem] text-muted-foreground">{t("qa.exec.aiUndecided")}</span>;
       },
     },
     {
@@ -216,7 +236,7 @@ export default function QaExecutions() {
                 key={f.feature_id}
                 title={`${f.name}: ${f.passed}/${f.total}`}
                 className={
-                  "rounded px-1.5 py-0.5 text-[11px] " +
+                  "rounded px-1.5 py-0.5 text-[0.6875rem] " +
                   (f.failed > 0
                     ? "bg-danger/10 text-danger"
                     : "bg-success/10 text-success")
@@ -237,7 +257,7 @@ export default function QaExecutions() {
         <Link
           to={`/systems/${b.system_id}/qa`}
           onClick={(e) => e.stopPropagation()}
-          className="text-[12px] text-primary hover:underline"
+          className="text-[0.75rem] text-primary hover:underline"
         >
           {sysName.get(b.system_id) || `#${b.system_id}`}
         </Link>
@@ -246,12 +266,15 @@ export default function QaExecutions() {
     {
       title: t("qa.batch.duration"),
       width: 62,
-      render: (_v, b) => <span className="tabular-nums text-[12px]">{dur(b.duration_ms)}</span>,
+      sortable: true,
+      sortValue: (b) => b.duration_ms ?? -1,
+      render: (_v, b) => <span className="tabular-nums text-[0.75rem]">{dur(b.duration_ms)}</span>,
     },
     {
       title: t("qa.common.actions"),
       width: 112,
       render: (_v, b) => (
+        // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- 仅阻断行点击冒泡，内部按钮自身可键盘操作
         <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
           {b.failed > 0 && (
             <Button
@@ -303,13 +326,24 @@ export default function QaExecutions() {
       }
     >
       <QaNav />
+      {systems.error ? (
+        <div className="mb-3">
+          <QueryState
+            error={systems.error}
+            errorStatus={systems.errorStatus}
+            onRetry={() => systems.reload()}
+            empty={false}
+          >
+            <span className="hidden" />
+          </QueryState>
+        </div>
+      ) : null}
       <Toolbar>
         <SearchSelect
           value={systemId}
-          onChange={(v) => {
-            setSystemId(v == null ? null : Number(v));
-            setPage(1);
-          }}
+          onChange={(v) =>
+            updateParams({ system_id: v == null ? null : String(v), page: null })
+          }
           options={systems.data.map((s) => ({ value: s.id, label: s.name }))}
           placeholder={t("qa.tasks.colSystem")}
           clearable
@@ -317,10 +351,7 @@ export default function QaExecutions() {
         />
         <SearchSelect
           value={trigger}
-          onChange={(v) => {
-            setTrigger(v == null ? null : String(v));
-            setPage(1);
-          }}
+          onChange={(v) => updateParams({ trigger: v == null ? null : String(v), page: null })}
           options={[
             { value: "manual", label: t("qa.trigger.manual") },
             { value: "regression", label: t("qa.trigger.regression") },
@@ -332,38 +363,45 @@ export default function QaExecutions() {
           clearable
           className="w-[140px]"
         />
-        <SearchSelect
-          value={aiFilter}
-          onChange={(v) => setAiFilter(v == null ? null : String(v))}
-          options={[
-            { value: "risky", label: t("qa.exec.vRisky") },
-            { value: "healthy", label: t("qa.exec.vHealthy") },
-            { value: "none", label: t("qa.exec.aiUndecided") },
-          ]}
-          placeholder={t("qa.exec.colAi")}
-          clearable
-          className="w-[140px]"
-        />
+        <span className="inline-flex items-center gap-1.5">
+          <SearchSelect
+            value={aiFilter}
+            onChange={(v) => updateParams({ ai: v == null ? null : String(v), page: null })}
+            options={[
+              { value: "risky", label: t("qa.exec.vRisky") },
+              { value: "healthy", label: t("qa.exec.vHealthy") },
+              { value: "none", label: t("qa.exec.aiUndecided") },
+            ]}
+            placeholder={t("qa.exec.colAi")}
+            clearable
+            className="w-[140px]"
+          />
+          <span
+            className="text-[0.6875rem] text-muted-foreground"
+            title={t("qa.exec.aiFilterLocalOnly")}
+          >
+            {t("qa.exec.aiFilterLocalOnly")}
+          </span>
+        </span>
         <form
           className="flex items-center gap-1"
           onSubmit={(e) => {
             e.preventDefault();
-            setName(nameInput);
-            setPage(1);
+            updateParams({ q: nameInput.trim() || null, page: null });
           }}
         >
           <input
             value={nameInput}
             onChange={(e) => setNameInput(e.target.value)}
             placeholder={t("qa.exec.searchTask")}
-            className="h-9 w-[200px] rounded-lg border border-border bg-card px-3 text-[13px] text-foreground outline-none placeholder:text-muted-foreground focus:border-(--color-border-strong)"
+            className="h-9 w-[200px] rounded-lg border border-border bg-card px-3 text-[0.8125rem] text-foreground outline-none placeholder:text-muted-foreground focus:border-(--color-border-strong)"
           />
           <Button size="sm" variant="outline" className="rounded-lg" type="submit">
             {t("qa.exec.search")}
           </Button>
         </form>
         {(requirementId || taskId) && (
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-1 text-[12px] text-primary">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-1 text-[0.75rem] text-primary">
             {requirementId ? t("qa.exec.filterReq", { id: requirementId }) : t("qa.exec.filterTask")}
             <button type="button" onClick={clearScope} className="underline">
               {t("qa.exec.clearFilter")}
@@ -371,23 +409,36 @@ export default function QaExecutions() {
           </span>
         )}
       </Toolbar>
-      {batches.error && (
+      {batches.error ? (
         <div className="mb-3">
-          <ErrorHint error={batches.error} onRetry={() => batches.reload()} />
+          <QueryState
+            error={batches.error}
+            errorStatus={batches.errorStatus}
+            onRetry={() => batches.reload()}
+            empty={false}
+          >
+            <span className="hidden" />
+          </QueryState>
         </div>
-      )}
+      ) : null}
       <DataTable
         rowKey="id"
         dataSource={rows}
         columns={columns}
         loading={batches.loading}
-        emptyText={t("qa.exec.listEmpty")}
+        resetPageKey={`${systemId ?? ""}|${trigger ?? ""}|${name}|${aiFilter ?? ""}|${requirementId ?? ""}|${taskId ?? ""}|${projectId ?? ""}|${groupId ?? ""}`}
+        emptyText={
+          <EmptyState
+            title={t(filtered ? "common.noResults" : "qa.exec.listEmpty")}
+            description={filtered ? undefined : t("qa.exec.listEmptyHint")}
+          />
+        }
         onRowClick={(b) => nav(`/qa/executions/${b.id}`)}
         serverPagination={{
           page,
           total: batches.data.total,
           pageSize: PAGE,
-          onPageChange: setPage,
+          onPageChange: (next) => updateParams({ page: next > 1 ? next : null }),
         }}
       />
     </Page>

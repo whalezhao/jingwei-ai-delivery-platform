@@ -445,6 +445,61 @@ export function updateStepOption(
   return previewStepOptions(yaml, steps, { [`${step.case_index}:${step.index}`]: patch });
 }
 
+/** 把后端校验错误文本尽量定位到 YAML 行号（1-based；定位不到返回 null）。 */
+export function yamlErrorLine(yaml: string, error: string): number | null {
+  const lines = yaml.replace(/\n+$/, "").split("\n");
+  const lineM = error.match(/第\s*(\d+)\s*行/);
+  if (lineM) {
+    const n = Number(lineM[1]);
+    return n >= 1 && n <= lines.length ? n : null;
+  }
+  const caseM = error.match(/cases\[(\d+)\]/);
+  if (caseM) {
+    const ci = Number(caseM[1]);
+    const caseStarts = lines
+      .map((l, i) => (/^\s*-\s+name\s*:/.test(l) ? i : -1))
+      .filter((i) => i >= 0);
+    const start = caseStarts[ci];
+    if (start == null) return null;
+    const nextStart = caseStarts[ci + 1] ?? lines.length;
+    const stepM = error.match(/第\s*(\d+)\s*步/);
+    if (stepM) {
+      const want = Number(stepM[1]) - 1;
+      let seen = -1;
+      for (let i = start + 1; i < nextStart; i++) {
+        if (/^\s*-\s+[A-Za-z_][\w-]*\s*:/.test(lines[i])) {
+          seen++;
+          if (seen === want) return i + 1;
+        }
+      }
+    }
+    return start + 1;
+  }
+  const keyM = error.match(/未知的顶层字段\s+['"]([^'"]+)['"]/);
+  if (keyM) {
+    const re = new RegExp(`^${keyM[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*:`);
+    const i = lines.findIndex((l) => re.test(l));
+    return i >= 0 ? i + 1 : null;
+  }
+  return null;
+}
+
+/** YAML 里的步骤节点数与解析出的 steps 是否一一对应；对不上时参数编辑无法定位应禁用了。 */
+export function stepsAligned(yaml: string, steps: Step[]): boolean {
+  if (!steps.length) return true;
+  const lines = yaml.replace(/\n+$/, "").split("\n");
+  let cur = 0;
+  let found = 0;
+  for (const s of steps) {
+    const re = new RegExp(`^\\s*-\\s+${s.kind}\\s*:`);
+    while (cur < lines.length && !re.test(lines[cur])) cur++;
+    if (cur >= lines.length) break;
+    found++;
+    cur++;
+  }
+  return found === steps.length;
+}
+
 /**
  * 把单步选项实时画进 YAML 文本（右侧预览用）。
  * 真正执行时后端会用 YAML 解析器再写一次，这里只保证操作后立刻看得见结果。

@@ -1,37 +1,45 @@
 /** AI 用例草稿页的步骤 / YAML 对照视图：按 YAML 节点成对成行，同一行左右等高，共用一个滚动容器。 */
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Bug, Check, Copy, FileCode2, ListChecks, Minus, Plus, SquarePen } from "lucide-react";
 import { toast } from "../../ui/toast";
+import SearchSelect from "../../ui/SearchSelect";
 import {
   NODE_LABELS,
   STEP_TONES,
   parseStepOptions,
+  stepsAligned,
   type Step,
   type StepOption,
   type YamlRow,
 } from "./stepYaml";
 
 const optFieldCls =
-  "mt-1 w-full rounded-md border border-border bg-background px-2 py-1 text-[12px] text-foreground outline-none focus:border-primary/60";
+  "mt-1 h-8 min-w-0 w-full rounded-md border border-border bg-background px-2 py-1 text-[0.75rem] text-foreground outline-none focus:border-primary/60";
 
 /** 气泡里的可调项：按节点类型展示后端 _merge_step_options 支持的字段 */
 function StepOptionsForm({
   kind,
   opt,
   onChange,
+  disabled = false,
 }: {
   kind: string;
   opt: StepOption;
   onChange: (patch: StepOption) => void;
+  disabled?: boolean;
 }) {
   const { t } = useTranslation();
+  const uid = useId();
+  const cacheId = `${uid}-cache`;
+  const deepId = `${uid}-deep`;
+  const effortId = `${uid}-effort`;
   const canAct = kind === "aiAct";
   const canWait = kind === "aiWaitFor";
   const canAssert = kind === "aiAssert";
   if (!canAct && !canWait && !canAssert) {
     return (
-      <div className="mt-2 border-t border-border/70 pt-1.5 text-[11px] text-muted-foreground">
+      <div className="mt-2 border-t border-border/70 pt-1.5 text-[0.6875rem] text-muted-foreground">
         {t("qa.case.stepNoOpts")}
       </div>
     );
@@ -40,58 +48,78 @@ function StepOptionsForm({
     <div className="mt-2 grid gap-2 border-t border-border/70 pt-2 sm:grid-cols-2">
       {canAct && (
         <>
-          <label className="block text-[11px] text-muted-foreground">
-            {t("qa.case.stepCacheable")}
-            <select
+          <div className="block text-[0.6875rem] text-muted-foreground">
+            <label className="block" htmlFor={cacheId} title={t("qa.case.aiCacheTip")}>
+              {t("qa.case.stepCacheable")}
+            </label>
+            <SearchSelect
+              id={cacheId}
+              disabled={disabled}
               value={opt.cache === true ? "true" : opt.cache === false ? "false" : ""}
-              onChange={(e) =>
-                onChange({ cache: e.target.value === "" ? null : e.target.value === "true" })
+              onChange={(v) =>
+                onChange({ cache: v === "" || v == null ? null : String(v) === "true" })
               }
-              title={t("qa.case.aiCacheTip")}
+              options={[
+                { value: "", label: t("qa.case.stepDefault") },
+                { value: "true", label: t("qa.case.stepCacheOn") },
+                { value: "false", label: t("qa.case.stepCacheOff") },
+              ]}
+              placeholder={t("qa.case.stepCacheable")}
+              searchPlaceholder={t("common.search")}
               className={optFieldCls}
-            >
-              <option value="">{t("qa.case.stepDefault")}</option>
-              <option value="true">{t("qa.case.stepCacheOn")}</option>
-              <option value="false">{t("qa.case.stepCacheOff")}</option>
-            </select>
-          </label>
-          <label className="block text-[11px] text-muted-foreground">
-            {t("qa.case.stepDeepLocate")}
-            <select
+            />
+          </div>
+          <div className="block text-[0.6875rem] text-muted-foreground">
+            <label className="block" htmlFor={deepId} title={t("qa.case.aiDeepLocateTip")}>
+              {t("qa.case.stepDeepLocate")}
+            </label>
+            <SearchSelect
+              id={deepId}
+              disabled={disabled}
               value={opt.deep === true ? "true" : opt.deep === false ? "false" : ""}
-              onChange={(e) =>
-                onChange({ deep: e.target.value === "" ? null : e.target.value === "true" })
+              onChange={(v) =>
+                onChange({ deep: v === "" || v == null ? null : String(v) === "true" })
               }
-              title={t("qa.case.aiDeepLocateTip")}
+              options={[
+                { value: "", label: t("qa.case.stepDefault") },
+                { value: "true", label: t("qa.case.stepDeepOn") },
+                { value: "false", label: t("qa.case.stepDeepOff") },
+              ]}
+              placeholder={t("qa.case.stepDeepLocate")}
+              searchPlaceholder={t("common.search")}
               className={optFieldCls}
-            >
-              <option value="">{t("qa.case.stepDefault")}</option>
-              <option value="true">{t("qa.case.stepDeepOn")}</option>
-              <option value="false">{t("qa.case.stepDeepOff")}</option>
-            </select>
-          </label>
-          <label className="block text-[11px] text-muted-foreground">
-            {t("qa.case.stepEffort")}
-            <select
+            />
+          </div>
+          <div className="block text-[0.6875rem] text-muted-foreground">
+            <label className="block" htmlFor={effortId}>
+              {t("qa.case.stepEffort")}
+            </label>
+            <SearchSelect
+              id={effortId}
+              disabled={disabled}
               value={opt.effort === "fast" || opt.effort === "deepThink" ? opt.effort : ""}
-              onChange={(e) =>
+              onChange={(v) =>
                 onChange({
-                  effort: (e.target.value || "balance") as StepOption["effort"],
+                  effort: (v == "" || v == null ? "balance" : String(v)) as StepOption["effort"],
                 })
               }
+              options={[
+                { value: "", label: t("qa.case.stepEffortDefault") },
+                { value: "fast", label: t("qa.case.stepEffortFast") },
+                { value: "deepThink", label: t("qa.case.stepEffortDeep") },
+              ]}
+              placeholder={t("qa.case.stepEffort")}
+              searchPlaceholder={t("common.search")}
               className={optFieldCls}
-            >
-              <option value="">{t("qa.case.stepEffortDefault")}</option>
-              <option value="fast">{t("qa.case.stepEffortFast")}</option>
-              <option value="deepThink">{t("qa.case.stepEffortDeep")}</option>
-            </select>
-          </label>
+            />
+          </div>
         </>
       )}
       {canWait && (
-        <label className="block text-[11px] text-muted-foreground">
+        <label className="block text-[0.6875rem] text-muted-foreground">
           {t("qa.case.stepTimeoutMs")}
           <input
+            disabled={disabled}
             type="number"
             min={0}
             max={600000}
@@ -115,9 +143,10 @@ function StepOptionsForm({
         </label>
       )}
       {canAssert && (
-        <label className="block text-[11px] text-muted-foreground sm:col-span-2">
+        <label className="block text-[0.6875rem] text-muted-foreground sm:col-span-2">
           {t("qa.case.stepMessage")}
           <input
+            disabled={disabled}
             value={opt.message ?? ""}
             onChange={(e) => onChange({ message: e.target.value })}
             placeholder={t("qa.case.stepMessagePlaceholder")}
@@ -126,12 +155,13 @@ function StepOptionsForm({
         </label>
       )}
       <label
-        className={`block text-[11px] text-muted-foreground ${
+        className={`block text-[0.6875rem] text-muted-foreground ${
           canAct || canAssert ? "sm:col-span-2" : ""
         }`}
       >
         {t("qa.case.stepContext")}
         <textarea
+          disabled={disabled}
           rows={2}
           value={opt.context ?? ""}
           onChange={(e) => onChange({ context: e.target.value })}
@@ -160,6 +190,7 @@ function StepBubble({
   onStepOptionChange,
   onDebugStep,
   debugDisabled,
+  optionsDisabled = false,
 }: {
   step: Step;
   tone: number;
@@ -167,6 +198,7 @@ function StepBubble({
   onStepOptionChange: (step: Step, patch: StepOption) => void;
   onDebugStep: (step: Step) => void;
   debugDisabled?: boolean;
+  optionsDisabled?: boolean;
 }) {
   const { t } = useTranslation();
   const palette = STEP_TONES[tone % STEP_TONES.length];
@@ -180,12 +212,12 @@ function StepBubble({
       className="min-w-0 rounded-2xl rounded-tl-sm border border-border bg-card px-3 py-2.5 shadow-sm"
       style={{ borderLeft: `3px solid ${palette.line}` }}
     >
-      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+      <div className="flex flex-wrap items-center gap-1.5 text-[0.6875rem]">
         <span className="font-semibold text-foreground">
           {t("qa.case.aiStepNo", { n: step.index + 1 })}
         </span>
         <span
-          className="rounded-full px-1.5 py-0.5 font-mono text-[10.5px] text-foreground/80"
+          className="rounded-full px-1.5 py-0.5 font-mono text-[0.625rem] text-foreground/80"
           style={{ background: `${palette.line}26` }}
         >
           {step.kind}
@@ -197,18 +229,19 @@ function StepBubble({
           onClick={() => onDebugStep(step)}
           disabled={debugDisabled}
           title={t("qa.case.debugStepTitle")}
-          className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-primary transition-colors hover:border-primary/40 hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-50"
+          className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-background px-2 py-0.5 text-[0.6875rem] font-medium text-primary transition-colors hover:border-primary/40 hover:bg-primary/10 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Bug className="size-3" />
           {t("qa.case.debugStep")}
         </button>
       </div>
-      <div className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-foreground">
+      <div className="mt-1.5 whitespace-pre-wrap break-words text-[0.8125rem] leading-relaxed text-foreground">
         {step.text}
       </div>
       <StepOptionsForm
         kind={step.kind}
         opt={opt}
+        disabled={optionsDisabled}
         onChange={(patch) => onStepOptionChange(step, patch)}
       />
     </article>
@@ -243,12 +276,12 @@ function YamlBlock({
       }
     >
       {step && palette && (
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-border/50 px-2.5 py-1 text-[10.5px]">
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-border/50 px-2.5 py-1 text-[0.625rem]">
           <span className="font-semibold text-foreground">
             {t("qa.case.aiStepNo", { n: step.index + 1 })}
           </span>
           <span
-            className="rounded-full px-1.5 py-0.5 font-mono text-[10px] text-foreground/80"
+            className="rounded-full px-1.5 py-0.5 font-mono text-[0.625rem] text-foreground/80"
             style={{ background: `${palette.line}26` }}
           >
             {step.kind}
@@ -260,7 +293,7 @@ function YamlBlock({
         style={{ fontSize }}
       >
         {lines.map((l) => (
-          <div key={l.no} className="flex">
+          <div key={l.no} data-line={l.no} className="flex">
             <span className="mr-3 w-6 shrink-0 select-none text-right text-muted-foreground/60">
               {l.no}
             </span>
@@ -292,6 +325,8 @@ export default function QaStepYamlPanel({
     steps.forEach((step, i) => map.set(`${step.case_index}:${step.index}`, i));
     return map;
   }, [steps]);
+
+  const aligned = useMemo(() => stepsAligned(yaml, steps), [yaml, steps]);
 
   const paired = useMemo(
     () =>
@@ -332,18 +367,18 @@ export default function QaStepYamlPanel({
     <div className="flex flex-col gap-2" data-testid="qa-step-yaml-panel">
       <div className="grid gap-2 md:grid-cols-2 md:gap-3">
         <section
-          className="flex min-w-0 items-center gap-1.5 rounded-lg border border-border bg-background/40 px-3 py-1.5 text-[11px] text-muted-foreground"
+          className="flex min-w-0 items-center gap-1.5 rounded-lg border border-border bg-background/40 px-3 py-1.5 text-[0.6875rem] text-muted-foreground"
           data-testid="qa-steps-col"
           aria-label={t("qa.case.stepsColTitle")}
         >
           <ListChecks className="size-3.5 shrink-0" />
           <span>{t("qa.case.stepsColTitle")}</span>
-          <span className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[10.5px]">
+          <span className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[0.625rem]">
             {steps.length}
           </span>
         </section>
         <section
-          className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border border-border bg-background/40 px-3 py-1.5 text-[11px] text-muted-foreground"
+          className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-lg border border-border bg-background/40 px-3 py-1.5 text-[0.6875rem] text-muted-foreground"
           data-testid="qa-yaml-col"
           aria-label={t("qa.case.yamlColTitle")}
         >
@@ -355,17 +390,17 @@ export default function QaStepYamlPanel({
               onClick={() => setFontSize((n) => Math.max(10, n - 1))}
               title={t("qa.case.yamlFontSmaller")}
               aria-label={t("qa.case.yamlFontSmaller")}
-              className="grid size-5 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground whitespace-nowrap shrink-0"
+              className="relative grid size-5 place-items-center rounded text-muted-foreground after:absolute after:-inset-2.5 after:content-[''] hover:bg-muted hover:text-foreground whitespace-nowrap shrink-0"
             >
               <Minus className="size-3" />
             </button>
-            <span className="w-7 text-center font-mono text-[10.5px]">{fontSize}px</span>
+            <span className="w-7 text-center font-mono text-[0.625rem]">{fontSize}px</span>
             <button
               type="button"
               onClick={() => setFontSize((n) => Math.min(18, n + 1))}
               title={t("qa.case.yamlFontLarger")}
               aria-label={t("qa.case.yamlFontLarger")}
-              className="grid size-5 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground whitespace-nowrap shrink-0"
+              className="relative grid size-5 place-items-center rounded text-muted-foreground after:absolute after:-inset-2.5 after:content-[''] hover:bg-muted hover:text-foreground whitespace-nowrap shrink-0"
             >
               <Plus className="size-3" />
             </button>
@@ -392,6 +427,16 @@ export default function QaStepYamlPanel({
           </div>
         </section>
       </div>
+
+      {!aligned ? (
+        <div
+          role="alert"
+          data-testid="qa-step-mismatch"
+          className="rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[0.75rem] text-warning"
+        >
+          {t("qa.case.stepMismatch")}
+        </div>
+      ) : null}
 
       {editing ? (
         <textarea
@@ -423,9 +468,10 @@ export default function QaStepYamlPanel({
                     onStepOptionChange={onStepOptionChange}
                     onDebugStep={onDebugStep}
                     debugDisabled={debugDisabled}
+                    optionsDisabled={!aligned}
                   />
                 ) : (
-                  <div className="flex min-w-0 flex-col justify-center gap-0.5 rounded-lg border border-dashed border-border/70 px-3 py-2 text-[11px] text-muted-foreground">
+                  <div className="flex min-w-0 flex-col justify-center gap-0.5 rounded-lg border border-dashed border-border/70 px-3 py-2 text-[0.6875rem] text-muted-foreground">
                     {row.caseName ? (
                       <span className="truncate font-medium text-foreground/80">
                         {t("qa.case.aiCaseTitle", {
@@ -434,7 +480,7 @@ export default function QaStepYamlPanel({
                         })}
                       </span>
                     ) : (
-                      <span className="font-mono text-[10.5px]">
+                      <span className="font-mono text-[0.625rem]">
                         {t("qa.case.yamlColTitle")} · L{row.lines[0]?.no ?? "?"}
                         {row.lines.length > 1
                           ? `–${row.lines[row.lines.length - 1]?.no ?? "?"}`
@@ -463,8 +509,9 @@ export default function QaStepYamlPanel({
                   onStepOptionChange={onStepOptionChange}
                   onDebugStep={onDebugStep}
                   debugDisabled={debugDisabled}
+                  optionsDisabled={!aligned}
                 />
-                <div className="flex min-h-[60px] min-w-0 items-center rounded-lg border border-dashed border-border/70 px-3 text-[11px] text-muted-foreground">
+                <div className="flex min-h-[60px] min-w-0 items-center rounded-lg border border-dashed border-border/70 px-3 text-[0.6875rem] text-muted-foreground">
                   {t("qa.case.yamlStepUnmatched")}
                 </div>
               </div>

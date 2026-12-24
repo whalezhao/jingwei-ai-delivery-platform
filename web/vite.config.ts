@@ -78,6 +78,11 @@ const MARKDOWN_PKGS = new Set([
 ]);
 const MARKDOWN_PREFIXES = ["micromark", "mdast-", "hast-", "unist-", "remark-", "rehype-", "estree-", "vfile-"];
 
+// 本地 dev 代理目标：默认连本地 Docker 部署；设 VEGA_DEV_PROXY_TARGET 可指向远程服务（如 http://192.168.254.246:8180）
+const DEV_PROXY_TARGET =
+  (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.VEGA_DEV_PROXY_TARGET ||
+  "http://127.0.0.1:8180";
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
@@ -109,13 +114,13 @@ export default defineConfig({
     port: 5173,
     proxy: {
       // Agent-Memory 面板：与 prod nginx 的 /am/ 反代保持一致，同源才能免登
-      "/api/v1": { target: "http://127.0.0.1:8180", changeOrigin: true },
-      "/am": { target: "http://127.0.0.1:8180", changeOrigin: true },
-      "/assets": { target: "http://127.0.0.1:8180", changeOrigin: true },
-      "/logo.png": { target: "http://127.0.0.1:8180", changeOrigin: true },
+      "/api/v1": { target: DEV_PROXY_TARGET, changeOrigin: true },
+      "/am": { target: DEV_PROXY_TARGET, changeOrigin: true },
+      "/assets": { target: DEV_PROXY_TARGET, changeOrigin: true },
+      "/logo.png": { target: DEV_PROXY_TARGET, changeOrigin: true },
       // 容器里的 Vega API（web nginx 反代），与 8180 共用同一个 PG
-      "/api": { target: "http://127.0.0.1:8180", changeOrigin: true },
-      "/webhooks": { target: "http://127.0.0.1:8180", changeOrigin: true },
+      "/api": { target: DEV_PROXY_TARGET, changeOrigin: true },
+      "/webhooks": { target: DEV_PROXY_TARGET, changeOrigin: true },
     },
   },
 });

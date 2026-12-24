@@ -51,6 +51,7 @@ export function Chain({
               {it.status ? STATUS_ICON[it.status] : (it.icon ?? <span className="tc-chain-dot" />)}
             </span>
             <div className="tc-chain-main">
+              {/* eslint-disable jsx-a11y/no-noninteractive-tabindex -- 仅当 collapsible 时设 role=button、tabIndex=0 与 Enter/Space 处理 */}
               <div
                 role={collapsible ? "button" : undefined}
                 tabIndex={collapsible ? 0 : undefined}
@@ -68,6 +69,7 @@ export function Chain({
                 <span className={`tc-chain-title${it.blink ? " blink" : ""}`}>{it.title}</span>
                 {collapsible && <ChevronDown size={13} className="tc-chain-caret" />}
               </div>
+              {/* eslint-enable jsx-a11y/no-noninteractive-tabindex */}
               {it.description != null && it.description !== "" && (
                 <div className="tc-chain-desc">{it.description}</div>
               )}

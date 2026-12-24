@@ -131,6 +131,7 @@ function detailNode(ev: any, key: string): ChainNode | null {
     // init 是会话元信息（工具清单/模型/工作目录），对执行过程没有信息量
     case "init":
     // 逐 token 计量与钩子进度属于噪声：上游已过滤，兜底再挡一次
+    // falls through
     case "thinking_tokens":
     case "hook_progress":
       return null;
@@ -373,8 +374,31 @@ function detailNode(ev: any, key: string): ChainNode | null {
   }
 }
 
-/** 一条 raw 事件 → 节点；返回 null 表示这类事件不展示（纯噪声）。 */
+const LAZY_TEXT_FIELDS = ["title", "description", "content", "footer"] as const;
+
+/** 一条 raw 事件 → 节点；返回 null 表示这类事件不展示（纯噪声）。
+ *  节点只保存原始事件与 key，文案字段在渲染读取时按当前语言重新 t()：
+ *  事件流节点若被 state/缓存放住，切换语言后也不会残留旧语言文案。 */
 export function rawNode(ev: any, key: string): ChainNode | null {
   if (!ev || typeof ev !== "object") return null;
-  return detailNode(ev, key);
+  const probe = detailNode(ev, key);
+  if (!probe) return null;
+  let lang = i18n.language;
+  let cached: ChainNode = probe;
+  const node = { ...probe } as ChainNode;
+  for (const field of LAZY_TEXT_FIELDS) {
+    Object.defineProperty(node, field, {
+      enumerable: true,
+      configurable: true,
+      get: () => {
+        const cur = i18n.language;
+        if (cur !== lang) {
+          lang = cur;
+          cached = detailNode(ev, key) || probe;
+        }
+        return cached[field];
+      },
+    });
+  }
+  return node;
 }

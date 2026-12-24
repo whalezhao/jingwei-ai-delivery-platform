@@ -16,6 +16,10 @@ import {
   useState,
 } from "react";
 import { useActiveOption } from "@/components/motion/combobox/use-active-option";
+import {
+  isTopEscapeLayer,
+  registerEscapeLayer,
+} from "@/lib/hooks/use-dismiss";
 import { cn } from "@/lib/utils";
 
 export type RegisteredMultiSelectItem = {
@@ -69,6 +73,10 @@ export type MultiSelectContextValue = {
   triggerId: string;
   listId: string;
   inputId: string;
+  inputAriaLabel?: string;
+  inputAriaDescribedBy?: string;
+  inputAriaInvalid?: boolean | "true" | "false";
+  inputHasExternalId: boolean;
   disabled: boolean;
   reduce: boolean;
   triggerRef: MutableRefObject<HTMLDivElement | null>;
@@ -114,6 +122,11 @@ export interface MultiSelectProps {
   filter?: MultiSelectFilter;
   disabled?: boolean;
   className?: string;
+  /** 供 Field 的 label/错误关联透传到内部 combobox 输入框。 */
+  id?: string;
+  "aria-label"?: string;
+  "aria-describedby"?: string;
+  "aria-invalid"?: boolean | "true" | "false";
 }
 
 export function MultiSelect({
@@ -130,9 +143,14 @@ export function MultiSelect({
   filter = defaultFilter,
   disabled = false,
   className,
+  id: idProp,
+  "aria-label": ariaLabel,
+  "aria-describedby": ariaDescribedBy,
+  "aria-invalid": ariaInvalid,
 }: MultiSelectProps) {
   const reduce = useReducedMotion() ?? false;
   const baseId = useId();
+  const inputId = idProp ?? `${baseId}-input`;
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -292,6 +310,8 @@ export function MultiSelect({
 
   useEffect(() => {
     if (!open) return;
+    const layer = {};
+    const unregisterLayer = registerEscapeLayer(layer);
     const isInside = (target: Node) =>
       rootRef.current?.contains(target) || contentRef.current?.contains(target);
     const onPointerDown = (event: PointerEvent) => {
@@ -301,7 +321,8 @@ export function MultiSelect({
       if (!isInside(event.target as Node)) updateOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (!isTopEscapeLayer(layer)) return;
       event.preventDefault();
       updateOpen(false, true);
     };
@@ -309,6 +330,7 @@ export function MultiSelect({
     window.addEventListener("focusin", onFocusIn);
     window.addEventListener("keydown", onKeyDown);
     return () => {
+      unregisterLayer();
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("focusin", onFocusIn);
       window.removeEventListener("keydown", onKeyDown);
@@ -338,7 +360,11 @@ export function MultiSelect({
       activeItemId: activeItem?.id,
       triggerId: `${baseId}-trigger`,
       listId: `${baseId}-list`,
-      inputId: `${baseId}-input`,
+      inputId,
+      inputAriaLabel: ariaLabel,
+      inputAriaDescribedBy: ariaDescribedBy,
+      inputAriaInvalid: ariaInvalid,
+      inputHasExternalId: idProp !== undefined,
       disabled,
       reduce,
       triggerRef,
@@ -349,8 +375,13 @@ export function MultiSelect({
     [
       activeItem?.id,
       activeValue,
+      ariaDescribedBy,
+      ariaInvalid,
+      ariaLabel,
       baseId,
       disabled,
+      idProp,
+      inputId,
       items,
       listQuery,
       moveActive,

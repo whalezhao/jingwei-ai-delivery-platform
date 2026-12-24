@@ -62,7 +62,7 @@ export default function Login() {
   return (
     <div className="grid min-h-dvh lg:grid-cols-[minmax(430px,44%)_1fr]">
       {/* 登录页是全站唯一的墨色时刻：织机网格 + 一根金线 + 幽灵 V */}
-      <aside className="relative hidden overflow-hidden bg-[#12161C] px-14 py-12 text-[#F4F1E8] lg:flex lg:flex-col lg:justify-between">
+      <aside className="relative hidden overflow-hidden bg-[var(--brand-ink)] px-14 py-12 text-[var(--brand-cream)] lg:flex lg:flex-col lg:justify-between">
         <div
           aria-hidden
           className="pointer-events-none absolute inset-0"
@@ -71,14 +71,14 @@ export default function Login() {
               "linear-gradient(rgba(244,241,232,0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(244,241,232,0.05) 1px, transparent 1px)",
             backgroundSize: "44px 44px",
             maskImage:
-              "radial-gradient(120% 90% at 20% 0%, #000 28%, transparent 76%)",
+              "radial-gradient(120% 90% at 20% 0%, var(--black) 28%, transparent 76%)",
             WebkitMaskImage:
-              "radial-gradient(120% 90% at 20% 0%, #000 28%, transparent 76%)",
+              "radial-gradient(120% 90% at 20% 0%, var(--black) 28%, transparent 76%)",
           }}
         />
         <div
           aria-hidden
-          className="pointer-events-none absolute inset-y-0 left-[74px] w-px bg-gradient-to-b from-transparent via-[#B8893B]/50 to-transparent"
+          className="pointer-events-none absolute inset-y-0 left-[74px] w-px bg-gradient-to-b from-transparent via-[var(--gold)]/50 to-transparent"
         />
         <div aria-hidden className="pointer-events-none absolute -bottom-24 -right-16">
           <LogoMark size={360} simplified className="opacity-[0.06]" />
@@ -89,22 +89,22 @@ export default function Login() {
         </div>
 
         <div className="relative max-w-[460px] pt-16">
-          <span className="block h-px w-12 bg-[#B8893B]" />
+          <span className="block h-px w-12 bg-[var(--gold)]" />
           <h1 className="mt-6 text-[clamp(34px,3.2vw,44px)] font-semibold leading-[1.15] tracking-[-0.02em] text-balance">
             {t("app.tagline")}
           </h1>
-          <p className="mt-4 max-w-[380px] text-sm leading-relaxed text-[#F4F1E8]/50">
+          <p className="mt-4 max-w-[380px] text-sm leading-relaxed text-[var(--brand-cream)]/50">
             {t("app.taglineDesc")}
           </p>
         </div>
 
-        <ul className="relative mt-14 border-t border-[#F4F1E8]/10">
+        <ul className="relative mt-14 border-t border-[var(--brand-cream)]/10">
           {FLOW.map(([n, key]) => (
             <li
               key={n}
-              className="flex items-baseline gap-5 border-b border-[#F4F1E8]/10 py-3 text-[13px] text-[#F4F1E8]/70"
+              className="flex items-baseline gap-5 border-b border-[var(--brand-cream)]/10 py-3 text-[0.8125rem] text-[var(--brand-cream)]/70"
             >
-              <span className="font-mono text-[11px] tracking-[0.08em] text-[#B8893B]">
+              <span className="font-mono text-[0.6875rem] tracking-[0.08em] text-[var(--gold)]">
                 {n}
               </span>
               {t(key)}
@@ -123,10 +123,10 @@ export default function Login() {
             <div className="mb-8 lg:hidden">
               <Logo size={30} showCategory={false} />
             </div>
-            <h2 className="m-0 text-[26px] font-semibold leading-tight tracking-[-0.02em] text-foreground">
+            <h2 className="m-0 text-[1.625rem] font-semibold leading-tight tracking-[-0.02em] text-foreground">
               {t("login.title")}
             </h2>
-            <p className="mt-1.5 text-[13px] text-muted-foreground">
+            <p className="mt-1.5 text-[0.8125rem] text-muted-foreground">
               {t("login.subtitle")}
             </p>
 
@@ -155,7 +155,7 @@ export default function Login() {
               {error ? (
                 <p
                   role="alert"
-                  className="m-0 rounded-lg bg-destructive/5 px-3 py-2 text-[13px] text-destructive"
+                  className="m-0 rounded-lg bg-destructive/5 px-3 py-2 text-[0.8125rem] text-destructive"
                 >
                   {error}
                 </p>
@@ -166,7 +166,7 @@ export default function Login() {
                 size="lg"
                 disabled={busy}
                 aria-busy={busy}
-                className="mt-1 h-11 w-full rounded-lg text-[15px]"
+                className="mt-1 h-11 w-full rounded-lg text-[0.9375rem]"
               >
                 {busy ? (
                   <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />
@@ -175,7 +175,7 @@ export default function Login() {
               </Button>
             </form>
 
-            <p className="mt-8 text-center text-[11px] tracking-[0.14em] text-muted-foreground/70">
+            <p className="mt-8 text-center text-[0.6875rem] tracking-[0.14em] text-muted-foreground/70">
               {t("app.brand")}
             </p>
           </div>

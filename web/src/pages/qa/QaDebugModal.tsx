@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { Button } from "../../components/motion/button/index";
 import { toast } from "../../ui/toast";
+import { useFocusTrap } from "../../lib/hooks/use-focus-trap";
 import {
   closeQaPlaygroundSession,
   completeQaPlaygroundSession,
@@ -28,6 +29,7 @@ import {
   type QaPlaygroundSessionRef,
   type QaPlaygroundSessionStatus,
 } from "../../qa";
+import { lockBodyScroll } from "@/lib/scrollLock";
 
 export interface DebugTarget {
   projectId: number | string;
@@ -98,6 +100,7 @@ export default function QaDebugModal({
   const [frameKey, setFrameKey] = useState(0);
   const [closing, setClosing] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const promptsSent = useRef(false);
   const completionSent = useRef(false);
   const generationRef = useRef(0);
@@ -189,7 +192,10 @@ export default function QaDebugModal({
           timer = window.setTimeout(() => void poll(), 1000);
         }
       } catch (e: any) {
-        if (!cancelled) setStatusError(e?.message || String(e));
+        if (cancelled) return;
+        setStatusError(e?.message || String(e));
+        // 网络抖动/临时错误不能让会话状态轮询永久停摆；下一拍自动重试
+        timer = window.setTimeout(() => void poll(), 1000);
       }
     };
     void poll();
@@ -220,16 +226,28 @@ export default function QaDebugModal({
     };
   }, [session]);
 
+  const targetOrigin = useCallback(() => {
+    const url = sessionRef.current?.url;
+    if (!url) return window.location.origin;
+    try {
+      return new URL(absolute(url), window.location.href).origin;
+    } catch {
+      return window.location.origin;
+    }
+  }, []);
+
   const sendPrompts = useCallback(() => {
     if (promptsSent.current || promptsRef.current.length === 0) return;
     const frame = iframeRef.current?.contentWindow;
     if (!frame) return;
     promptsSent.current = true;
-    frame.postMessage({ type: "qa-prefix", prompts: promptsRef.current }, "*");
-  }, []);
+    frame.postMessage({ type: "qa-prefix", prompts: promptsRef.current }, targetOrigin());
+  }, [targetOrigin]);
 
   useEffect(() => {
     function onMessage(event: MessageEvent) {
+      if (!iframeRef.current?.contentWindow || event.source !== iframeRef.current.contentWindow) return;
+      if (event.origin !== targetOrigin()) return;
       const data = event.data as
         | {
             type?: string;
@@ -279,20 +297,17 @@ export default function QaDebugModal({
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [sendPrompts]);
+  }, [sendPrompts, targetOrigin]);
 
-  /* 弹窗隐藏时保留会话；Esc 等同于右上角关闭 */
+  // 弹层焦点圈定、Esc 关闭与焦点归还；与 body 滚动锁一起只在打开时生效
+  useFocusTrap(open, panelRef, { onEscape: onHide });
   useEffect(() => {
     if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onHide();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onHide]);
+    return lockBodyScroll();
+  }, [open]);
 
   const stopReplay = () => {
-    iframeRef.current?.contentWindow?.postMessage({ type: "qa-stop" }, "*");
+    iframeRef.current?.contentWindow?.postMessage({ type: "qa-stop" }, targetOrigin());
     setStopping(true);
   };
 
@@ -300,7 +315,7 @@ export default function QaDebugModal({
     if (resumeFrom === null || replayRunning) return;
     iframeRef.current?.contentWindow?.postMessage(
       { type: "qa-resume", from: resumeFrom },
-      "*",
+      targetOrigin(),
     );
     setResumeFrom(null);
     setPrefixStopped(false);
@@ -315,7 +330,7 @@ export default function QaDebugModal({
     }));
     iframeRef.current?.contentWindow?.postMessage(
       { type: "qa-exec", item, index },
-      "*",
+      targetOrigin(),
     );
   };
 
@@ -370,12 +385,14 @@ export default function QaDebugModal({
     <div
       className={
         open
-          ? "fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-3 sm:p-6"
+          ? "fixed inset-0 z-[var(--z-modal)] flex items-center justify-center bg-black/50 p-3 sm:p-6"
           : "hidden"
       }
       data-testid="qa-debug-overlay"
     >
       <div
+        ref={panelRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={t("qa.case.debugTitle")}
@@ -384,7 +401,7 @@ export default function QaDebugModal({
       >
         <header className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
           <Bug className="size-4 text-primary" />
-          <h2 className="m-0 text-[14px] font-semibold text-foreground">
+          <h2 className="m-0 text-[0.875rem] font-semibold text-foreground">
             {t("qa.case.debugTitle")}
           </h2>
           <button
@@ -399,7 +416,7 @@ export default function QaDebugModal({
         </header>
 
         {/* 元信息压成一行，给下方调试浏览器留足高度 */}
-        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 border-b border-border px-4 py-1.5 text-[11px] text-muted-foreground">
+        <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-0.5 border-b border-border px-4 py-1.5 text-[0.6875rem] text-muted-foreground">
           <span className="max-w-[240px] truncate" title={featureName}>
             {t("qa.case.debugFeature")}：
             <span className="text-foreground">{featureName || "—"}</span>
@@ -424,7 +441,7 @@ export default function QaDebugModal({
             {error && (
               <div
                 role="alert"
-                className="flex shrink-0 items-start gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-[12px] text-danger"
+                className="flex shrink-0 items-start gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-[0.75rem] text-danger"
               >
                 <XCircle className="mt-0.5 size-4 shrink-0" />
                 <div className="min-w-0 flex-1">
@@ -434,7 +451,7 @@ export default function QaDebugModal({
                 <button
                   type="button"
                   onClick={() => void releaseMine()}
-                  className="shrink-0 rounded-md border border-danger/40 bg-card px-2 py-1 text-[11px] text-danger hover:bg-danger/10"
+                  className="shrink-0 rounded-md border border-danger/40 bg-card px-2 py-1 text-[0.6875rem] text-danger hover:bg-danger/10"
                 >
                   {t("qa.case.debugReleaseMine")}
                 </button>
@@ -443,7 +460,7 @@ export default function QaDebugModal({
             {statusError && (
               <div
                 role="alert"
-                className="flex shrink-0 items-center gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-[12px] text-danger"
+                className="flex shrink-0 items-center gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-[0.75rem] text-danger"
               >
                 <XCircle className="size-4 shrink-0" />
                 <span className="min-w-0 flex-1 break-words">
@@ -452,19 +469,19 @@ export default function QaDebugModal({
               </div>
             )}
             {creating && !session && (
-              <div className="flex shrink-0 items-center gap-2 rounded-lg bg-muted/50 px-3 py-2 text-[12px] text-muted-foreground">
+              <div className="flex shrink-0 items-center gap-2 rounded-lg bg-muted/50 px-3 py-2 text-[0.75rem] text-muted-foreground">
                 <Loader2 className="size-4 shrink-0 animate-spin" />
                 {t("qa.case.debugPreparing")}
               </div>
             )}
             {preparing && !error && (
-              <div className="flex shrink-0 items-center gap-2 rounded-lg bg-muted/50 px-3 py-2 text-[12px] text-muted-foreground">
+              <div className="flex shrink-0 items-center gap-2 rounded-lg bg-muted/50 px-3 py-2 text-[0.75rem] text-muted-foreground">
                 <Loader2 className="size-4 shrink-0 animate-spin" />
                 {t("qa.case.debugPreparing")}
               </div>
             )}
             {failed && !error && (
-              <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-[12px] text-danger">
+              <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-[0.75rem] text-danger">
                 <XCircle className="size-4 shrink-0" />
                 <span className="min-w-0 flex-1">
                   {status?.error || t("qa.case.debugSessionGone")}
@@ -472,7 +489,7 @@ export default function QaDebugModal({
                 <button
                   type="button"
                   onClick={() => void createSession(prefix)}
-                  className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-foreground hover:border-primary/40"
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-[0.6875rem] text-foreground hover:border-primary/40"
                 >
                   <RotateCw className="size-3" />
                   {t("qa.case.debugRetry")}
@@ -482,7 +499,7 @@ export default function QaDebugModal({
             {prefixError && (
               <div
                 role="alert"
-                className="flex shrink-0 items-center gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-[12px] text-danger"
+                className="flex shrink-0 items-center gap-2 rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-[0.75rem] text-danger"
               >
                 <XCircle className="size-4 shrink-0" />
                 <span className="min-w-0 flex-1 break-words">{prefixError}</span>
@@ -492,7 +509,7 @@ export default function QaDebugModal({
             <div className="shrink-0 rounded-lg border border-border bg-background/40 px-3 py-2">
               <div
                 data-testid="qa-debug-prompt"
-                className="thin-scroll max-h-[110px] overflow-y-auto break-words text-[12px] leading-snug text-foreground"
+                className="thin-scroll max-h-[110px] overflow-y-auto break-words text-[0.75rem] leading-snug text-foreground"
               >
                 {prompt}
               </div>
@@ -500,14 +517,14 @@ export default function QaDebugModal({
 
             {prompts.length > 0 && (
               <section className="flex min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-background/40 md:flex-1">
-                <header className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-[11px] text-muted-foreground">
+                <header className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-[0.6875rem] text-muted-foreground">
                   <span>{t("qa.case.debugReplay", { n: prompts.length })}</span>
                   {replayRunning && (
                     <button
                       type="button"
                       onClick={stopReplay}
                       disabled={stopping}
-                      className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-danger hover:bg-danger/10 disabled:opacity-50"
+                      className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] text-danger hover:bg-danger/10 disabled:opacity-50"
                     >
                       <Square className="size-3" />
                       {t("qa.case.debugStopReplay")}
@@ -517,7 +534,7 @@ export default function QaDebugModal({
                     <button
                       type="button"
                       onClick={resumeReplay}
-                      className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-primary hover:bg-primary/10"
+                      className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[0.6875rem] text-primary hover:bg-primary/10"
                     >
                       <RotateCw className="size-3" />
                       {t("qa.case.debugResumeReplay")}
@@ -532,9 +549,9 @@ export default function QaDebugModal({
                       <li
                         key={index}
                         data-testid="qa-debug-prompt-item"
-                        className="flex items-start gap-2 rounded px-1.5 py-1 text-[12px]"
+                        className="flex items-start gap-2 rounded px-1.5 py-1 text-[0.75rem]"
                       >
-                        <span className="mt-0.5 w-5 shrink-0 text-right font-mono text-[11px] text-muted-foreground">
+                        <span className="mt-0.5 w-5 shrink-0 text-right font-mono text-[0.6875rem] text-muted-foreground">
                           {index + 1}
                         </span>
                         {st === "start" ? (
@@ -550,7 +567,7 @@ export default function QaDebugModal({
                         )}
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+                            <span className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[0.625rem] text-muted-foreground">
                               {item.node || item.type}
                             </span>
                             <span className="break-words text-foreground">
@@ -559,7 +576,7 @@ export default function QaDebugModal({
                           </div>
                           {st && (
                             <div
-                              className={`mt-0.5 text-[11px] ${
+                              className={`mt-0.5 text-[0.6875rem] ${
                                 st === "fail"
                                   ? "text-danger"
                                   : st === "ok"
@@ -592,7 +609,7 @@ export default function QaDebugModal({
 
           {/* 右侧调试浏览器铺满剩余高度；只有回放列表内部滚动 */}
           <main className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border bg-background md:flex-1">
-            <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-[11px] text-muted-foreground">
+            <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-[0.6875rem] text-muted-foreground">
               <span>{t("qa.case.debugPane")}</span>
               {ready && session && frameSrc && (
                 <a
@@ -616,7 +633,7 @@ export default function QaDebugModal({
                 className="block min-h-[320px] w-full flex-1 border-0 bg-white"
               />
             ) : (
-              <div className="flex min-h-[320px] flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-[12px] text-muted-foreground">
+              <div className="flex min-h-[320px] flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-[0.75rem] text-muted-foreground">
                 {failed ? (
                   <>
                     <XCircle className="size-5 text-danger" />
@@ -639,7 +656,7 @@ export default function QaDebugModal({
         </div>
 
         <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-2">
-          <span className="mr-auto text-[11px] text-muted-foreground">
+          <span className="mr-auto text-[0.6875rem] text-muted-foreground">
             {t("qa.case.debugHideNote")}
           </span>
           <Button size="sm" variant="outline" className="rounded-lg" onClick={onHide}>

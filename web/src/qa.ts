@@ -1,7 +1,8 @@
 /** QA（aster 测试后台）客户端：独立 origin，带同一个 vega_token，401 回登录页。 */
 
 import i18n from "./i18n";
-import { goLogin, token } from "./api";
+import { detailText, goLogin, token } from "./api";
+import { fmtDur } from "./lib/time";
 
 const BASE = (
   import.meta.env.VITE_QA_API_BASE || (import.meta.env.DEV ? "http://localhost:8100" : "")
@@ -18,32 +19,65 @@ export class QaError extends Error {
   }
 }
 
-export async function qa<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
-  const headers: Record<string, string> = { ...(opts.headers as any) };
+const DEFAULT_TIMEOUT_MS = 30_000;
+export type QaOptions = RequestInit & { timeoutMs?: number };
+
+export async function qa<T = any>(path: string, opts: QaOptions = {}): Promise<T> {
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, signal, ...init } = opts;
+  const headers: Record<string, string> = { ...(init.headers as any) };
   if (token.get()) headers["Authorization"] = `Bearer ${token.get()}`;
-  if (opts.body && !(opts.body instanceof FormData)) headers["Content-Type"] = "application/json";
-  let r: Response;
+  if (init.body && !(init.body instanceof FormData)) headers["Content-Type"] = "application/json";
+
+  const ctrl = new AbortController();
+  let timedOut = false;
+  let timer: number | undefined;
+  if (timeoutMs > 0) {
+    timer = window.setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, timeoutMs);
+  }
+  const onAbort = () => ctrl.abort();
+  if (signal) {
+    if (signal.aborted) ctrl.abort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
+
   try {
-    r = await fetch(BASE + path, { ...opts, headers });
-  } catch {
-    throw new QaError(0, i18n.t("qa.unreachable"));
-  }
-  if (r.status === 401) {
-    token.clear();
-    goLogin();
-    throw new QaError(401, i18n.t("errors.notLoggedIn"));
-  }
-  if (!r.ok) {
-    let msg = `HTTP ${r.status}`;
+    let r: Response;
     try {
-      const d = await r.json();
-      msg = d.detail || msg;
-    } catch {
-      /* ignore */
+      r = await fetch(BASE + path, { ...init, headers, signal: ctrl.signal });
+    } catch (e) {
+      if (timedOut) throw new QaError(0, i18n.t("common.timeout"));
+      if (signal?.aborted) throw e;
+      throw new QaError(0, i18n.t("qa.unreachable"));
     }
-    throw new QaError(r.status, msg);
+    if (r.status === 401) {
+      token.clear();
+      goLogin();
+      throw new QaError(401, i18n.t("errors.notLoggedIn"));
+    }
+    if (!r.ok) {
+      let msg = `HTTP ${r.status}`;
+      try {
+        const d = await r.json();
+        msg = detailText(d?.detail) || detailText(d?.message) || msg;
+      } catch {
+        /* ignore */
+      }
+      throw new QaError(r.status, msg);
+    }
+    if (r.status === 204) return undefined as T;
+    try {
+      return (await r.json()) as T;
+    } catch (e) {
+      if (timedOut) throw new QaError(0, i18n.t("common.timeout"));
+      throw e;
+    }
+  } finally {
+    if (timer !== undefined) window.clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
   }
-  return r.status === 204 ? (undefined as T) : ((await r.json()) as T);
 }
 
 /** 读 SSE：后端发 `event: delta|done|error` + 一行 JSON。 */
@@ -51,6 +85,7 @@ export async function qaStream(
   path: string,
   body: unknown,
   onEvent: (event: string, data: any) => void,
+  opts: { signal?: AbortSignal } = {},
 ): Promise<void> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (token.get()) headers["Authorization"] = `Bearer ${token.get()}`;
@@ -58,6 +93,7 @@ export async function qaStream(
     method: "POST",
     headers,
     body: JSON.stringify(body),
+    signal: opts.signal,
   });
   if (r.status === 401) {
     token.clear();
@@ -67,7 +103,8 @@ export async function qaStream(
   if (!r.ok) {
     let msg = `HTTP ${r.status}`;
     try {
-      msg = (await r.json()).detail || msg;
+      const d = await r.json();
+      msg = detailText(d?.detail) || detailText(d?.message) || msg;
     } catch {
       /* ignore */
     }
@@ -372,13 +409,8 @@ export interface QaPreflight {
 export const pct = (v: number | null | undefined) =>
   v == null ? "—" : `${(v * 100).toFixed(1)}%`;
 
-/** 毫秒 → 1m 23s / 12.4s */
-export const dur = (ms: number | null | undefined) => {
-  if (ms == null || ms <= 0) return "—";
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  const m = Math.floor(ms / 60_000);
-  return `${m}m ${Math.round((ms % 60_000) / 1000)}s`;
-};
+/** 毫秒 → 时长文本（与 kit.fmtDur 统一：12s / 1m 05s / 1h 02m） */
+export const dur = fmtDur;
 
 // ------------------------------------------------------------ 执行报告（v2 结构）
 
@@ -595,7 +627,7 @@ async function qaRaw(path: string, opts: RequestInit = {}): Promise<Response> {
     let msg = `HTTP ${r.status}`;
     try {
       const d = await r.json();
-      msg = d.detail || msg;
+      msg = detailText(d?.detail) || detailText(d?.message) || msg;
     } catch {
       /* 非 JSON 错误体 */
     }
@@ -1128,6 +1160,8 @@ export interface QaOpenApiPreview {
 }
 
 export interface QaOpenApiImportResult {
+  /** 后端若返回变更明细则优先使用；否则页面回退展示预览里的 changes */
+  changes?: string[];
   feature_id: string | null;
   feature_name: string | null;
   features_created: number;

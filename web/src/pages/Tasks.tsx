@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Search } from "lucide-react";
+import { RotateCcw, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { api } from "../api";
+import { api, isAdmin } from "../api";
 import i18n, { type MsgKey } from "../i18n";
 import { useGroup } from "../group";
 import Page from "../Page";
@@ -12,7 +12,9 @@ import ErrorState from "../ui/ErrorState";
 import SearchSelect from "../ui/SearchSelect";
 import { usePolling } from "../hooks/usePolling";
 import { toast } from "../ui/toast";
+import { confirm } from "../ui/confirm";
 import { Input } from "../components/motion/input";
+import { fmtTime, timeTitle } from "../lib/time";
 
 interface Task {
   id: number;
@@ -91,6 +93,7 @@ export default function Tasks() {
   const [status, setStatus] = useState<string | undefined>();
   const [keyword, setKeyword] = useState("");
   const [draft, setDraft] = useState("");
+  const [dispatching, setDispatching] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     const p = new URLSearchParams();
@@ -113,6 +116,37 @@ export default function Tasks() {
     load();
   }, [load]);
   usePolling(load, 5000); // 状态自动刷新（不可见暂停、不重叠）
+  // 搜索统一 300ms debounce；回车仍可立即搜索
+  useEffect(() => {
+    const timer = window.setTimeout(() => setKeyword(draft.trim()), 300);
+    return () => window.clearTimeout(timer);
+  }, [draft]);
+
+  const meId = Number(localStorage.getItem("vega_me"));
+  const canRedispatch = (r: Task) =>
+    (r.status === "pending" || r.status === "failed") &&
+    (r.creator_id === meId || isAdmin());
+
+  const redispatch = async (r: Task) => {
+    if (dispatching != null) return;
+    const ok = await confirm({
+      title: t("taskDetail.redispatchConfirmTitle"),
+      description: t("taskDetail.redispatchConfirmDesc"),
+      confirmText: t("taskDetail.redispatch"),
+      danger: true,
+    });
+    if (!ok) return;
+    setDispatching(r.id);
+    try {
+      await api(`/api/dev-tasks/${r.id}/dispatch`, { method: "POST" });
+      toast.success(t("taskDetail.redispatchDone"));
+      await load();
+    } catch (e: any) {
+      toast.error(t("common.actionFailed"), e?.message || String(e));
+    } finally {
+      setDispatching(null);
+    }
+  };
   // 全局条件变了，表格内的系统筛选可能已不在范围内
   useEffect(() => {
     setSystemFilter(undefined);
@@ -129,12 +163,15 @@ export default function Tasks() {
       title: t("tasks.colCode"),
       dataIndex: "code",
       width: 144,
-      render: (v, r) => openOrTell(r, `/tasks/${r.id}`, v, "font-mono text-[12px] text-primary"),
+      sortable: true,
+      render: (v, r) => openOrTell(r, `/tasks/${r.id}`, v, "font-mono text-[0.75rem] text-primary"),
     },
     {
       title: t("tasks.colTitle"),
       dataIndex: "title",
       width: 252,
+      sortable: true,
+      sortValue: (r) => r.scope || r.title || "",
       render: (v, r) => <span className="truncate">{r.scope || v || "—"}</span>,
     },
     {
@@ -147,10 +184,11 @@ export default function Tasks() {
       title: `${t("tasks.colSystem")} / ${t("tasks.colRunner")}`,
       dataIndex: "system_name",
       width: 140,
+      sortable: true,
       render: (v, r) => (
         <span className="flex min-w-0 flex-col">
           <span className="truncate">{v || (r.system_id ? `#${r.system_id}` : "—")}</span>
-          <span className="truncate text-[11px] text-muted-foreground">{r.runner_name || "—"}</span>
+          <span className="truncate text-[0.6875rem] text-muted-foreground">{r.runner_name || "—"}</span>
         </span>
       ),
     },
@@ -158,6 +196,7 @@ export default function Tasks() {
       title: t("common.status"),
       dataIndex: "status",
       width: 112,
+      sortable: true,
       render: (v, r) => {
         const pair = STATUS[v];
         const blocked = (v === "pending" || v === "failed") && !!r.dispatch_error;
@@ -168,7 +207,7 @@ export default function Tasks() {
             </Badge>
             {blocked ? (
               <span
-                className="truncate text-[11px] text-destructive"
+                className="truncate text-[0.6875rem] text-destructive"
                 title={r.dispatch_error ?? ""}
               >
                 {r.dispatch_error}
@@ -182,9 +221,10 @@ export default function Tasks() {
       title: `${t("tasks.colBranch")} / MR`,
       dataIndex: "branch",
       width: 140,
+      sortable: true,
       render: (v, r) => (
         <span className="flex min-w-0 flex-col">
-          <span className="truncate font-mono text-[12px]" title={v ?? ""}>
+          <span className="truncate font-mono text-[0.75rem]" title={v ?? ""}>
             {v || "—"}
           </span>
           {r.mr_iid ? (
@@ -193,12 +233,12 @@ export default function Tasks() {
                 href={r.mr_url}
                 target="_blank"
                 rel="noreferrer"
-                className="font-mono text-[12px] text-primary"
+                className="font-mono text-[0.75rem] text-primary"
               >
                 !{r.mr_iid}
               </a>
             ) : (
-              <span className="font-mono text-[12px]">!{r.mr_iid}</span>
+              <span className="font-mono text-[0.75rem]">!{r.mr_iid}</span>
             )
           ) : null}
         </span>
@@ -210,7 +250,7 @@ export default function Tasks() {
       width: 96,
       render: (v) =>
         v ? (
-          <span className="truncate text-[12px] text-destructive" title={v}>
+          <span className="truncate text-[0.75rem] text-destructive" title={v}>
             {v}
           </span>
         ) : (
@@ -221,11 +261,11 @@ export default function Tasks() {
       title: t("tasks.colCreated"),
       dataIndex: "created_at",
       width: 112,
+      sortable: true,
       render: (v) =>
         v ? (
-          <span className="flex flex-col font-mono text-[11px] leading-tight">
-            <span>{v.slice(0, 10)}</span>
-            <span className="text-muted-foreground">{v.slice(11, 16)}</span>
+          <span className="font-mono text-[0.6875rem]" title={timeTitle(v)}>
+            {fmtTime(v)}
           </span>
         ) : (
           "—"
@@ -233,8 +273,26 @@ export default function Tasks() {
     },
     {
       title: t("common.actions"),
-      width: 68,
-      render: (_, r) => openOrTell(r, `/tasks/${r.id}`, t("tasks.detail"), "text-primary"),
+      width: 136,
+      render: (_, r) => (
+        <span className="flex items-center gap-2">
+          {openOrTell(r, `/tasks/${r.id}`, t("tasks.detail"), "text-primary")}
+          {canRedispatch(r) && (
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 text-[0.75rem] text-primary hover:underline disabled:opacity-50"
+              disabled={dispatching === r.id}
+              onClick={(e) => {
+                e.stopPropagation();
+                void redispatch(r);
+              }}
+            >
+              <RotateCcw className="size-3" />
+              {t("taskDetail.redispatch")}
+            </button>
+          )}
+        </span>
+      ),
     },
   ];
 
@@ -265,14 +323,21 @@ export default function Tasks() {
           }}
           placeholder={t("tasks.searchPlaceholder")}
           leftIcon={<Search />}
-          classNames={{ field: "rounded-lg" }}
+          compact
           className="w-[260px]"
         />
       </div>
       {loadErr ? (
         <ErrorState message={loadErr} onRetry={() => { setLoadErr(""); setLoading(true); load(); }} />
       ) : (
-        <DataTable<Task> rowKey="id" loading={loading} dataSource={rows} columns={columns} emptyText={t("common.noData")} />
+        <DataTable<Task>
+          rowKey="id"
+          loading={loading}
+          dataSource={rows}
+          columns={columns}
+          emptyText={t("common.noData")}
+          resetPageKey={`${groupId ?? ""}|${projectId ?? ""}|${systemFilter ?? ""}|${status ?? ""}|${keyword}`}
+        />
       )}
     </Page>
   );

@@ -1,0 +1,130 @@
+/* 拆自原 global.css（shell）；普通壳层规则归入 components 层，避免压过 Tailwind utilities。
+   例外：.nav-weave 织纹规则必须压过菜单组件上的 Tailwind 工具类（菜单 p-0、分组标签 px-2、
+   激活项 bg-muted、激活图标 text-primary），否则会被 utilities 层覆盖——纬线/激活线左移 10px、
+   标签缩进少 4px、激活衬底与图标配色回退（专项 I 收进 @layer 造成的回归）。 */
+/* 侧栏织纹：一根经线串起全部菜单，每条菜单一根纬线，激活项换成金纬（呼应登录页） */
+.nav-weave {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px; /* 原来是 content 的 gap-2，包了一层后由这里接管 */
+}
+.nav-weave::before {
+  content: "";
+  position: absolute;
+  left: 8px; /* 与品牌 mark 的左缘对齐 */
+  top: 16px;
+  bottom: 16px;
+  width: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    transparent,
+    rgba(20, 23, 28, 0.15) 8%,
+    rgba(20, 23, 28, 0.15) 92%,
+    transparent
+  );
+}
+/* 分组标签让出经线，别让竖线贴着首字 */
+.nav-weave [data-slot="sidebar-group-label"] { padding-left: 12px; }
+/* 菜单整体右移，给织纹留出独立的一列 */
+.nav-weave [data-slot="sidebar-menu"] { padding-left: 10px; }
+.nav-weave [data-slot="sidebar-menu-item"]::before {
+  content: "";
+  position: absolute;
+  /* 横纬穿过经线，止于图标前 2px */
+  left: -11px;
+  top: 50%;
+  width: 20px;
+  height: 1px;
+  transform: translateY(-50%);
+  background: rgba(20, 23, 28, 0.15);
+  pointer-events: none;
+  transition: background-color 0.18s ease;
+}
+/* 激活纬线用 motion 渲染，换菜单时沿经线滑过去（与激活衬底同一套布局动画） */
+.nav-weave-tick {
+  position: absolute;
+  left: -11px;
+  top: 50%;
+  width: 20px;
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 1px;
+  background: var(--neon);
+  pointer-events: none;
+}
+/* 激活项的衬底与图标一起转金，避免靛青压在金纬上 */
+.nav-weave [aria-current="page"] > [class~="bg-muted"] {
+  background: rgba(184, 137, 59, 0.1);
+}
+.nav-weave [aria-current="page"] svg { color: var(--neon); }
+/* hover 指示：同一位置的细纬线，换行时沿经线滑动；金色比激活项细一档 */
+.nav-hover-line {
+  position: absolute;
+  left: -11px;
+  top: 50%;
+  width: 20px;
+  height: 1px;
+  margin-top: -0.5px;
+  border-radius: 1px;
+  background: var(--neon);
+  pointer-events: none;
+}
+[data-state="collapsed"] .nav-weave::before,
+[data-state="collapsed"] .nav-weave [data-slot="sidebar-menu-item"]::before,
+[data-state="collapsed"] .nav-weave-tick,
+[data-state="collapsed"] .nav-hover-line {
+  display: none;
+}
+/* 收起成图标轨时没有织纹，菜单要回到居中 */
+[data-state="collapsed"] .nav-weave [data-slot="sidebar-menu"] { padding-left: 0; }
+
+
+
+@layer components {
+/* 弹层锁滚动：同时冻结壳层内滚动区（body overflow 由 scrollLock 设置） */
+html[data-scroll-locked] [data-app-scroll] {
+  overflow: hidden !important;
+}
+
+/* 最小打印样式：只输出页面正文，隐藏壳层与交互控件，白底黑字 */
+@media print {
+  html,
+  body {
+    background: var(--white) !important;
+    color: var(--foreground) !important;
+  }
+  [data-slot="sidebar"],
+  [data-slot="sidebar-rail"],
+  [data-app-header],
+  [data-app-footer],
+  .skip-link,
+  [data-print-hide],
+  button,
+  [role="tablist"],
+  [role="toolbar"] {
+    display: none !important;
+  }
+  [id="main-content"],
+  [data-app-scroll] {
+    display: block !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+  section {
+    padding: 0 !important;
+  }
+  .page-card {
+    border-color: var(--border) !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+  }
+  a {
+    color: var(--foreground) !important;
+    text-decoration: none !important;
+  }
+}
+
+}

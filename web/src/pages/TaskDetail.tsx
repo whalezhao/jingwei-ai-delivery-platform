@@ -1,20 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { Bot, Check, ChevronRight, Lightbulb, LoaderCircle, Puzzle, X } from "lucide-react";
+import { Bot, Check, ChevronRight, Lightbulb, LoaderCircle, Puzzle, RotateCcw, X } from "lucide-react";
 import Badge from "../ui/Badge";
 import ErrorState from "../ui/ErrorState";
 import { Chain, type ChainItem } from "../ui/Chain";
 import { usePolling } from "../hooks/usePolling";
 import { useTranslation } from "react-i18next";
-import Markdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { rawNode } from "../eventNodes";
-import { api } from "../api";
+import { api, isAdmin } from "../api";
 import { ballForAgentEvent, flashBall, setBallBase } from "../ball";
 import i18n, { type MsgKey } from "../i18n";
 import Page from "../Page";
+import { Button } from "../components/motion/button/index";
+import { confirm } from "../ui/confirm";
+import { toast } from "../ui/toast";
 import DocPreview from "../components/DocPreview";
 import { STATUS, type TaskEvent } from "./Tasks";
+import { fmtTime, timeTitle } from "../lib/time";
 import {
   actionRow,
   chainExpandSetter,
@@ -23,7 +25,7 @@ import {
   thinkBlock,
   toolArg,
   toolMeta,
-} from "./RequirementChat";
+} from "../lib/chatHelpers";
 
 /**
  * 任务详情页：定稿需求 + 定稿方案 + AI 实时工作进展。
@@ -31,6 +33,8 @@ import {
  * （子 agent 由主 agent 在执行期用 Task 工具自开，parent 即派生它的 tool_use id）。
  * 数据 = SSE 实时推（按本任务的 runner 任务号过滤 dev_raw）+ 3s 轮询兜底对账。
  */
+
+const MarkdownBody = lazy(() => import("../components/MarkdownBody"));
 
 const LIVE_STATUSES = ["queued", "running", "pushed"];
 
@@ -174,6 +178,7 @@ export default function TaskDetail() {
   // 会话树选中态：main = 主会话，否则为子会话 key（= 派生它的 Task tool_use id）
   const [sel, setSel] = useState("main");
   const [treeOpen, setTreeOpen] = useState(true);
+  const [redispatching, setRedispatching] = useState(false);
 
   const reload = useCallback(async () => {
     try {
@@ -207,6 +212,27 @@ export default function TaskDetail() {
     if (denied) return; // 403 已经定论，别再每 5 秒锤一次
     reload();
   }, [reload, denied]);
+
+  const redispatch = async (task: any) => {
+    if (redispatching) return;
+    const ok = await confirm({
+      title: t("taskDetail.redispatchConfirmTitle"),
+      description: t("taskDetail.redispatchConfirmDesc"),
+      confirmText: t("taskDetail.redispatch"),
+      danger: true,
+    });
+    if (!ok) return;
+    setRedispatching(true);
+    try {
+      await api(`/api/dev-tasks/${task.id}/dispatch`, { method: "POST" });
+      toast.success(t("taskDetail.redispatchDone"));
+      await reload();
+    } catch (e: any) {
+      toast.error(t("common.actionFailed"), e?.message || String(e));
+    } finally {
+      setRedispatching(false);
+    }
+  };
   usePolling(reload, 5000, { enabled: !denied });
 
   const loadEvents = useCallback(async () => {
@@ -313,6 +339,10 @@ export default function TaskDetail() {
   const { task, requirement: req, final_doc, final_plan } = d;
   const st = STATUS[task.status];
   const live = LIVE_STATUSES.includes(task.status);
+  const meId = Number(localStorage.getItem("vega_me"));
+  const canRedispatch =
+    (task.status === "pending" || task.status === "failed") &&
+    (task.creator_id === meId || isAdmin());
 
   // 会话当前是否活跃：任务进行中，且该泳道的末事件正是全局末事件（同一对象引用）
   const lastEvt = events[events.length - 1];
@@ -366,6 +396,18 @@ export default function TaskDetail() {
             <span className="mono">MR !{task.mr_iid}</span>
           ) : null}
           <Link to={`/reqs/${req.id}`}>{t("taskDetail.requirement")}</Link>
+          {canRedispatch && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="rounded-lg"
+              disabled={redispatching}
+              onClick={() => void redispatch(task)}
+            >
+              <RotateCcw className="size-3.5" />
+              {t("taskDetail.redispatch")}
+            </Button>
+          )}
         </div>
         <div className="td-meta">
           {task.branch && <span className="mono">{t("taskDetail.branch", { branch: task.branch })}</span>}
@@ -374,7 +416,7 @@ export default function TaskDetail() {
               name: task.system_name || d.project?.name || `#${req.system_id}`,
             })}
           </span>
-          <span>{t("taskDetail.created", { time: (task.created_at || "").slice(0, 19) })}</span>
+          <span title={timeTitle(task.created_at)}>{t("taskDetail.created", { time: fmtTime(task.created_at) })}</span>
         </div>
         {task.scope && (
           <div className="td-scope">
@@ -404,7 +446,9 @@ export default function TaskDetail() {
           </h4>
           {final_plan ? (
             <div className="md-body td-evt-wrap">
-              <Markdown remarkPlugins={[remarkGfm]}>{final_plan.content}</Markdown>
+              <Suspense fallback={null}>
+                <MarkdownBody>{final_plan.content}</MarkdownBody>
+              </Suspense>
             </div>
           ) : (
             <div className="muted py-6 text-center text-xs">{t("taskDetail.noPlan")}</div>
@@ -415,7 +459,7 @@ export default function TaskDetail() {
           <h4>{t("taskDetail.finalDoc")}</h4>
           {final_doc ? (
             <>
-              <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 6 }}>
+              <div style={{ fontSize: "0.75rem", color: "var(--muted)", marginBottom: 6 }}>
                 🎯 {final_doc.filename}（v{final_doc.version}）
               </div>
               <div className="td-evt-wrap">
@@ -481,6 +525,7 @@ export default function TaskDetail() {
                     }
                   }}
                 >
+                  {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- 箭头仅鼠标快捷折叠，主行已支持 Enter/Space 与树导航 */}
                   <span
                     className={`sess-caret${treeOpen ? " open" : ""}${lanes.subLanes.length ? "" : " leaf"}`}
                     onClick={(e) => {

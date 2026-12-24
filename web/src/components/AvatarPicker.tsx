@@ -18,7 +18,7 @@ export default function AvatarPicker({
           <button
             key={key}
             type="button"
-            aria-label={key}
+            aria-label={t("avatarPicker.choose", { key })}
             aria-pressed={value === key}
             onClick={() => onChange?.(key)}
             className={cn(
