@@ -396,7 +396,8 @@ class _FakeGL:
         return {}
 
 
-async def test_autoflow_uses_iteration_branch_target(db, seeded, fb_cleanup):
+async def test_autoflow_merges_any_target_branch_including_iteration(db, seeded, fb_cleanup):
+    """自动放行不绑定目标分支：迭代分支与系统配置不符的目标分支按同一套硬门禁放行。"""
     project = seeded["project"]
     project.auto_approve_prefixes = ["api/"]
     req = Requirement(
@@ -411,42 +412,41 @@ async def test_autoflow_uses_iteration_branch_target(db, seeded, fb_cleanup):
     await db.flush()
     fb_cleanup.append(req.id)
     iids: list[int] = []
-    for target, iid, expect_merge in (("release/iter", 9201, True), ("nightly", 9202, False)):
-        dev = DevTask(
-            requirement_id=req.id,
-            system_id=project.id,
-            code=f"TASK-FB-{uuid.uuid4().hex[:8]}",
-            status="mr_created",
-            creator_id=seeded["person"].id,
-            mr_iid=iid,
-        )
-        db.add(dev)
-        review = MrReview(
-            system_id=project.id,
-            group_id=seeded["group"].id,
-            mr_iid=iid,
-            head_sha=SHA,
-            title="fix: bug",
-            changed_files=["api/vega/x.py"],
-            verdict="approve",
-            gate="",
-            commented=True,
-            flow_state="",
-        )
-        db.add(review)
-        iids.append(iid)
-        await db.commit()
-        gl = _FakeGL(target)
-        await try_autoflow(db, seeded["group"], project, review, gl, None)
-        await db.commit()
-        await db.refresh(dev)
-        if expect_merge:
+    try:
+        for target, iid in (("release/iter", 9201), ("nightly", 9202)):
+            dev = DevTask(
+                requirement_id=req.id,
+                system_id=project.id,
+                code=f"TASK-FB-{uuid.uuid4().hex[:8]}",
+                status="mr_created",
+                creator_id=seeded["person"].id,
+                mr_iid=iid,
+            )
+            db.add(dev)
+            review = MrReview(
+                system_id=project.id,
+                group_id=seeded["group"].id,
+                mr_iid=iid,
+                head_sha=SHA,
+                title="fix: bug",
+                changed_files=["api/vega/x.py"],
+                verdict="approve",
+                gate="",
+                commented=True,
+                flow_state="",
+            )
+            db.add(review)
+            iids.append(iid)
+            await db.commit()
+            gl = _FakeGL(target)
+            await try_autoflow(db, seeded["group"], project, review, gl, None)
+            await db.commit()
+            await db.refresh(dev)
             assert "merge" in gl.calls and review.flow_state == "merged"
-            assert dev.status == "done" and req.status == "confirmed"
-        else:
-            assert "merge" not in gl.calls and review.flow_state == ""
-            assert dev.status == "mr_created"
-    await db.execute(delete(MrReview).where(MrReview.mr_iid.in_(iids)))
+            assert dev.status == "done"
+    finally:
+        await db.execute(delete(MrReview).where(MrReview.mr_iid.in_(iids)))
+        await db.commit()
 
 
 async def test_deploy_allowed_refs_include_iteration_branch(db, seeded, fb_cleanup):

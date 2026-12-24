@@ -46,11 +46,11 @@ class FakeGL:
         }
 
     async def branch_exists(self, client, system_id, branch):
-        self.calls.append("branch_exists")
+        self.calls.append(f"branch_exists:{branch}")
         return self.target_exists
 
     async def compare_refs(self, client, system_id, from_ref, to_ref):
-        self.calls.append("compare")
+        self.calls.append(f"compare:{from_ref}->{to_ref}")
         return self.compare
 
     async def mr_pipelines(self, client, system_id, mr_iid):
@@ -174,15 +174,62 @@ async def test_autoflow_gate_recheck_needs_green(client, db, seeded):
     assert "merge" in gl2.calls and review.flow_state == "merged" and review.gate == ""
 
 
-async def test_autoflow_sha_draft_target_blocked(client, db, seeded):
+async def test_autoflow_sha_draft_closed_blocked(client, db, seeded):
     r1 = await _mk_review(db, seeded, iid=11)  # sha 变了（初审后新推送）→ 不合并
     await try_autoflow(db, seeded["group"], seeded["project"], r1, FakeGL(sha="c" * 40), None)
     r2 = await _mk_review(db, seeded, iid=12)  # draft → 不合并
     await try_autoflow(db, seeded["group"], seeded["project"], r2, FakeGL(draft=True), None)
-    r3 = await _mk_review(db, seeded, iid=13)  # 目标分支不匹配 → 不合并
-    await try_autoflow(db, seeded["group"], seeded["project"], r3, FakeGL(target="master"), None)
+    r3 = await _mk_review(db, seeded, iid=13)  # 已关闭 → 不合并
+    await try_autoflow(db, seeded["group"], seeded["project"], r3, FakeGL(state="closed"), None)
     rows = {r.mr_iid: r.flow_state for r in (await db.scalars(select(MrReview))).all()}
     assert rows == {11: "", 12: "", 13: ""}  # 都没动
+
+
+async def test_autoflow_release_target_merges_ignoring_system_config(client, db, seeded):
+    """目标分支是 release/1.12.2 而系统 mr_target_branch=nightly：不门禁，按 MR 实际目标分支放行。"""
+    seeded["project"].mr_target_branch = "nightly"
+    await db.commit()
+    review = await _mk_review(db, seeded, iid=30)
+    gl = FakeGL(target="release/1.12.2")
+    await try_autoflow(db, seeded["group"], seeded["project"], review, gl, None)
+    assert review.flow_state == "merged"
+    assert "approve" in gl.calls and "merge" in gl.calls
+    assert "branch_exists:release/1.12.2" in gl.calls
+    assert "compare:release/1.12.2->feature/x" in gl.calls
+
+
+async def test_autoflow_release_target_platform_task_linkage(client, db, seeded):
+    """关联 dev_task 的平台 MR 同样不看系统目标分支；合并后任务联动照旧。"""
+    seeded["project"].mr_target_branch = "nightly"
+    req = Requirement(system_id=seeded["project"].id, title="release 放行", code="REQ-AF-OWNER")
+    db.add(req)
+    await db.flush()
+    db.add(
+        DevTask(
+            requirement_id=req.id,
+            code="TASK-AF-OWNER",
+            status="mr_created",
+            creator_id=seeded["person"].id,
+            mr_iid=31,
+        )
+    )
+    await db.commit()
+    review = await _mk_review(db, seeded, iid=31)
+    gl = FakeGL(target="release/1.12.2")
+    await try_autoflow(db, seeded["group"], seeded["project"], review, gl, None)
+    await db.refresh(req)
+    task = await db.scalar(select(DevTask).where(DevTask.code == "TASK-AF-OWNER"))
+    assert review.flow_state == "merged" and task.status == "done" and req.status == "confirmed"
+    assert "branch_exists:release/1.12.2" in gl.calls
+
+
+async def test_autoflow_empty_target_falls_back_to_default_branch(client, db, seeded):
+    review = await _mk_review(db, seeded, iid=32)
+    gl = FakeGL(target="")
+    await try_autoflow(db, seeded["group"], seeded["project"], review, gl, None)
+    assert review.flow_state == "merged"
+    assert "branch_exists:master" in gl.calls
+    assert "compare:master->feature/x" in gl.calls
 
 
 async def test_autoflow_fail_closed_prefixes(client, db, seeded):

@@ -2,7 +2,8 @@
 
 分工口径：LLM 只判内容（初审 approve），本模块用脚本硬门禁判事实——
 放行前缀 fail-closed（未配置/任一文件不命中 = 不放行）、CI 必须绿、
-目标分支必须匹配组配置、MR head sha 必须还是初审那个（防新推送偷渡）。
+MR head sha 必须还是初审那个（防新推送偷渡）；自动放行不绑定 MR 目标分支，
+一律以 MR 实际目标分支（空则回落 default_branch）为准。
 一切自动动作（approve / merge / 评论 / 冲突 @人）都留痕。
 """
 
@@ -16,7 +17,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .deploy import create_virtual_deploy, handle_deploy_event
 from .gitlab import GitlabClient, client_ctx
-from .bug_feedback import mr_target_branch
 from .jobs import _gitlab
 from .terminal import mark_requirement_terminal
 from .models import DevGroup, DevTask, MrReview, Person, System, Requirement, utcnow
@@ -68,12 +68,10 @@ async def try_autoflow(
             )
         )
     ).first()
-    expected_target = mr_target_branch(row[1] if row else None, project)
     mr = await gl.mr_detail(client, project.gitlab_project_id, review.mr_iid)
     if mr.get("state") != "opened" or mr.get("draft") or mr.get("work_in_progress"):
         return
-    if mr.get("target_branch") != expected_target:
-        return
+    target_branch = mr.get("target_branch") or project.default_branch
     sha = mr.get("sha") or ""
     if not sha.startswith(review.head_sha[:12]):  # 初审后又有新推送 → 等新 sha 的初审，绝不放旧代码
         return
@@ -81,20 +79,20 @@ async def try_autoflow(
     author_p = await _author_person(db, group, mr.get("author") or {})
     # 自动放行前复核：目标分支必须还在，且 source 相对 target 有真实提交与文件差异
     try:
-        target_ok = await gl.branch_exists(client, project.gitlab_project_id, expected_target)
+        target_ok = await gl.branch_exists(client, project.gitlab_project_id, target_branch)
     except Exception:  # noqa: BLE001 暂时性错误：非终态，下轮 sweep 再试
         log.warning("autoflow branch_exists failed for !%s", review.mr_iid, exc_info=True)
         return
     if not target_ok:
         await _skip_empty_mr(
             db, group, project, review, gl, client, author_p,
-            f"MR 目标分支 {expected_target} 不存在",
+            f"MR 目标分支 {target_branch} 不存在",
         )
         return
     source_branch = mr.get("source_branch") or mr.get("sha") or ""
     try:
         diff = (
-            await gl.compare_refs(client, project.gitlab_project_id, expected_target, source_branch)
+            await gl.compare_refs(client, project.gitlab_project_id, target_branch, source_branch)
             if source_branch
             else None
         )
@@ -154,7 +152,7 @@ async def try_autoflow(
         await notify(
             db,
             group,
-            f"✅ 任务 {dev.code} 已合并：MR !{review.mr_iid} 已自动放行合并到 {expected_target}\n"
+            f"✅ 任务 {dev.code} 已合并：MR !{review.mr_iid} 已自动放行合并到 {target_branch}\n"
             f"需求 {req.code}《{req.title}》\n"
             "全部任务合入并部署成功、测试完成后需求自动上线",
             reason="mr_merged",
