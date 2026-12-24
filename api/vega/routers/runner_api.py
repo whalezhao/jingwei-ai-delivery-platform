@@ -25,6 +25,7 @@ from ..config import get_settings
 from ..db import get_db
 from ..gitlab import GitlabClient, client_ctx
 from ..jobs import FAILED_RETRY_MAX, _dispatch_dev_task, _gitlab, is_retryable_dev_error
+from ..lease import forget as forget_task_lease, touch as touch_task_lease
 from ..person_links import gitlab_username_for
 from ..models import (
     DevGroup,
@@ -203,6 +204,8 @@ async def post_events(
     task = await db.get(RunnerTask, task_id)
     if not task or task.runner_id != node.id:
         raise HTTPException(404, "任务不存在或不属于该节点")
+    # runner 仍在持续上报事件 → 续约，僵死任务兜底扫描不会误伤
+    touch_task_lease(task.id)
     # plan 直播帧带模式，SSE 据此只推给同模式的订阅者
     plan_mode = (task.payload or {}).get("mode", "plan")
     # dev_task 全过程落库留痕（SSE 只在直播时可见，回看靠这张表）。
@@ -321,6 +324,8 @@ async def task_state(
     task = await db.get(RunnerTask, task_id)
     if not task or task.runner_id != node.id:
         raise HTTPException(404, "任务不存在或不属于该节点")
+    # 执行期间 runner 每秒轮询这里 → 续约；停止轮询（崩溃/失联）后租约到期由兜底扫描收尾
+    touch_task_lease(task.id)
     return {"status": task.status}
 
 
@@ -433,10 +438,18 @@ async def post_result(
         raise HTTPException(404, "任务不存在或不属于该节点")
     # 已被用户停止：停止接口已落好消息，迟到的结果不再覆盖
     if task.status == "cancelled":
+        forget_task_lease(task.id)
+        return {"ok": True}
+    # 已是终态（done/failed）：runner 对同一结果的重试投递必须幂等，
+    # 不重复走收尾（否则会重复建 MR / 重复发通知/消息）；不同结果的迟到上报也不覆盖终态
+    if task.status in ("done", "failed"):
+        forget_task_lease(task.id)
+        log.info("ignore duplicate result for terminal task %s (status=%s)", task.id, task.status)
         return {"ok": True}
     task.status = "done" if body.status == "done" else "failed"
     task.error = body.error
     task.finished_at = utcnow()
+    forget_task_lease(task.id)
     await _apply_result(db, task, body)
     await db.commit()
     return {"ok": True}

@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .config import get_settings
 from .crypto import decrypt, encrypt
 from .db import engine
+from .lease import touch as touch_task_lease
 from .models import RunnerTask, utcnow
 
 # PG 用 SKIP LOCKED + ->>；SQLite 用 json_extract（dev 单写锁足够）
@@ -101,6 +102,7 @@ async def claim_next(
                 )
             ).first()
         if row:
+            touch_task_lease(row[0])
             payload = row[2]
             if isinstance(payload, str):  # SQLite JSON 列原生返回字符串
                 payload = json.loads(payload)
