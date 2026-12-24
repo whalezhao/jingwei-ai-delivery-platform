@@ -661,7 +661,7 @@ function SidebarTagline() {
     <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
       <span className="size-1.5 shrink-0 rounded-full bg-[#B8893B]" />
       <span className="truncate">
-        © {new Date().getFullYear()} 赵寒 · MIT License
+        © {new Date().getFullYear()} Pansoft · MIT License
       </span>
     </div>
   );
