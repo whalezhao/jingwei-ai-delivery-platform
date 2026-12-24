@@ -131,6 +131,27 @@ async def test_enqueue_partial_hit_only_matching_files(client, db, seeded, monke
     assert started == []
 
 
+async def test_enqueue_allows_any_target_branch(client, db, seeded, monkeypatch):
+    """审计入队不校验 MR 目标分支：target 与系统 mr_target_branch 不同照样审。"""
+    notes: list[str] = []
+    await _patch_gl(monkeypatch, changes=CHANGES, pipelines=[], notes=notes)
+    seeded["project"].audit_prefixes = ["api/"]
+    seeded["project"].mr_target_branch = "nightly"
+    await db.commit()
+    payload = _mr_payload()
+    payload["object_attributes"]["target_branch"] = "release/1.12.2"
+
+    reason = await _enqueue_mr_review_if_needed(
+        seeded["group"].id, seeded["project"].gitlab_project_id, payload
+    )
+    assert reason is None
+    task = await db.scalar(select(RunnerTask).where(RunnerTask.type == "mr_review"))
+    review = await db.scalar(select(MrReview))
+    assert task and review
+    assert task.payload["mr"]["target_branch"] == "release/1.12.2"
+    assert review.target_branch == "release/1.12.2" and review.verdict == "pending"
+
+
 async def test_enqueue_prefers_current_detail_sha(client, db, seeded, monkeypatch):
     """事件里的 last_commit 可能是强推前旧头（close/reopen 事件）；入队必须用 MR 详情当前 head。"""
     notes: list[str] = []
