@@ -551,6 +551,7 @@ class NodeOut(BaseModel):
     status: str
     last_heartbeat: str | None = None
     running_tasks: int = 0  # 该节点执行中的任务数（= claude 进程数）
+    running_by_type: dict[str, int] = Field(default_factory=dict)  # 按 runner_task.type 分桶
 
 
 class TaskEventIn(BaseModel):

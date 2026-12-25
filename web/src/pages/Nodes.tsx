@@ -21,6 +21,7 @@ import {
 import { Input } from "../components/motion/input";
 import { Tooltip } from "../components/motion/tooltip";
 import { fmtTime, timeTitle } from "../lib/time";
+import { groupProcesses, summarizeServers } from "./nodesModel";
 
 interface Node {
   id: number;
@@ -28,7 +29,15 @@ interface Node {
   status: string;
   last_heartbeat: string | null;
   running_tasks: number;
+  running_by_type?: Record<string, number> | null;
 }
+
+const PROCESS_LABEL_KEYS = {
+  plan: "nodes.processPlan",
+  dev: "nodes.processDev",
+  review: "nodes.processReview",
+  other: "nodes.processOther",
+} as const;
 
 export default function Nodes() {
   const { t } = useTranslation();
@@ -112,27 +121,39 @@ export default function Nodes() {
     {
       title: t("common.status"),
       dataIndex: "status",
-      width: 100,
+      width: 110,
       sortable: true,
-      render: (v) =>
-        v === "online" ? (
-          <Badge tone="success">{t("nodes.online")}</Badge>
-        ) : (
-          <Badge>{t("nodes.offline")}</Badge>
-        ),
+      render: (v) => (
+        <Tooltip content={v === "online" ? t("nodes.onlineTip") : t("nodes.offlineTip")}>
+          <span className="inline-flex">
+            {v === "online" ? (
+              <Badge tone="success">{t("nodes.online")}</Badge>
+            ) : (
+              <Badge>{t("nodes.offline")}</Badge>
+            )}
+          </span>
+        </Tooltip>
+      ),
     },
     {
-      title: t("nodes.colRunning"),
+      title: t("nodes.colProcesses"),
       dataIndex: "running_tasks",
-      width: 120,
+      width: 320,
       sortable: true,
-      render: (v) =>
+      render: (v, r) =>
         v ? (
-          <Tooltip content={t("nodes.runningTip", { n: v, count: v })}>
-            <span className="inline-flex">
-              <Badge tone="info">{t("nodes.runningTag", { n: v })}</Badge>
-            </span>
-          </Tooltip>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Tooltip content={t("nodes.runningTip", { n: v, count: v })}>
+              <span className="inline-flex">
+                <Badge tone="info">{t("nodes.runningTag", { n: v })}</Badge>
+              </span>
+            </Tooltip>
+            {groupProcesses(r.running_by_type).map((p) => (
+              <Badge key={p.category}>
+                {t(PROCESS_LABEL_KEYS[p.category], { n: p.n })}
+              </Badge>
+            ))}
+          </div>
         ) : (
           "—"
         ),
@@ -140,7 +161,7 @@ export default function Nodes() {
     {
       title: t("nodes.colHeartbeat"),
       dataIndex: "last_heartbeat",
-      width: 110,
+      width: 150,
       sortable: true,
       render: (v) =>
         v ? (
@@ -153,7 +174,7 @@ export default function Nodes() {
     },
     {
       title: t("common.actions"),
-      width: 80,
+      width: 100,
       render: (_, r) =>
         isAdmin() ? (
           <button
@@ -181,6 +202,13 @@ export default function Nodes() {
     }
     setCreated(null);
   };
+
+  const summary = summarizeServers(rows);
+  const overview: [string, string | number][] = [
+    [t("nodes.overviewOnline"), `${summary.online} / ${summary.total}`],
+    [t("nodes.overviewProcesses"), summary.runningProcesses],
+    [t("nodes.overviewIdle"), summary.idle],
+  ];
 
   return (
     <Page
@@ -220,6 +248,16 @@ export default function Nodes() {
               onRetry={load}
             />
           ) : null}
+          <div className="mb-4 grid grid-cols-1 gap-4 rounded-xl border border-border bg-card p-4 sm:grid-cols-3">
+            {overview.map(([label, value]) => (
+              <div key={label} className="min-w-0">
+                <div className="truncate text-xs text-muted-foreground">{label}</div>
+                <div className="mt-0.5 text-[1.375rem] font-semibold tabular-nums leading-tight text-foreground">
+                  {value}
+                </div>
+              </div>
+            ))}
+          </div>
           <DataTable<Node>
             rowKey="id"
             dataSource={rows}
