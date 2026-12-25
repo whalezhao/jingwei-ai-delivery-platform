@@ -9,9 +9,9 @@ from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import and_, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 
 from . import octo
 from .config import get_settings
@@ -915,6 +915,54 @@ _NON_RETRYABLE_HINTS = (
 )
 
 
+_TERMINAL_REQ_STATUSES = ("pool", "archived", "online")
+_TASK_RESULT_STATUSES = ("mr_created", "reviewing", "cicd")
+
+
+def _dispatch_guard_conds() -> tuple:
+    """自动派发门禁（pending 补派与 failed 重试扫描、单任务派发共用）：
+    - 需求回池/归档/已上线：不再自动派发；
+    - 同仓已有更高返工轮任务：旧轮次不再派发；
+    - 同仓同轮已有合并/MR 结果，且结果时间不早于候选任务创建时间：旧失败任务不再重试，
+      避免重复 MR（结果早于创建时间的手工追加任务不受影响）。
+    """
+    sib = aliased(DevTask)
+    sib_req = aliased(Requirement)
+    sibling_rows = (
+        select(sib.id)
+        .join(sib_req, sib.requirement_id == sib_req.id)
+        .where(
+            sib.requirement_id == DevTask.requirement_id,
+            sib.id != DevTask.id,
+            func.coalesce(sib.system_id, sib_req.system_id)
+            == func.coalesce(DevTask.system_id, Requirement.system_id),
+        )
+    )
+    higher_round = exists(
+        sibling_rows.where(sib.rework_round > func.coalesce(DevTask.rework_round, 0))
+    )
+    has_result = exists(
+        sibling_rows.where(
+            sib.rework_round >= func.coalesce(DevTask.rework_round, 0),
+            or_(
+                sib.merged_at.is_not(None),
+                sib.status.in_(_TASK_RESULT_STATUSES),
+                and_(
+                    sib.status == "done",
+                    or_(sib.error.is_(None), ~sib.error.startswith(MR_CLOSED_MARK)),
+                ),
+            ),
+            func.coalesce(sib.merged_at, sib.updated_at, sib.created_at)
+            >= DevTask.created_at,
+        )
+    )
+    return (
+        Requirement.status.notin_(_TERMINAL_REQ_STATUSES),
+        ~higher_round,
+        ~has_result,
+    )
+
+
 def is_retryable_dev_error(error: str | None) -> bool:
     """失败原因是否属于可自动重试的临时故障（git fetch/clone、权限、网络、超时、runner 重启中断）。"""
     if not error:
@@ -974,7 +1022,14 @@ async def _dispatch_dev_task(
     if not task or task.status != from_status:
         return "skipped"  # rollback 后状态可能已被其它流程改动
     req = await db.get(Requirement, task.requirement_id)
-    if not req or req.status in ("pool", "archived"):
+    if not req:
+        return "skipped"
+    allowed = await db.scalar(
+        select(DevTask.id)
+        .join(Requirement, DevTask.requirement_id == Requirement.id)
+        .where(DevTask.id == task_id, *_dispatch_guard_conds())
+    )
+    if allowed is None:
         return "skipped"
     project = await db.get(System, task.system_id or req.system_id)
     group = await db.get(DevGroup, project.group_id) if project else None
@@ -1014,7 +1069,7 @@ async def dispatch_pending_tasks(db: AsyncSession) -> dict:
                 .join(Requirement, DevTask.requirement_id == Requirement.id)
                 .where(
                     DevTask.status == "pending",
-                    Requirement.status.notin_(("pool", "archived")),
+                    *_dispatch_guard_conds(),
                 )
                 .order_by(DevTask.id)
                 .limit(PENDING_DISPATCH_BATCH)
@@ -1048,7 +1103,7 @@ async def dispatch_pending_tasks(db: AsyncSession) -> dict:
                     DevTask.updated_at <= base_cutoff,
                     retry_hints,
                     ~non_retry_hints,
-                    Requirement.status.notin_(("pool", "archived")),
+                    *_dispatch_guard_conds(),
                 )
                 .order_by(DevTask.id)
                 .limit(FAILED_RETRY_BATCH)

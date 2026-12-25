@@ -29,6 +29,7 @@ from vega.models import (
 from vega.queue import enqueue
 from vega.routers.runner_api import _fail_orphan_tasks, _finish_dev_task
 from vega.schemas import TaskResultIn
+from vega.terminal import MR_CLOSED_MARK
 
 GIT_FETCH_ERR = (
     "RuntimeError: git fetch --prune oauth2:***@gitlab.scan.test 失败: remote: "
@@ -495,3 +496,153 @@ async def test_orphan_egm_review_exhausted_fails_and_notifies(db, monkeypatch):
     rev = await db.get(PlanReview, review_id)
     assert rev.status == "failed" and "runner 重启" in (rev.report_md or "")
     assert sent and sent[-1]["reason"] == "egm_review_failed"
+
+
+async def _seed_sibling(
+    db,
+    data,
+    *,
+    status: str = "done",
+    rework_round: int = 0,
+    merged_at=None,
+    error: str | None = None,
+    system_id: int | None = None,
+) -> DevTask:
+    sibling = DevTask(
+        requirement_id=data["req"].id,
+        system_id=system_id or data["project"].id,
+        code=f"TASK-REQ-RTY-S-{uuid.uuid4().hex[:8]}",
+        title="同需求任务",
+        status=status,
+        creator_id=data["person"].id,
+        rework_round=rework_round,
+        merged_at=merged_at,
+        error=error,
+    )
+    db.add(sibling)
+    await db.commit()
+    return sibling
+
+
+async def _backdate_task(db, task: DevTask, minutes: int = 60) -> None:
+    old = utcnow() - timedelta(minutes=minutes)
+    task.created_at = old
+    task.updated_at = old
+    await db.commit()
+
+
+async def test_online_requirement_not_retried(db):
+    data = await _seed_failed(db, req_status="online")
+    task = data["task"]
+
+    result = await dispatch_pending_tasks(db)
+
+    await db.refresh(task)
+    assert task.status == "failed"
+    assert task.retry_count == 0
+    assert await _runner_tasks(db, task.id) == []
+
+
+async def test_retry_skipped_when_same_repo_merged_result_exists(db):
+    data = await _seed_failed(db)
+    task = data["task"]
+    await _backdate_task(db, task)
+    await _seed_sibling(db, data, status="done", merged_at=utcnow())
+
+    result = await dispatch_pending_tasks(db)
+
+    await db.refresh(task)
+    assert task.status == "failed"
+    assert task.retry_count == 0
+    assert await _runner_tasks(db, task.id) == []
+
+
+async def test_retry_skipped_when_same_repo_active_mr_exists(db):
+    data = await _seed_failed(db)
+    task = data["task"]
+    await _backdate_task(db, task)
+    await _seed_sibling(db, data, status="mr_created")
+
+    await dispatch_pending_tasks(db)
+
+    await db.refresh(task)
+    assert task.status == "failed"
+    assert task.retry_count == 0
+    assert await _runner_tasks(db, task.id) == []
+
+
+async def test_rework_round_failed_task_still_retried(db):
+    data = await _seed_failed(db)
+    task = data["task"]
+    task.rework_round = 2
+    await db.commit()
+    await _backdate_task(db, task)
+    # 首轮已合并不影响返工轮失败重试
+    await _seed_sibling(
+        db, data, status="done", rework_round=0, merged_at=utcnow() - timedelta(days=1)
+    )
+
+    result = await dispatch_pending_tasks(db)
+
+    await db.refresh(task)
+    assert task.status == "queued"
+    assert task.retry_count == 1
+    assert result["retried"] == 1
+
+
+async def test_retry_skipped_when_higher_rework_round_exists(db):
+    data = await _seed_failed(db)
+    task = data["task"]
+    await _backdate_task(db, task)
+    # 更高轮次任务即使是已关闭 MR（无合并结果），旧轮 failed 也不再重试
+    await _seed_sibling(
+        db, data, status="done", rework_round=1, error=MR_CLOSED_MARK, merged_at=None
+    )
+
+    await dispatch_pending_tasks(db)
+
+    await db.refresh(task)
+    assert task.status == "failed"
+    assert task.retry_count == 0
+    assert await _runner_tasks(db, task.id) == []
+
+
+async def test_retry_allowed_when_merged_result_precedes_task_creation(db):
+    data = await _seed_failed(db)
+    task = data["task"]
+    merged = utcnow() - timedelta(hours=2)
+    sibling = await _seed_sibling(db, data, status="done", merged_at=merged)
+    sibling.updated_at = merged
+    await db.commit()
+
+    result = await dispatch_pending_tasks(db)
+
+    await db.refresh(task)
+    assert task.status == "queued"
+    assert task.retry_count == 1
+    assert result["retried"] == 1
+
+
+async def test_retry_allowed_when_other_repo_merged(db):
+    data = await _seed_failed(db)
+    task = data["task"]
+    await _backdate_task(db, task)
+    other = System(
+        group_id=data["group"].id,
+        gitlab_project_id=uuid.uuid4().int % 10_000_000,
+        path=f"team/retry-other-{uuid.uuid4().hex[:8]}",
+        name="retry-other",
+        code_prefix="RTY",
+        default_branch="main",
+        mr_target_branch="main",
+    )
+    db.add(other)
+    await db.flush()
+    await _seed_sibling(db, data, status="done", merged_at=utcnow(), system_id=other.id)
+
+    result = await dispatch_pending_tasks(db)
+
+    await db.refresh(task)
+    assert task.status == "queued"
+    assert task.retry_count == 1
+    assert result["retried"] == 1
