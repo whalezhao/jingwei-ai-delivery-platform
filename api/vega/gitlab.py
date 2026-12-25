@@ -19,8 +19,11 @@ log = logging.getLogger(__name__)
 # 13.12 实测：与 Hermes 脚本一致的并发拐点
 _CONCURRENCY = 16
 _TIMEOUT = httpx.Timeout(30.0, connect=10.0)
-# GET 瞬时传输错误重试退避（3 次重试 / 共 4 次请求；写操作不重试避免重复副作用）
+# GET 瞬时传输错误重试退避（3 次重试 / 共 4 次请求；除 create_mr 外的写操作不重试）
 _GET_RETRY_DELAYS = (1.0, 2.0, 4.0)
+# 写操作（建 MR）只在传输层错误/超时/5xx 时退避重试；配合 create_mr 幂等兜底，
+# 即使上一次请求已在服务端建成功，重试拿到 409 也会查回已有 MR。
+_POST_RETRY_DELAYS = (1.0, 2.0, 4.0)
 
 
 @dataclass
@@ -46,6 +49,28 @@ class GitlabClient:
                 log.warning("gitlab GET %s failed (%s), retry in %ss", url, exc, delay)
                 await asyncio.sleep(delay)
         return await client.get(url, **kwargs)
+
+    async def _post(self, client: httpx.AsyncClient, url: str, **kwargs) -> httpx.Response:
+        """POST 写请求：传输层/超时/5xx 按 _POST_RETRY_DELAYS 退避重试；4xx 不重试。"""
+        for delay in _POST_RETRY_DELAYS:
+            try:
+                r = await client.post(url, **kwargs)
+            except httpx.TransportError as exc:
+                log.warning("gitlab POST %s failed (%s), retry in %ss", url, exc, delay)
+                await asyncio.sleep(delay)
+                continue
+            if r.status_code >= 500:
+                log.warning(
+                    "gitlab POST %s got HTTP %s, retry in %ss", url, r.status_code, delay
+                )
+                await asyncio.sleep(delay)
+                continue
+            return r
+        try:
+            return await client.post(url, **kwargs)
+        except httpx.TransportError as exc:
+            log.warning("gitlab POST %s failed (%s), giving up", url, exc)
+            raise
 
     async def whoami(self, client: httpx.AsyncClient) -> dict:
         """校验 token 归属：返回 {"id": 42, "username": ..., "name": ..., "email": ...}。"""
@@ -261,6 +286,32 @@ class GitlabClient:
         r.raise_for_status()
         return r.json()
 
+    async def find_open_mr(
+        self, client: httpx.AsyncClient, project_id: int, *, source_branch: str
+    ) -> dict | None:
+        """按 source_branch 查 open MR：创建前幂等复用，以及 POST 409 时兜底查回。"""
+        r = await self._get(
+            client,
+            f"{self.api}/projects/{project_id}/merge_requests",
+            params={"state": "opened", "source_branch": source_branch, "per_page": 100},
+            headers=self._headers(),
+        )
+        r.raise_for_status()
+        rows = r.json()
+        if not isinstance(rows, list):
+            return None
+        for mr in rows:
+            if not isinstance(mr, dict):
+                continue
+            state = mr.get("state")
+            if state and state != "opened":
+                continue
+            branch = mr.get("source_branch")
+            if branch and branch != source_branch:
+                continue
+            return mr
+        return None
+
     async def create_mr(
         self,
         client: httpx.AsyncClient,
@@ -273,6 +324,12 @@ class GitlabClient:
         assignee_usernames: list[str],
         labels: str = "ai-gen",
     ) -> dict:
+        # 幂等：同一 source_branch 已有 open MR（上一次成功但回调/派发重试）直接复用
+        existing = await self.find_open_mr(client, project_id, source_branch=source)
+        if existing:
+            log.info("gitlab create_mr reuse existing open MR !%s for %s", existing.get("iid"), source)
+            return existing
+
         # 13.12 CE 只能挂一个 assignee（多值实测只保留第一个），
         # 其余负责人在描述里 @ 到展示；真正的审核人通过 reviewer_ids 写入（才会触发 reviewer 通知）。
         user_ids = await self._user_ids(client, assignee_usernames)
@@ -290,7 +347,16 @@ class GitlabClient:
         if user_ids:
             payload["reviewer_ids"] = user_ids
         url = f"{self.api}/projects/{project_id}/merge_requests"
-        r = await client.post(url, json=payload, headers=self._headers())
+        r = await self._post(client, url, json=payload, headers=self._headers())
+        if r.status_code == 409:
+            existing = await self.find_open_mr(client, project_id, source_branch=source)
+            if existing:
+                log.info(
+                    "gitlab create_mr 409 -> reuse existing open MR !%s for %s",
+                    existing.get("iid"),
+                    source,
+                )
+                return existing
         if user_ids and r.status_code in (400, 422):
             # 极旧版本 / CE 限制不接受 reviewer_ids：降级重试，绝不让 MR 创建失败
             log.warning(
@@ -298,7 +364,16 @@ class GitlabClient:
                 user_ids, r.status_code, r.text[:300],
             )
             payload.pop("reviewer_ids", None)
-            r = await client.post(url, json=payload, headers=self._headers())
+            r = await self._post(client, url, json=payload, headers=self._headers())
+            if r.status_code == 409:
+                existing = await self.find_open_mr(client, project_id, source_branch=source)
+                if existing:
+                    log.info(
+                        "gitlab create_mr 409 -> reuse existing open MR !%s for %s",
+                        existing.get("iid"),
+                        source,
+                    )
+                    return existing
         r.raise_for_status()
         return r.json()
 
