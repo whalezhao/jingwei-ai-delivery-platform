@@ -30,6 +30,7 @@ import {
   showStageSlot,
   stageCards,
   stageCut,
+  splitFailedHistory,
   stageDeploy,
   stageLinks,
   stageReached,
@@ -1689,5 +1690,111 @@ test("单仓需求部署卡与连线保持原行为：顶层/系统 deploy 生�
       { kind: "stage", key: "deploy", state: "idle", cards: [] },
     ),
     [],
+  );
+});
+
+test("历史失败折叠：同仓同轮已合入时旧失败与取消收进汇总，只留合入卡", () => {
+  const tasks = [
+    makeTask(10, { status: "done", outcome: "merged", mr_iid: 94 }),
+    makeTask(11, { status: "failed", mr_iid: null, mr: null, error: "git fetch 失败" }),
+    makeTask(12, { status: "failed", mr_iid: null, mr: null, error: "超时" }),
+    makeTask(13, { status: "cancelled", mr_iid: null, mr: null }),
+    makeTask(14, { status: "failed", mr_iid: null, mr: null, error: "runner 重启" }),
+  ];
+  const r = makeReq(tasks);
+  const { active, folded } = splitFailedHistory(tasks, r, false);
+  assert.deepEqual(
+    active.map((t) => t.id),
+    [10],
+  );
+  assert.deepEqual(
+    folded.map((t) => t.id),
+    [11, 12, 14],
+  );
+});
+
+test("历史失败折叠：当前轮唯一失败仍是主卡，可继续处理", () => {
+  const tasks = [makeTask(11, { status: "failed", mr_iid: null, mr: null, error: "超时" })];
+  const r = makeReq(tasks);
+  const { active, folded } = splitFailedHistory(tasks, r, false);
+  assert.deepEqual(
+    active.map((t) => t.id),
+    [11],
+  );
+  assert.deepEqual(folded, []);
+});
+
+test("历史失败折叠：同轮多次失败无活跃任务时，只留最新一次在主卡", () => {
+  const tasks = [
+    makeTask(11, { status: "failed", mr_iid: null, mr: null, updated_at: "2026-12-22T01:00:00Z" }),
+    makeTask(12, { status: "failed", mr_iid: null, mr: null, updated_at: "2026-12-22T03:00:00Z" }),
+    makeTask(13, { status: "failed", mr_iid: null, mr: null, updated_at: "2026-12-22T02:00:00Z" }),
+  ];
+  const r = makeReq(tasks);
+  const { active, folded } = splitFailedHistory(tasks, r, false);
+  assert.deepEqual(
+    active.map((t) => t.id),
+    [12],
+  );
+  assert.deepEqual(
+    folded.map((t) => t.id),
+    [11, 13],
+  );
+});
+
+test("历史失败折叠：旧轮次行全部 failed 折进汇总，不再铺红卡", () => {
+  const tasks = [
+    makeTask(11, { status: "failed", mr_iid: null, mr: null }),
+    makeTask(12, { status: "mr_created" }),
+  ];
+  const r = makeReq(tasks);
+  const { active, folded } = splitFailedHistory(tasks, r, true);
+  assert.deepEqual(
+    active.map((t) => t.id),
+    [12],
+  );
+  assert.deepEqual(
+    folded.map((t) => t.id),
+    [11],
+  );
+});
+
+test("历史失败折叠：不同仓/不同返工轮互不折叠，活跃 sibling 会把失败挤进汇总", () => {
+  const s1 = makeSys(1);
+  const s2 = makeSys(2);
+  const r = makeReq([], { systems: [s1, s2] });
+  const crossRepo = [
+    makeTask(11, { status: "failed", system_id: 1, mr_iid: null, mr: null }),
+    makeTask(12, { status: "failed", system_id: 2, mr_iid: null, mr: null }),
+  ];
+  assert.deepEqual(
+    splitFailedHistory(crossRepo, r, false).active.map((t) => t.id),
+    [11, 12],
+  );
+  assert.deepEqual(splitFailedHistory(crossRepo, r, false).folded, []);
+
+  const crossRound = [
+    makeTask(11, { status: "failed", rework_round: 0, mr_iid: null, mr: null }),
+    makeTask(12, { status: "mr_created", rework_round: 1 }),
+  ];
+  const split = splitFailedHistory(crossRound, r, false);
+  assert.deepEqual(
+    split.active.map((t) => t.id),
+    [11, 12],
+  );
+  assert.deepEqual(split.folded, []);
+
+  const withActive = [
+    makeTask(11, { status: "failed", system_id: 1, mr_iid: null, mr: null }),
+    makeTask(12, { status: "running", system_id: 1, mr_iid: null, mr: null }),
+  ];
+  const s = splitFailedHistory(withActive, r, false);
+  assert.deepEqual(
+    s.active.map((t) => t.id),
+    [12],
+  );
+  assert.deepEqual(
+    s.folded.map((t) => t.id),
+    [11],
   );
 });

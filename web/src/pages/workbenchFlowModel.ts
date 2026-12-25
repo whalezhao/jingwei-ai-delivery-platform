@@ -934,6 +934,42 @@ export function historicalFlowTasks(r: Req, rowRound: number): Task[] {
   });
 }
 
+function isFailedTask(task: Task): boolean {
+  return task?.status === "failed" || task?.outcome === "failed";
+}
+
+/**
+ * 把历史失败任务从主流程卡片里拆出来（同仓同轮已有非失败任务/更晚尝试，或本身就在旧轮次行）。
+ * 当前轮唯一/最新的失败仍保留主卡，保证失败可见可处理；取消任务已由调用方过滤。
+ */
+export function splitFailedHistory(
+  tasks: Task[],
+  r: Req,
+  historical: boolean,
+): { active: Task[]; folded: Task[] } {
+  const list = asArray<Task>(tasks).filter((t) => !isCancelledTask(t));
+  if (!list.some(isFailedTask)) return { active: list, folded: [] };
+  const scopeOf = (t: Task) => `${taskSysId(t, r)}:${t.rework_round ?? 0}`;
+  const newerAttempt = (t: Task, o: Task) => {
+    const a = t.updated_at || "";
+    const b = o.updated_at || "";
+    return b > a || (b === a && (o.id ?? 0) > (t.id ?? 0));
+  };
+  const active = list.filter((t) => {
+    if (!isFailedTask(t)) return true;
+    if (historical) return false;
+    const scope = scopeOf(t);
+    return !list.some(
+      (o) =>
+        o.id !== t.id &&
+        scopeOf(o) === scope &&
+        (!isFailedTask(o) || newerAttempt(t, o)),
+    );
+  });
+  const folded = list.filter((t) => isFailedTask(t) && !active.includes(t));
+  return { active, folded };
+}
+
 /** 该轮次行是否已被后续轮次取代（仅存在返工时成立）。 */
 export function isOldRoundRow(rowRound: number, latestRound: number): boolean {
   return latestRound > 0 && rowRound < latestRound;

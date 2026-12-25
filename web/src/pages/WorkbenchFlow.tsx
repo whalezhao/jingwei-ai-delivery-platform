@@ -43,6 +43,7 @@ import {
   rowStageCards,
   rowSysStageCards,
   showStageSlot,
+  splitFailedHistory,
   stageCut,
   stageDeploy,
   stageReached,
@@ -232,6 +233,8 @@ type FlowCtx = {
   onOpenQa?: (r: Req) => void;
   /** 多仓部署阶段卡跳该系统部署页 */
   onOpenDeploy?: (sys: Sys) => void;
+  /** 展开/收起开发列里折叠的历史失败任务 */
+  onToggleFold?: (key: string) => void;
 };
 type LaneModel = {
   system: Sys;
@@ -244,6 +247,10 @@ type LaneModel = {
   expertPad?: string | null;
   /** 该仓不参与当前分叉阶段，只占一个同高槽位维持各列仓库子行对齐 */
   spacer?: boolean;
+  /** 被取代/旧轮次的历史失败任务：默认折叠成一行汇总，不占主流程红卡 */
+  foldedTasks?: Task[];
+  foldOpen?: boolean;
+  foldKey?: string;
 };
 type FlowStage = {
   kind: "stage";
@@ -272,6 +279,10 @@ type FlowStage = {
   lanePorts?: Record<number, number>;
   /** 历史/被取代轮次行：卡片仅作历史展示，不参与任何连线 */
   historical?: boolean;
+  /** 单仓开发列折叠的历史失败任务 */
+  foldedTasks?: Task[];
+  foldOpen?: boolean;
+  foldKey?: string;
 };
 type FlowDatum =
   | { kind: "req"; req: Req }
@@ -1235,6 +1246,55 @@ function ReworkCard({ req, round, ctx }: { req: Req; round: number; ctx: FlowCtx
   );
 }
 
+/** 历史失败折叠卡：默认一行汇总，展开后按红卡显示全部历史失败任务 */
+function FoldedHistoryCard({
+  tasks,
+  open,
+  onToggle,
+  r,
+  sys,
+  ctx,
+}: {
+  tasks: Task[];
+  open: boolean;
+  onToggle?: () => void;
+  r: Req;
+  sys?: Sys;
+  ctx: FlowCtx;
+}) {
+  const { t } = useTranslation();
+  const latest = [...tasks].sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""))[0];
+  return (
+    <div className="wb-fold">
+      <button
+        type="button"
+        className="wb-fold-toggle"
+        aria-expanded={open}
+        disabled={!onToggle}
+        onClick={onToggle}
+      >
+        <span className="wb-fold-title">{t("workbench.stage.failedHistory", { n: tasks.length })}</span>
+        {latest && (
+          <span className="wb-fold-sub" title={latest.error || latest.code}>
+            {latest.code}
+            {latest.title ? ` · ${latest.title}` : ""}
+          </span>
+        )}
+        <span className="wb-fold-action">
+          {open ? t("workbench.stage.hideHistory") : t("workbench.stage.showHistory")}
+        </span>
+      </button>
+      {open && (
+        <div className="wb-fold-list">
+          {tasks.map((task) => (
+            <TaskStageCard key={task.id} task={task} stage="dev" r={r} sys={sys} ctx={ctx} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** 节点内容：贴底排，专家卡在上、任务/阶段卡在下 */
 function NodeBody({ datum, ctx }: { datum: FlowDatum; ctx: FlowCtx }) {
   const { t } = useTranslation();
@@ -1259,7 +1319,11 @@ function NodeBody({ datum, ctx }: { datum: FlowDatum; ctx: FlowCtx }) {
     ));
   };
   if (Array.isArray(lanes)) {
-    const hiddenIdle = lanes.map((lane) => !lane.spacer && !showStageSlot(datum.key, lane.state, lane.cards));
+    const foldedOf = (lane: LaneModel) => (datum.key === "dev" ? lane.foldedTasks || [] : []);
+    const hiddenIdle = lanes.map(
+      (lane) =>
+        !lane.spacer && !showStageSlot(datum.key, lane.state, lane.cards) && !foldedOf(lane).length,
+    );
     const firstReal = lanes.findIndex((lane, li) => !lane.spacer && !hiddenIdle[li]);
     return (
       <div className={`wb-node multi ${state}`}>
@@ -1319,9 +1383,23 @@ function NodeBody({ datum, ctx }: { datum: FlowDatum; ctx: FlowCtx }) {
                       </i>
                     </>
                   )}
-                  {lane.cards.length ? (
+                  {lane.cards.length || foldedOf(lane).length ? (
                     <div className="wb-cards">
                       {cardSlots(lane.slots, lane.cards, datum.key, lane.system)}
+                      {foldedOf(lane).length > 0 && (
+                        <FoldedHistoryCard
+                          tasks={foldedOf(lane)}
+                          open={!!lane.foldOpen}
+                          onToggle={
+                            lane.foldKey && ctx.onToggleFold
+                              ? () => ctx.onToggleFold!(lane.foldKey!)
+                              : undefined
+                          }
+                          r={req}
+                          sys={lane.system}
+                          ctx={ctx}
+                        />
+                      )}
                     </div>
                   ) : (
                     <StageCard
@@ -1341,7 +1419,10 @@ function NodeBody({ datum, ctx }: { datum: FlowDatum; ctx: FlowCtx }) {
       </div>
     );
   }
-  if (!showStageSlot(datum.key, state, cards)) return <div className="wb-node" aria-hidden />;
+  const folded = datum.key === "dev" ? datum.foldedTasks || [] : [];
+  if (!showStageSlot(datum.key, state, cards) && !folded.length) {
+    return <div className="wb-node" aria-hidden />;
+  }
   return (
     <div className={`wb-node ${state}`}>
       {expert || (expertPad && cards.length > 0) ? (
@@ -1363,8 +1444,24 @@ function NodeBody({ datum, ctx }: { datum: FlowDatum; ctx: FlowCtx }) {
           </i>
         </>
       ) : null}
-      {cards.length ? (
-        <div className="wb-cards">{cardSlots(taskSlots, cards, datum.key)}</div>
+      {cards.length || folded.length ? (
+        <div className="wb-cards">
+          {cardSlots(taskSlots, cards, datum.key)}
+          {folded.length > 0 && (
+            <FoldedHistoryCard
+              tasks={folded}
+              open={!!datum.foldOpen}
+              onToggle={
+                datum.foldKey && ctx.onToggleFold
+                  ? () => ctx.onToggleFold!(datum.foldKey!)
+                  : undefined
+              }
+              r={req}
+              sys={reqSystems(req)[0]}
+              ctx={ctx}
+            />
+          )}
+        </div>
       ) : (
         <StageCard
           stage={datum.key}
@@ -1432,6 +1529,7 @@ function buildRows(
   projects: any[],
   agentNames: Record<string, string>,
   stageW: number,
+  expandedFolds?: ReadonlySet<string>,
 ): Draft[][] {
   return orderReqs(reqs).flatMap((r) => {
     const round = latestReworkRound(r);
@@ -1454,6 +1552,7 @@ function buildRows(
         historical: boolean,
       ): Draft[] => {
         const rowRound = reworkRound ?? 0;
+        const { active, folded } = splitFailedHistory(tasks, r, historical);
         const view = tasks === r.tasks ? r : { ...r, tasks };
         // 返工/历史行只画有本轮任务的仓，不留待开发空子行；无返工行隐藏定稿后的无改动仓
         const activeSystems = visibleSystems(view, tasks, historical || reworkRound !== null);
@@ -1493,17 +1592,26 @@ function buildRows(
                 };
               }
               const sysTasks = tasks.filter((t) => taskSysId(t, r) === sys.id);
-              const cards = rowSysStageCards(sysTasks, r, sys, rowRound, round)[n.key] || [];
+              const sysActive = active.filter((t) => taskSysId(t, r) === sys.id);
+              const sysFolded = folded.filter((t) => taskSysId(t, r) === sys.id);
+              const cards =
+                rowSysStageCards(sysActive, r, sys, rowRound, round)[n.key] || [];
               const laneState =
-                sysStages(view, sys, sysTasks).find((s) => s.key === n.key)?.state || "idle";
+                sysStages(view, sys, sysActive.length ? sysActive : sysTasks).find(
+                  (s) => s.key === n.key,
+                )?.state || "idle";
               const sysExpert = devExpert(sys);
+              const foldKey = `${rowKey}:${sys.id}:dev`;
               return {
                 system: sys,
                 cards,
                 state: laneState,
                 expert: n.key === "dev" ? sysExpert : null,
                 expertPad: n.key === "dev" ? null : sysExpert,
-                slots: sysTasks,
+                slots: sysActive,
+                foldedTasks: n.key === "dev" ? sysFolded : undefined,
+                foldOpen: expandedFolds?.has(foldKey),
+                foldKey: n.key === "dev" ? foldKey : undefined,
               };
             });
             out.push({
@@ -1574,9 +1682,11 @@ function buildRows(
       const devExpert = expertFor("dev");
       // 每轮只看本轮的任务：卡片数、阶段状态都按这一行自己的任务算
       const view = tasks === r.tasks ? r : { ...r, tasks };
-      const cardsByNode = rowStageCards(r, tasks, rowRound, round);
+      const { active, folded } = splitFailedHistory(tasks, r, historical);
+      const cardsByNode = rowStageCards(r, active, rowRound, round);
       const nodes = reqNodes(view);
       const cut = stageCut(view, tasks, nodes);
+      const foldKey = `${r.id}:${tag || "0"}:dev`;
       const out: Draft[] = [];
       nodes.forEach((n, i) => {
         // 返工行不画文档节点，方案列由返工卡代替（评审结论标在返工卡上）
@@ -1605,9 +1715,12 @@ function buildRows(
             state: n.state,
             cards: cardsByNode[n.key] || [],
             expert: expertFor(n.key),
-            taskSlots: tasks,
+            taskSlots: active,
             expertPad: n.key === "dev" ? null : devExpert,
             historical,
+            foldedTasks: n.key === "dev" ? folded : undefined,
+            foldOpen: expandedFolds?.has(foldKey),
+            foldKey: n.key === "dev" ? foldKey : undefined,
           },
         });
       });
@@ -2135,14 +2248,31 @@ export default function WorkbenchFlow({
   const builtRef = useRef<ReturnType<typeof layout> | null>(null);
   /** 上次适配时的画布尺寸与内容宽度；一致就不动相机，保住用户的缩放/平移 */
   const viewRef = useRef({ w: 0, h: 0, cw: 0 });
+  const [expandedFolds, setExpandedFolds] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleFold = useCallback((key: string) => {
+    setExpandedFolds((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
   const ctxRef = useRef<FlowCtx>({
     onOpenReq,
     onOpenTask,
     onOpenReqById,
     onOpenQa,
     onOpenDeploy,
+    onToggleFold: toggleFold,
   });
-  ctxRef.current = { onOpenReq, onOpenTask, onOpenReqById, onOpenQa, onOpenDeploy };
+  ctxRef.current = {
+    onOpenReq,
+    onOpenTask,
+    onOpenReqById,
+    onOpenQa,
+    onOpenDeploy,
+    onToggleFold: toggleFold,
+  };
   const [zoom, setZoom] = useState(1);
   const [hint, setHint] = useState(false);
   const zoomApi = useRef<{ by: (ratio: number) => void; reset: () => void }>({ by: () => {}, reset: () => {} });
@@ -2151,8 +2281,8 @@ export default function WorkbenchFlow({
 
   const stageW = stageWidth(availW);
   const rows = useMemo(
-    () => buildRows(safeReqs, safeProjects, safeAgentNames, stageW),
-    [safeReqs, safeProjects, safeAgentNames, stageW, i18n.language],
+    () => buildRows(safeReqs, safeProjects, safeAgentNames, stageW, expandedFolds),
+    [safeReqs, safeProjects, safeAgentNames, stageW, i18n.language, expandedFolds],
   );
   const [heights, setHeights] = useState<Record<string, number>>({});
   const [cardYs, setCardYs] = useState<

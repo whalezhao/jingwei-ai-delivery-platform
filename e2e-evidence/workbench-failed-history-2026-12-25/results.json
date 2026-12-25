@@ -1,0 +1,191 @@
+{
+  "generatedAt": "2026-12-25T01:37:30.565Z",
+  "base": "http://127.0.0.1:4193",
+  "foldedErrors": [],
+  "before": {
+    "folds": [
+      {
+        "title": "历史失败 4",
+        "sub": "TASK-12-14 · upload-copy 目标存储桶重试 4",
+        "action": "展开",
+        "expanded": "false",
+        "visibleCards": 0,
+        "visibleFailedCards": 0
+      },
+      {
+        "title": "历史失败 2",
+        "sub": "TASK-30-32 · 旧失败尝试 B",
+        "action": "展开",
+        "expanded": "false",
+        "visibleCards": 0,
+        "visibleFailedCards": 0
+      }
+    ],
+    "cards": [
+      {
+        "bad": false,
+        "text": "已上线12-20 10:00REQ-APP-012 · upload-copy 指定目标存储桶认领人 张三任务数 6 · 创建时间 12-20 10:00进需求"
+      },
+      {
+        "bad": false,
+        "text": "已定稿12-22 11:00工作台阶段卡片方案-v2.mdv2 · 定稿时间 12-22 11:00查看文档"
+      },
+      {
+        "bad": false,
+        "text": "已定稿12-22 12:00方案 v3 · 轻量定稿时间 12-22 12:00 · 评审轮次 1字数 1860查看方案"
+      },
+      {
+        "bad": false,
+        "text": "评审通过12-22 12:16轻量评审 v3送审 12-22 12:10 · 完成 12-22 12:16阻塞项 0 · 评审轮次 1查看完整报告"
+      },
+      {
+        "bad": false,
+        "text": "已完成12-21 14:02TASK-12-10 · upload-copy 指定目标存储桶分支 feature/upload-copy/task-10 · 专家 李四runner runner-01 · 耗时 4h 3"
+      },
+      {
+        "bad": false,
+        "text": "可批准12-21 18:06MR !94 · upload-copy 指定目标存储桶问题 1（阻塞 0 · 建议 1）已自动放行合并送审 12-21 15:00 · 完成 12-21 18:06打开 MR ↗"
+      },
+      {
+        "bad": false,
+        "text": "成功12-21 17:45verify耗时 2m 34s更新 12-21 17:45打开流水线 ↗"
+      },
+      {
+        "bad": false,
+        "text": "已合并12-21 18:06MR !94 → main合并 commit cccccccc合并时间 12-21 18:06打开 MR ↗"
+      },
+      {
+        "bad": false,
+        "text": "已部署12-23 16:36测试环境分支 main · commit aaaaaaaa部署时间 12-23 16:36结果 成功查看部署详情"
+      },
+      {
+        "bad": true,
+        "text": "有失败12-23 16:42测试环境通过率 92% · 失败 1 · 未跑 0执行时间 12-23 16:37 - 12-23 16:42查看QA详情"
+      },
+      {
+        "bad": false,
+        "text": "已定稿12-22 08:00REQ-APP-030 · 文件中心上传重试（当前轮失败可见）认领人 张三任务数 3 · 创建时间 12-22 08:00进需求"
+      },
+      {
+        "bad": false,
+        "text": "已定稿12-22 11:00工作台阶段卡片方案-v2.mdv2 · 定稿时间 12-22 11:00查看文档"
+      },
+      {
+        "bad": false,
+        "text": "已定稿12-22 12:00方案 v3 · 轻量定稿时间 12-22 12:00 · 评审轮次 1字数 1860查看方案"
+      },
+      {
+        "bad": false,
+        "text": "评审通过12-22 12:16轻量评审 v3送审 12-22 12:10 · 完成 12-22 12:16阻塞项 0 · 评审轮次 1查看完整报告"
+      },
+      {
+        "bad": true,
+        "text": "失败12-22 09:02TASK-30-33 · 最新失败尝试 C分支 feat/task-12-33 · 专家 李四runner runner-01 · 耗时 4h 28m协作 主 0 子 · 12 事件⚠ clau"
+      }
+    ]
+  },
+  "after": {
+    "folds": [
+      {
+        "title": "历史失败 4",
+        "sub": "TASK-12-14 · upload-copy 目标存储桶重试 4",
+        "action": "收起",
+        "expanded": "true",
+        "visibleCards": 4,
+        "visibleFailedCards": 4
+      },
+      {
+        "title": "历史失败 2",
+        "sub": "TASK-30-32 · 旧失败尝试 B",
+        "action": "展开",
+        "expanded": "false",
+        "visibleCards": 0,
+        "visibleFailedCards": 0
+      }
+    ],
+    "cards": [
+      {
+        "bad": false,
+        "text": "已上线12-20 10:00REQ-APP-012 · upload-copy 指定目标存储桶认领人 张三任务数 6 · 创建时间 12-20 10:00进需求"
+      },
+      {
+        "bad": false,
+        "text": "已定稿12-22 11:00工作台阶段卡片方案-v2.mdv2 · 定稿时间 12-22 11:00查看文档"
+      },
+      {
+        "bad": false,
+        "text": "已定稿12-22 12:00方案 v3 · 轻量定稿时间 12-22 12:00 · 评审轮次 1字数 1860查看方案"
+      },
+      {
+        "bad": false,
+        "text": "评审通过12-22 12:16轻量评审 v3送审 12-22 12:10 · 完成 12-22 12:16阻塞项 0 · 评审轮次 1查看完整报告"
+      },
+      {
+        "bad": false,
+        "text": "已完成12-21 14:02TASK-12-10 · upload-copy 指定目标存储桶分支 feature/upload-copy/task-10 · 专家 李四runner runner-01 · 耗时 4h 3"
+      },
+      {
+        "bad": true,
+        "text": "失败12-22 09:02TASK-12-11 · upload-copy 目标存储桶重试 1分支 feat/task-12-11 · 专家 李四runner runner-01 · 耗时 28m 0s协作 主 0 子 "
+      },
+      {
+        "bad": true,
+        "text": "失败12-22 09:02TASK-12-12 · upload-copy 目标存储桶重试 2分支 feat/task-12-12 · 专家 李四runner runner-01 · 耗时 2h 28m协作 主 0 子 "
+      },
+      {
+        "bad": true,
+        "text": "失败12-22 09:02TASK-12-13 · upload-copy 目标存储桶重试 3分支 feat/task-12-13 · 专家 李四runner runner-01 · 耗时 4h 28m协作 主 0 子 "
+      },
+      {
+        "bad": true,
+        "text": "失败12-22 09:02TASK-12-14 · upload-copy 目标存储桶重试 4分支 feat/task-12-14 · 专家 李四runner runner-01 · 耗时 6h 28m协作 主 0 子 "
+      },
+      {
+        "bad": false,
+        "text": "可批准12-21 18:06MR !94 · upload-copy 指定目标存储桶问题 1（阻塞 0 · 建议 1）已自动放行合并送审 12-21 15:00 · 完成 12-21 18:06打开 MR ↗"
+      },
+      {
+        "bad": false,
+        "text": "成功12-21 17:45verify耗时 2m 34s更新 12-21 17:45打开流水线 ↗"
+      },
+      {
+        "bad": false,
+        "text": "已合并12-21 18:06MR !94 → main合并 commit cccccccc合并时间 12-21 18:06打开 MR ↗"
+      },
+      {
+        "bad": false,
+        "text": "已部署12-23 16:36测试环境分支 main · commit aaaaaaaa部署时间 12-23 16:36结果 成功查看部署详情"
+      },
+      {
+        "bad": true,
+        "text": "有失败12-23 16:42测试环境通过率 92% · 失败 1 · 未跑 0执行时间 12-23 16:37 - 12-23 16:42查看QA详情"
+      },
+      {
+        "bad": false,
+        "text": "已定稿12-22 08:00REQ-APP-030 · 文件中心上传重试（当前轮失败可见）认领人 张三任务数 3 · 创建时间 12-22 08:00进需求"
+      },
+      {
+        "bad": false,
+        "text": "已定稿12-22 11:00工作台阶段卡片方案-v2.mdv2 · 定稿时间 12-22 11:00查看文档"
+      },
+      {
+        "bad": false,
+        "text": "已定稿12-22 12:00方案 v3 · 轻量定稿时间 12-22 12:00 · 评审轮次 1字数 1860查看方案"
+      },
+      {
+        "bad": false,
+        "text": "评审通过12-22 12:16轻量评审 v3送审 12-22 12:10 · 完成 12-22 12:16阻塞项 0 · 评审轮次 1查看完整报告"
+      },
+      {
+        "bad": true,
+        "text": "失败12-22 09:02TASK-30-33 · 最新失败尝试 C分支 feat/task-12-33 · 专家 李四runner runner-01 · 耗时 4h 28m协作 主 0 子 · 12 事件⚠ clau"
+      }
+    ]
+  },
+  "regression": {
+    "errors": [],
+    "folds": [],
+    "cardCount": 67,
+    "failedCardCount": 6
+  }
+}

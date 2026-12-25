@@ -491,6 +491,60 @@
   flex-direction: column;
   gap: 8px;
 }
+/* 被取代/旧轮次的历史失败：折叠成一行汇总，展开才显示红卡 */
+.wb-fold {
+  border: 1px dashed color-mix(in srgb, var(--danger) 45%, transparent);
+  border-radius: 8px;
+  background: rgba(194, 57, 52, 0.05);
+}
+.wb-fold-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wb-fold-toggle:disabled {
+  cursor: default;
+}
+.wb-fold-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 8px;
+}
+.wb-fold-title {
+  flex: 0 0 auto;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--danger-strong);
+}
+.wb-fold-sub {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.6875rem;
+  color: var(--muted);
+}
+.wb-fold-action {
+  flex: 0 0 auto;
+  font-size: 0.6875rem;
+  color: var(--accent);
+}
+.wb-fold-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 8px 8px;
+}
 /* 多仓需求：同一阶段节点内按仓库分子行，仓库徽标标清归属 */
 .wb-lanes {
   display: flex;

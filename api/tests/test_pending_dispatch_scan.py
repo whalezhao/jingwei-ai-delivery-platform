@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
@@ -18,6 +19,7 @@ from vega.models import (
     Requirement,
     RunnerTask,
     System,
+    utcnow,
 )
 
 NO_ACCOUNT_ERR = "该成员未绑定本研发组的 GitLab 账号"
@@ -143,7 +145,7 @@ async def test_bind_token_then_scan_enqueues_once(db):
     assert len(await _runner_tasks(db, task.id)) == 1
 
 
-@pytest.mark.parametrize("req_status", ["pool", "archived"])
+@pytest.mark.parametrize("req_status", ["pool", "archived", "online"])
 async def test_pool_and_archived_skipped(db, req_status):
     data = await _seed_pending(db, req_status=req_status, bind_account=True)
     task = data["task"]
@@ -228,3 +230,52 @@ async def test_single_task_exception_isolated(db, monkeypatch):
     assert bad["task"].status == "pending"
     assert good["task"].status == "queued"
     assert len(await _runner_tasks(db, good["task"].id)) == 1
+
+
+async def test_new_task_after_merged_sibling_still_dispatched(db):
+    """online 需求追加的新任务（创建晚于旧任务合并）仍应补派。"""
+    data = await _seed_pending(db, req_status="confirmed")
+    task = data["task"]
+    old = DevTask(
+        requirement_id=data["req"].id,
+        system_id=data["project"].id,
+        code=f"TASK-REQ-SCN-OLD-{uuid.uuid4().hex[:8]}",
+        title="旧已完成任务",
+        status="done",
+        creator_id=data["person"].id,
+        merged_at=utcnow() - timedelta(days=1),
+    )
+    db.add(old)
+    await db.flush()
+    old.updated_at = old.merged_at
+    await db.commit()
+
+    await dispatch_pending_tasks(db)
+
+    await db.refresh(task)
+    assert task.status == "queued"
+    assert len(await _runner_tasks(db, task.id)) == 1
+
+
+async def test_old_pending_task_blocked_by_merged_sibling(db):
+    data = await _seed_pending(db, req_status="confirmed")
+    task = data["task"]
+    task.created_at = utcnow() - timedelta(hours=1)
+    await db.commit()
+    sibling = DevTask(
+        requirement_id=data["req"].id,
+        system_id=data["project"].id,
+        code=f"TASK-REQ-SCN-MRG-{uuid.uuid4().hex[:8]}",
+        title="同仓已完成任务",
+        status="done",
+        creator_id=data["person"].id,
+        merged_at=utcnow(),
+    )
+    db.add(sibling)
+    await db.commit()
+
+    await dispatch_pending_tasks(db)
+
+    await db.refresh(task)
+    assert task.status == "pending"
+    assert await _runner_tasks(db, task.id) == []
