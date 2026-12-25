@@ -23,6 +23,14 @@
 - 调用 CRG 工具必须传 `repo_root=<该仓基线绝对路径>`（评审/开发在 worktree 里跑时主仓也要传；只有 cwd 本身就是基线仓时主仓才可省略）；每个关联仓都要查，不能只看主仓，评审的仓库清单会同时给出代码工作树路径与 CRG 基线路径，`repo_root` 取基线路径、不要填 worktree 路径。
 - 推荐路径：CRG 找入口/调用方 → LSP 跳符号 → Read 读当前工作区实现确认；不要在图谱结果上直接下结论或改代码。
 
+## 团队知识与技能（agent-memory）
+
+- 开发任务、方案/EGM 会话的系统提示里出现 `<knowledge_tools>`、`<skill_tools>` 或 `<tdai_memory_tools>` 块时，严格按块里给的资源 url、`x-tdai-service-id` / `x-conversation-id` 等请求头和 curl 模板用 Bash 调用：
+  - 设计背景、业务意图、团队规范/用法（「为什么这么设计」「应该怎么用」）→ 先查 wiki（`<knowledge_tools>` 块：按块里资源 url 和 `x-tdai-service-id` 头用 `curl` 调 `tools/list`、`tools/call`）。
+  - 团队技能、最佳实践、操作手册 → 按 `<skill_tools>` 块的 curl 模板查 `skill-bridge`（如 `skill_search`、`skill_view`）。
+  - 历史决策、跨会话记忆 → 按 `<tdai_memory_tools>` 块的 curl 模板查 `memory-bridge`。
+- 不要猜地址、换 host 试探；块里没有说明的地址不要调。没有这些块时按常规开发/评审流程工作，不要自行探测 agent-memory。代码评审任务按评审提示词执行（评审不调用 skill-bridge）。
+
 ## 事实优先级
 
 - 源码高于一切索引；图谱、LSP 索引、wiki、记忆都可能过期。

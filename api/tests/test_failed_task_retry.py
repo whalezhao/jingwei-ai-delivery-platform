@@ -131,7 +131,31 @@ def test_error_classification():
     assert not is_retryable_dev_error("claude 执行完但分支上没有新提交")
     assert not is_retryable_dev_error("基线 main 已前进，自动 rebase 出现冲突，本次改动未推送")
     assert not is_retryable_dev_error("MR 创建失败：403 Forbidden")
+    assert not is_retryable_dev_error("MR 创建失败：Client error '409 Conflict' for url 'http://gl/api'")
+    assert not is_retryable_dev_error("MR 创建失败：409 Conflict")
+    assert is_retryable_dev_error("MR 创建失败：All connection attempts failed")
+    assert is_retryable_dev_error("MR 创建失败：ReadTimeout('timed out')")
+    assert is_retryable_dev_error("MR 创建失败：ConnectTimeout")
+    assert is_retryable_dev_error(
+        "MR 创建失败：Server error '502 Bad Gateway' for url 'http://gl/api'"
+    )
+    assert is_retryable_dev_error("MR 创建失败：503 Service Unavailable")
     assert not is_retryable_dev_error(None)
+
+
+async def test_retryable_mr_create_network_failure_retried(db):
+    data = await _seed_failed(
+        db, error="MR 创建失败：All connection attempts failed"
+    )
+    task = data["task"]
+
+    result = await dispatch_pending_tasks(db)
+
+    await db.refresh(task)
+    assert task.status == "queued"
+    assert task.retry_count == 1
+    assert len(await _runner_tasks(db, task.id)) == 1
+    assert result["retried"] == 1
 
 
 async def test_retryable_failure_retried_and_succeeds(db):

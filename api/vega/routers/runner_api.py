@@ -1262,12 +1262,14 @@ async def _finish_dev_task(db: AsyncSession, task: RunnerTask, body: TaskResultI
                 db, gl, client, req, project, dev, mr.get("iid")
             )
     except Exception as e:  # noqa: BLE001
+        # httpx 超时异常 str(e) 可能为空：补异常类名，既便于排查也让自动重试能识别瞬时故障
+        mr_err = str(e) or e.__class__.__name__
         dev.status = "failed"
-        dev.error = f"MR 创建失败：{e}"
+        dev.error = f"MR 创建失败：{mr_err}"
         await notify(
             db,
             group,
-            f"❌ 任务 {dev.code} 的 MR 创建失败：{e}",
+            f"❌ 任务 {dev.code} 的 MR 创建失败：{mr_err}",
             reason="mr_failed",
             mention=merge_mentions(creator, *owners),
         )

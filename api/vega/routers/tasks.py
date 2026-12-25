@@ -324,6 +324,14 @@ GIT_RULES = """## Git 门禁（必须遵守）
 """
 
 
+DEV_AM_RULE = """## 团队知识与技能（agent-memory）
+- 系统提示里有 `<knowledge_tools>` 块时：严格按块里给的资源 url 和 `x-tdai-service-id` 头用 `curl` 调 `tools/list`、`tools/call` 查 wiki/设计知识；不要猜地址、换 host 试探。设计背景、业务意图、团队规范/用法（「为什么这么设计」「应该怎么用」）先查 wiki。
+- 系统提示里有 `<skill_tools>` 块时：严格按块里给的地址、请求头和 curl 模板调用 `skill-bridge`（如 `skill_search`、`skill_view`）查询/加载团队技能与最佳实践。
+- 系统提示里有 `<tdai_memory_tools>` 块时：严格按块里给的地址、请求头和 curl 模板调用 `memory-bridge` 查询历史记忆与决策。
+- 没有这些块时只影响 wiki/技能/记忆查询，不影响正常开发；不要自行探测或假设 agent-memory 地址。
+"""
+
+
 def _contract_section(plan_md: str | None) -> str:
     """从定稿方案里截出「## 接口契约」一节，任务提示词单独摆出来。
 
@@ -481,6 +489,7 @@ async def enqueue_dev_task(
     prompt = f"""你是开发工程师，负责实现以下开发任务。
 
 {GIT_RULES}
+{DEV_AM_RULE}
 ## 任务
 任务编号：{task.code}
 任务：{task.title or req.title}
@@ -562,6 +571,20 @@ async def dispatch_task(
         raise HTTPException(400, f"任务状态 {task.status} 不可派发")
     if task.creator_id != me.id and not me.is_admin:
         raise HTTPException(403, "只有下发人可派发")
+
+    if task.status == "failed" and task.mr_iid:
+        # 已有 MR 的失败任务再次派发：直接恢复 mr_created，不再跑 runner 重复建 MR
+        task.status = "mr_created"
+        task.error = None
+        task.dispatch_error = None
+        task.retry_count = 0
+        await db.commit()
+        log.info(
+            "dev task %s already has MR !%s, restored to mr_created on redispatch",
+            task.code,
+            task.mr_iid,
+        )
+        return {"ok": True, "branch": task.branch, "reused_mr_iid": task.mr_iid}
 
     req = await db.get(Requirement, task.requirement_id)
     project = await db.get(System, task.system_id or req.system_id)

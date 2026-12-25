@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -878,6 +879,22 @@ _RETRYABLE_HINTS = (
     "connection refused",
     "connection reset",
     "connection timed out",
+    "connection error",
+    "all connection attempts failed",
+    "network is unreachable",
+    "no route to host",
+    "name or service not known",
+    "getaddrinfo failed",
+    "temporary failure in name resolution",
+    "server disconnected",
+    "remote disconnected",
+    "broken pipe",
+    "readerror",
+    "writeerror",
+    "connecterror",
+    "readtimeout",
+    "pooltimeout",
+    "server error",
     "operation timed out",
     "timed out",
     "timeout",
@@ -892,7 +909,6 @@ _RETRYABLE_HINTS = (
     "rpc failed",
     "early eof",
     "remote end hung up",
-    "temporary failure in name resolution",
     "ssl",
     "tls",
     "无权限",
@@ -910,8 +926,29 @@ _NON_RETRYABLE_HINTS = (
     "claude -p 退出码",
     "claude 执行完但分支上没有新提交",
     "自动 rebase 出现冲突",
-    "mr 创建失败",
     "研发组 gitlab 配置缺失",
+)
+# 建 MR 的 4xx 是确定性失败（权限/参数/冲突），SQL 预筛也直接排除；
+# 网络/超时/5xx 仍走自动重试（is_retryable_dev_error 内单独判定）。
+_SQL_NON_RETRYABLE_HINTS = (
+    *_NON_RETRYABLE_HINTS,
+    "mr 创建失败：4",
+    "mr 创建失败：client error",
+)
+_MR_CREATE_FAIL_MARK = "mr 创建失败"
+_MR_CREATE_DETERMINISTIC_HINTS = (
+    "client error",
+    "bad request",
+    "unauthorized",
+    "forbidden",
+    "not found",
+    "conflict",
+    "unprocessable",
+    "method not allowed",
+)
+_HTTP_STATUS_RE = re.compile(
+    r"(?:client error|server error|http(?: error)?)\s*['\"]?:?\s*(\d{3})\b"
+    r"|[:：]\s*(\d{3})\b"
 )
 
 
@@ -964,10 +1001,21 @@ def _dispatch_guard_conds() -> tuple:
 
 
 def is_retryable_dev_error(error: str | None) -> bool:
-    """失败原因是否属于可自动重试的临时故障（git fetch/clone、权限、网络、超时、runner 重启中断）。"""
+    """失败原因是否属于可自动重试的临时故障（git fetch/clone、权限、网络、超时、runner 重启中断）。
+
+    建 MR 失败单独判定：网络/超时/5xx 是瞬时故障可重试；4xx（权限/参数/冲突）确定性失败不重试。
+    """
     if not error:
         return False
     low = error.lower()
+    if _MR_CREATE_FAIL_MARK in low:
+        m = _HTTP_STATUS_RE.search(low)
+        if m:
+            code = m.group(1) or m.group(2)
+            return code.startswith("5")
+        if any(h in low for h in _MR_CREATE_DETERMINISTIC_HINTS):
+            return False
+        return any(h in low for h in _RETRYABLE_HINTS)
     if any(h in low for h in _NON_RETRYABLE_HINTS):
         return False
     return any(h in low for h in _RETRYABLE_HINTS)
@@ -1089,7 +1137,7 @@ async def dispatch_pending_tasks(db: AsyncSession) -> dict:
             skipped += 1
 
     retry_hints = or_(*(DevTask.error.ilike(f"%{h}%") for h in _RETRYABLE_HINTS))
-    non_retry_hints = or_(*(DevTask.error.ilike(f"%{h}%") for h in _NON_RETRYABLE_HINTS))
+    non_retry_hints = or_(*(DevTask.error.ilike(f"%{h}%") for h in _SQL_NON_RETRYABLE_HINTS))
     base_cutoff = utcnow() - timedelta(minutes=FAILED_RETRY_BASE_MINUTES)
     retry_ids = list(
         (
