@@ -532,6 +532,42 @@ async def test_list_nodes_naive_heartbeat(admin_client, db):
     assert row["status"] == "offline"
 
 
+async def test_list_nodes_running_by_type(admin_client, db):
+    """GET /api/runner-nodes 按任务类型汇总运行中的 Claude 进程（running_by_type）。"""
+    from vega.models import RunnerNode, RunnerTask, utcnow
+
+    node = RunnerNode(name="cloud-a", token_hash="x", status="online", last_heartbeat=utcnow())
+    idle = RunnerNode(name="cloud-idle", token_hash="x", status="online", last_heartbeat=utcnow())
+    db.add_all([node, idle])
+    await db.flush()
+    db.add_all(
+        [
+            RunnerTask(type="plan_turn", payload={}, status="running", runner_id=node.id),
+            RunnerTask(type="dev_task", payload={}, status="claimed", runner_id=node.id),
+            RunnerTask(type="mr_review", payload={}, status="running", runner_id=node.id),
+            RunnerTask(type="egm_review", payload={}, status="claimed", runner_id=node.id),
+            # 非运行态不计入
+            RunnerTask(type="dev_task", payload={}, status="done", runner_id=node.id),
+            RunnerTask(type="dev_task", payload={}, status="queued", runner_id=node.id),
+        ]
+    )
+    await db.commit()
+
+    r = await admin_client.get("/api/runner-nodes")
+    assert r.status_code == 200, r.text
+    rows = {n["name"]: n for n in r.json()}
+    row = rows["cloud-a"]
+    assert row["running_tasks"] == 4
+    assert row["running_by_type"] == {
+        "dev_task": 1,
+        "egm_review": 1,
+        "mr_review": 1,
+        "plan_turn": 1,
+    }
+    assert rows["cloud-idle"]["running_tasks"] == 0
+    assert rows["cloud-idle"]["running_by_type"] == {}
+
+
 async def test_run_claude_parses_huge_single_line(tmp_path, monkeypatch):
     """Read 图片的工具结果是单行超长 base64：默认 64KiB 行上限会 ValueError 打断整轮。"""
     import sys

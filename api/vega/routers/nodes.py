@@ -31,16 +31,17 @@ def _out(n: RunnerNode) -> dict:
 
 @router.get("", response_model=list[NodeOut])
 async def list_nodes(db: AsyncSession = Depends(get_db), admin: Person = Depends(require_admin)) -> list[NodeOut]:
-    # claimed/running = 该节点正在跑的 claude 进程数（每任务一个子进程）
-    counts = dict(
-        (
-            await db.execute(
-                select(RunnerTask.runner_id, func.count())
-                .where(RunnerTask.status.in_(("claimed", "running")))
-                .group_by(RunnerTask.runner_id)
-            )
-        ).all()
-    )
+    # claimed/running = 该云服务器正在跑的 claude 进程数（每任务一个子进程），按任务类型分桶
+    by_type: dict[int, dict[str, int]] = {}
+    for runner_id, task_type, cnt in (
+        await db.execute(
+            select(RunnerTask.runner_id, RunnerTask.type, func.count())
+            .where(RunnerTask.status.in_(("claimed", "running")))
+            .group_by(RunnerTask.runner_id, RunnerTask.type)
+        )
+    ).all():
+        if runner_id is not None:
+            by_type.setdefault(runner_id, {})[task_type] = cnt
     rows = (await db.scalars(select(RunnerNode).order_by(RunnerNode.id))).all()
     now = utcnow()
     out = []
@@ -53,7 +54,8 @@ async def list_nodes(db: AsyncSession = Depends(get_db), admin: Person = Depends
                 hb = hb.replace(tzinfo=timezone.utc)
             if (now - hb).total_seconds() > HEARTBEAT_OFFLINE_S:
                 n.status = "offline"
-        out.append({**_out(n), "running_tasks": counts.get(n.id, 0)})
+        types = dict(sorted(by_type.get(n.id, {}).items()))
+        out.append({**_out(n), "running_tasks": sum(types.values()), "running_by_type": types})
     await db.commit()
     return out
 
@@ -63,7 +65,7 @@ async def create_node(
     body: NodeCreateIn, db: AsyncSession = Depends(get_db), admin: Person = Depends(require_admin)
 ) -> dict:
     if await db.scalar(select(RunnerNode).where(RunnerNode.name == body.name)):
-        raise HTTPException(400, "同名节点已存在")
+        raise HTTPException(400, "同名云服务器已存在")
     token = secrets.token_hex(24)
     node = RunnerNode(name=body.name, token_hash=hashlib.sha256(token.encode()).hexdigest())
     db.add(node)
@@ -78,7 +80,7 @@ async def delete_node(
 ) -> dict:
     node = await db.get(RunnerNode, node_id)
     if not node:
-        raise HTTPException(404, "节点不存在")
+        raise HTTPException(404, "云服务器不存在")
     # 节点删了，粘在它上面的引用必须一起解绑：sticky 路由只认原节点，
     # 否则会话消息永远卡在 queued（requeue_dead 也只认还存在的节点）。
     # claude 会话存在节点本机，节点没了会话也没了——session id 一并作废，

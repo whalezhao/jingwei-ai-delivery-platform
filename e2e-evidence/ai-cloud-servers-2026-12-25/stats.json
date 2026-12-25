@@ -1,0 +1,146 @@
+{
+  "webBase": "http://127.0.0.1:4182",
+  "apiBase": "http://127.0.0.1:8199",
+  "errors": [],
+  "zh": {
+    "title": "AI 云服务器",
+    "desc": "AI 云服务器由平台托管，用于执行 Claude 任务：平台把方案、开发、评审任务调度到在线服务器上，每个任务启动一个 Claude 进程。可部署任意多台；新建服务器会一次性发放 token，关闭后无法再查",
+    "overview": [
+      {
+        "label": "在线服务器",
+        "value": "3 / 4"
+      },
+      {
+        "label": "运行中 Claude 进程",
+        "value": "7"
+      },
+      {
+        "label": "空闲服务器",
+        "value": "1"
+      }
+    ],
+    "headers": [
+      "服务器",
+      "状态",
+      "Claude 进程",
+      "最近心跳",
+      "操作",
+      ""
+    ],
+    "rows": [
+      [
+        "ai-cloud-1",
+        "在线",
+        "运行中 6 个方案 1开发 2评审 2其他 1",
+        "12-25 09:44",
+        "",
+        ""
+      ],
+      [
+        "ai-cloud-2",
+        "在线",
+        "运行中 1 个开发 1",
+        "12-25 09:44",
+        "",
+        ""
+      ],
+      [
+        "ai-cloud-3",
+        "在线",
+        "—",
+        "12-25 09:44",
+        "",
+        ""
+      ],
+      [
+        "ai-cloud-4",
+        "离线",
+        "运行中 2 个开发 2",
+        "12-25 09:34",
+        "",
+        ""
+      ]
+    ]
+  },
+  "modalTexts": [
+    "admin经纬AI研发交付平台",
+    "admin",
+    "经纬AI研发交付平台",
+    "个人设置退出登录",
+    "个人设置",
+    "退出登录",
+    "10",
+    "20•",
+    "•",
+    "50",
+    "100",
+    "新建云服务器云服务器名称取消保存",
+    "新建云服务器",
+    "云服务器名称",
+    "云服务器名称",
+    "云服务器名称",
+    "取消保存",
+    "取消",
+    "保存"
+  ],
+  "en": {
+    "title": "AI Cloud Servers",
+    "desc": "AI cloud servers are platform-managed machines that run Claude tasks: the platform schedules plan, development and review tasks onto online servers, with one Claude process per task. Deploy as many as you like. A new server's token is shown once and cannot be retrieved again.",
+    "overview": [
+      {
+        "label": "Online servers",
+        "value": "3 / 4"
+      },
+      {
+        "label": "Running Claude processes",
+        "value": "7"
+      },
+      {
+        "label": "Idle servers",
+        "value": "1"
+      }
+    ],
+    "headers": [
+      "Server",
+      "Status",
+      "Claude processes",
+      "Last heartbeat",
+      "Actions",
+      ""
+    ],
+    "rows": [
+      [
+        "ai-cloud-1",
+        "Online",
+        "6 runningPlan 1Dev 2Review 2Other 1",
+        "12-25 09:44",
+        "",
+        ""
+      ],
+      [
+        "ai-cloud-2",
+        "Online",
+        "1 runningDev 1",
+        "12-25 09:44",
+        "",
+        ""
+      ],
+      [
+        "ai-cloud-3",
+        "Online",
+        "—",
+        "12-25 09:44",
+        "",
+        ""
+      ],
+      [
+        "ai-cloud-4",
+        "Offline",
+        "2 runningDev 2",
+        "12-25 09:34",
+        "",
+        ""
+      ]
+    ]
+  }
+}
