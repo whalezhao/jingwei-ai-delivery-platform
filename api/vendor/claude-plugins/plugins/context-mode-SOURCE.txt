@@ -1,4 +1,4 @@
-context-mode 2.2.23 — vendored from npm package context-mode (author: Mert Koseoglu)
+context-mode 2.2.25 — vendored from npm package context-mode (author: Mert Koseoglu)
 License: Elastic-2.0 (see LICENSE); upstream https://github.com/mksglu/context-mode
 Files kept: .claude-plugin/plugin.json, hooks/claude-code.json, hook.mjs, server.mjs,
 run.mjs, search.mjs, cli.mjs, skills/, package.json, LICENSE, README.md.

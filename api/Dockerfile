@@ -46,7 +46,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
       pandoc poppler-utils qpdf tesseract-ocr tesseract-ocr-eng \
       libreoffice-writer libreoffice-calc libreoffice-impress fonts-dejavu-core fonts-liberation
 # python 镜像里没有 node：直接搬 node:24 的二进制与 npm，避免再叠一层发行版差异
-# context-mode 2.2.23 依赖 node:sqlite，要求 Node >=24.15.0，不能用 node:22
+# context-mode 2.2.25 依赖 node:sqlite，要求 Node >=24.15.0，不能用 node:22
 COPY --from=node:24-bookworm-slim /usr/local/bin/node /usr/local/bin/node
 COPY --from=node:24-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
 # jdtls 的 latest 快照要求 Java 25（bookworm 只有 17），且 spotless 需要 jdk.compiler：
@@ -57,7 +57,7 @@ RUN --mount=type=cache,target=/root/.npm \
     ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
  && ln -sf /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
  && npm config set registry ${NPM_REGISTRY} \
- && npm install -g @anthropic-ai/claude-code@2.1.351 @ast-grep/cli typescript typescript-language-server pyright \
+ && npm install -g @anthropic-ai/claude-code@2.1.358 @ast-grep/cli typescript typescript-language-server pyright \
       docx pptxgenjs react-icons react react-dom sharp pnpm@10.4.1 \
       billion-context@0.1.219
 RUN --mount=type=cache,target=/root/.cache/uv \
