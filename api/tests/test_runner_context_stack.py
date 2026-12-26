@@ -270,7 +270,7 @@ def test_sync_rtk_hook_no_source_or_bad_json_is_safe(monkeypatch, tmp_path):
 
 
 def _fake_installed(cfg: Path, tmp_path: Path) -> Path:
-    install = tmp_path / "cache" / "vega-plugins" / "context-mode" / "2.2.23"
+    install = tmp_path / "cache" / "vega-plugins" / "context-mode" / "2.2.25"
     install.mkdir(parents=True, exist_ok=True)
     (install / "server.mjs").write_text("// server\n", encoding="utf-8")
     (cfg / "plugins").mkdir(parents=True, exist_ok=True)
