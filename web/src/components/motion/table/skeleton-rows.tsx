@@ -22,7 +22,7 @@ export function SkeletonRows<T>({
         <tr key={r} style={{ height: rowHeight }} className="border-border/60 border-b">
           {selectable ? <td /> : null}
           {columns.map((column) => (
-            <td key={column.key} className={cn("px-4", alignText(column.align))}>
+            <td key={column.key} className={cn("px-3", alignText(column.align))}>
               <div
                 className={cn(
                   "h-3 animate-pulse rounded-full bg-muted",

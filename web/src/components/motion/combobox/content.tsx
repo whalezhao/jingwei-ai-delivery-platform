@@ -53,6 +53,7 @@ export function ComboboxContent({
     context.triggerRef,
     measureRef,
     portalReady,
+    context.open,
   );
 
   useEffect(() => setPortalReady(true), []);

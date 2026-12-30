@@ -490,12 +490,91 @@
 }
 .td-shell {
   display: flex;
+  flex: 1 1 0%;
+  min-height: 0;
   gap: 16px;
-  align-items: flex-start;
+  align-items: stretch;
 }
 .td-main {
-  flex: 1;
+  flex: 1 1 0%;
   min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* 左栏头部信息固定，方案/需求文档区占满剩余高度，由两张文档卡各自内部滚动 */
+.td-main > .page-card:first-child {
+  flex-shrink: 0;
+}
+.td-main > .td-docs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* 只显式声明第一行轨道：没有「同需求任务」第二行时不产生多余的行高与行间距 */
+  grid-template-rows: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  flex: 1 1 0%;
+  min-height: 0;
+  margin-top: 12px;
+  align-items: stretch;
+}
+/* 只有一张文档卡时跨满两列 */
+.td-main > .td-docs > .td-doc:only-child {
+  grid-column: 1 / -1;
+}
+.td-main .td-doc {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  margin-top: 0;
+}
+.td-main .td-doc.td-full {
+  grid-column: 1 / -1;
+}
+.td-main .td-doc h4 {
+  flex-shrink: 0;
+  margin: 4px 0 6px;
+}
+.td-doc-sub {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+  margin-bottom: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.td-doc-body {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 4px;
+}
+.td-main .td-full {
+  flex: 0 0 auto;
+  max-height: 160px;
+  overflow-y: auto;
+}
+@media (max-width: 1023px) {
+  .td-shell {
+    flex-direction: column;
+    flex: 0 0 auto;
+  }
+  .rc-dock.td-dock {
+    position: relative;
+    width: 100%;
+    height: 60vh;
+    max-height: none;
+    flex-basis: auto;
+  }
+  .td-main > .td-docs {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+  }
+  .td-main .td-doc {
+    max-height: 65vh;
+  }
 }
 .rc-dock {
   /* AI 栏固定占内容区 1/3，随窗口等比伸缩 */
@@ -512,6 +591,14 @@
   border: 1px solid var(--line);
   border-radius: 12px;
   overflow: hidden;
+}
+/* 任务详情：右栏占满与左栏一致的一屏高度，不再受 max-height 与 sticky 的叠加影响 */
+.td-shell > .rc-dock.td-dock {
+  position: relative;
+  top: auto;
+  height: auto;
+  max-height: none;
+  align-self: stretch;
 }
 /* 需求对话：页面本身不滚动，右栏直接由 flex 拉满剩余高度 */
 .req-page .rc-dock {
@@ -546,8 +633,15 @@
   min-height: 0;
   max-height: none;
   overflow-y: auto;
+  overflow-x: hidden;
   /* 思考链去掉了卡片外框后不再自带内边距，留白由滚动容器统一给 */
   padding: 10px 12px 12px;
+}
+.rc-dock > .sess-tree {
+  flex-shrink: 0;
+  max-height: 38%;
+  overflow-y: auto;
+  margin: 8px 12px 0;
 }
 
 
@@ -683,6 +777,23 @@
   flex: 1 0 320px;
   min-height: 320px;
   max-height: none;
+}
+/* 桌面并排布局：预览卡弹性收缩（内部预览体自滚），测试卡限高自滚，外层文档栏不再出第二条滚动条 */
+@media (min-width: 1101px) {
+  .rc-dock.rc-docdock {
+    overflow-y: hidden;
+  }
+  .rc-dock.rc-docdock .rc-files {
+    flex-shrink: 0;
+  }
+  .rc-docdock .rc-preview {
+    flex: 1 1 240px;
+    min-height: 180px;
+  }
+  .rc-docdock .rc-qa-card {
+    max-height: 34%;
+    overflow-y: auto;
+  }
 }
 /* 测试卡固定在右下角，预览吃掉剩余高度 */
 .rc-docdock .rc-qa-card {

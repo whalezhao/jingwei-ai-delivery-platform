@@ -437,7 +437,7 @@ export default function Systems() {
     {
       title: t("systems.colSystem"),
       dataIndex: "path",
-      width: 160,
+      width: 140,
       sortable: true,
       render: (v) => <span className="font-mono text-[0.75rem]">{v}</span>,
     },

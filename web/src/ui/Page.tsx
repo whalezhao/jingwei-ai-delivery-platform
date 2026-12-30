@@ -9,6 +9,7 @@ export default function Page({
   actions,
   headerClassName,
   className,
+  fit = false,
   children,
 }: {
   title: ReactNode;
@@ -18,11 +19,15 @@ export default function Page({
   headerClassName?: string;
   /** 追加到 section 上（例如让整页在壳层滚动区里撑满高度）。 */
   className?: string;
+  /**
+   * 一屏模式：页面本身不随内容撑出壳层滚动条，内部面板各自 flex 分配剩余高度并独立滚动。
+   * 适合左右分栏（如任务详情）或单表/双表并排（如槽位池）。
+   */
+  fit?: boolean;
   children?: ReactNode;
 }) {
   const { i18n } = useTranslation();
-  const titleText =
-    typeof title === "string" || typeof title === "number" ? String(title) : "";
+  const titleText = typeof title === "string" || typeof title === "number" ? String(title) : "";
 
   useEffect(() => {
     if (!titleText) return;
@@ -30,10 +35,18 @@ export default function Page({
   }, [titleText, i18n, i18n.language]);
 
   return (
-    <section className={cn("px-4 py-4 sm:px-6 sm:py-5", className)}>
+    <section
+      className={cn(
+        "px-4 py-4 sm:px-6 sm:py-5",
+        fit &&
+          "flex min-h-0 flex-1 flex-col overflow-hidden max-lg:overflow-visible max-lg:[flex:none]",
+        className,
+      )}
+    >
       <header
         className={cn(
-          "mb-4 flex flex-wrap items-end justify-between gap-3",
+          "flex flex-wrap items-end justify-between gap-3",
+          fit ? "mb-3 shrink-0" : "mb-4",
           headerClassName,
         )}
       >
@@ -48,7 +61,9 @@ export default function Page({
           ) : null}
         </div>
         {actions ? (
-          <div data-print-hide="" className="flex shrink-0 items-center gap-2">{actions}</div>
+          <div data-print-hide="" className="flex shrink-0 items-center gap-2">
+            {actions}
+          </div>
         ) : null}
       </header>
       {children}

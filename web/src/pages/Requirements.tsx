@@ -366,14 +366,13 @@ export default function Requirements() {
     {
       title: t("requirements.colCode"),
       dataIndex: "code",
-      width: 160,
       sortable: true,
       render: (v) => <span className="font-mono text-[0.75rem]">{v}</span>,
     },
     {
       title: t("requirements.colType"),
       dataIndex: "req_type",
-      width: 76,
+      width: 72,
       sortable: true,
       render: (v) => {
         const pair = TYPE[v];
@@ -383,8 +382,6 @@ export default function Requirements() {
     {
       title: t("requirements.colTitle"),
       dataIndex: "title",
-      // 定宽列总和已超过窄屏容器，不声明宽度会被压到 64px
-      width: 180,
       sortable: true,
       render: (v, r) =>
         r.can_open ? (
@@ -396,7 +393,6 @@ export default function Requirements() {
     {
       title: t("requirements.colProject"),
       dataIndex: "system_name",
-      width: 120,
       sortable: true,
       // 多仓：主系统 + 「+N」，悬停展开全部仓
       render: (_, r) => {
@@ -429,13 +425,13 @@ export default function Requirements() {
     },
     {
       title: t("qa.req.colTest"),
-      width: 112,
+      width: 68,
       render: (_, r) => <TestCell s={tests[r.id]} />,
     },
     {
       title: t("requirements.colIter"),
       dataIndex: "iteration_status",
-      width: 84,
+      width: 104,
       sortable: true,
       render: (v) => {
         const pair = ITER[v];
@@ -445,7 +441,7 @@ export default function Requirements() {
     {
       title: t("requirements.colTag"),
       dataIndex: "tags",
-      width: 96,
+      width: 90,
       // 定高行放不下内联标签编辑器：这里只做摘要，点开弹窗编辑
       render: (v: string[] | undefined, r) =>
         !r.can_open ? (
@@ -467,7 +463,7 @@ export default function Requirements() {
     {
       title: t("requirements.colClaimant"),
       dataIndex: "claimant_name",
-      width: 88,
+      width: 80,
       render: (v, r) =>
         v ? (
           <span className="truncate">{v}</span>
@@ -482,7 +478,8 @@ export default function Requirements() {
     },
     {
       title: t("requirements.colActions"),
-      width: 128,
+      // 「继续讨论 / 编辑 / 删除」三按钮 + 左右内边距约 145px，给 164px 避免被 truncate 裁掉
+      width: 152,
       render: (_, r) => (
         <div className="flex items-center gap-2 text-[0.75rem]">
           {r.can_claim ? (

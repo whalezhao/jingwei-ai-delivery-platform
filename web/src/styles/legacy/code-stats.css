@@ -177,4 +177,15 @@
 }
 
 
+
+.cs-stat-compact {
+  padding: 8px 14px 7px;
+}
+.cs-stat-compact b {
+  font-size: 1.25rem;
+}
+/* 代码统计小卡内排行/趋势的纵向内边距压缩，保证一屏放得下 */
+.cs-trend svg {
+  max-height: 170px;
+}
 }

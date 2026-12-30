@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, isAdmin } from "../api";
-import DataTable, { type DataTableColumn } from "../ui/DataTable";
+import MiniTable from "../ui/MiniTable";
 import SearchSelect from "../ui/SearchSelect";
 import { toast } from "../ui/toast";
 import InlineError from "../ui/InlineError";
@@ -9,6 +9,7 @@ import EmptyState from "../ui/EmptyState";
 import { Button } from "../components/motion/button/index";
 import { Tooltip } from "../components/motion/tooltip";
 import { Tabs, TabsList, TabsTrigger } from "../components/motion/tabs";
+import type { TableColumn } from "../components/motion/table";
 import { fillDays, normalizeStats, range, type Day, type Row, type Stats } from "./codeStatsModel";
 
 /**
@@ -162,11 +163,11 @@ function RankBars({
       value: Number.isFinite(it.value) ? Number(it.value) : 0,
     }));
   if (!rows.length) {
-    return <div className="py-5 text-center text-sm text-muted-foreground">{emptyText}</div>;
+    return <div className="flex flex-1 items-center justify-center py-4 text-sm text-muted-foreground">{emptyText}</div>;
   }
   const max = Math.max(1, ...rows.map((i) => i.value));
   return (
-    <div className={wide ? "cs-bars cs-bars-wide" : "cs-bars"}>
+    <div className={(wide ? "cs-bars cs-bars-wide" : "cs-bars") + " min-h-0 flex-1 overflow-y-auto pr-1"}>
       {rows.map((it, i) => {
         const unitText = unit ?? t("codeStats.unitCommits", { count: it.value });
         return (
@@ -198,28 +199,38 @@ function RankBars({
   );
 }
 
-function Section({ title, hint, children }: { title: string; hint?: ReactNode; children: ReactNode }) {
+function Section({
+  title,
+  hint,
+  children,
+  className,
+}: {
+  title: string;
+  hint?: ReactNode;
+  children: ReactNode;
+  className?: string;
+}) {
   return (
-    <div className="page-card" style={{ marginBottom: 14 }}>
-      <div className="cs-sec-head">
+    <section className={`flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-card ${className || ""}`}>
+      <div className="cs-sec-head shrink-0 px-4 pt-2.5 pb-2 mb-0">
         <h4>{title}</h4>
         {hint && <span>{hint}</span>}
       </div>
-      {children}
-    </div>
+      <div className="flex min-h-0 flex-1 flex-col px-4 pb-3">{children}</div>
+    </section>
   );
 }
 
 export default function CodeStats({ groupId, projectId }: { groupId?: number; projectId?: number }) {
   const { t, i18n } = useTranslation();
   const loc = i18n.resolvedLanguage?.startsWith("zh") ? "zh-CN" : "en-US";
-  const num = (title: string, key: keyof Row): DataTableColumn<any> => ({
-    title,
-    dataIndex: key,
+  const num = (header: string, key: keyof Row): TableColumn<any> => ({
+    key: String(key),
+    header,
     align: "right" as const,
-    width: 110,
-    render: (n: number) => {
-      const v = Number(n);
+    width: "96px",
+    cell: (r: any) => {
+      const v = Number(r[key]);
       return (Number.isFinite(v) ? v : 0).toLocaleString(loc);
     },
   });
@@ -330,8 +341,8 @@ export default function CodeStats({ groupId, projectId }: { groupId?: number; pr
       ];
 
   return (
-    <div>
-      <div className="wb-bar">
+    <div className="flex min-h-0 flex-1 flex-col max-xl:[flex:none]">
+      <div className="wb-bar shrink-0 mb-2.5">
         <Tabs value={kind} onValueChange={setKind} variant="segment">
           <TabsList>
             <TabsTrigger value="today">{t("codeStats.rangeToday")}</TabsTrigger>
@@ -354,7 +365,7 @@ export default function CodeStats({ groupId, projectId }: { groupId?: number; pr
           </Button>
         )}
         {data && (
-          <span className="text-[0.75rem] text-muted-foreground">
+          <span className="truncate text-[0.75rem] text-muted-foreground">
             {data.start} ~ {data.end}
             {(data.totals?.commits ?? 0) === 0 && t("codeStats.noDataHint")}
           </span>
@@ -363,50 +374,52 @@ export default function CodeStats({ groupId, projectId }: { groupId?: number; pr
 
       {peopleError ? (
         <InlineError
-          className="mb-3"
+          className="mb-3 shrink-0"
           message={peopleError}
           onRetry={() => setPeopleTick((n) => n + 1)}
         />
       ) : null}
       {error ? (
         <InlineError
-          className="mb-3"
+          className="mb-3 shrink-0"
           message={error}
           onRetry={() => setTick((n) => n + 1)}
         />
       ) : null}
 
-      <div className="wb-stats" style={{ gridTemplateColumns: `repeat(${cards.length}, 1fr)` }}>
+      <div className="wb-stats shrink-0 mb-2.5" style={{ gridTemplateColumns: `repeat(${cards.length}, 1fr)` }}>
         {cards.map(([label, value, tone]) => (
-          <div className={`wb-stat ${tone}`} key={label}>
+          <div className={`wb-stat cs-stat-compact ${tone}`} key={label}>
             <b>{value}</b>
             <span>{label}</span>
           </div>
         ))}
       </div>
 
-      <Section
-        title={t("codeStats.trend")}
-        hint={t("codeStats.trendHint", { start: data?.start || "", end: data?.end || "", peak })}
-      >
-        <TrendChart days={days} />
-      </Section>
-
-      {personId ? (
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-12 max-xl:[flex:none]">
         <Section
-          title={t("codeStats.personProjects")}
-          hint={t("codeStats.projectCountHint", { n: data?.systems?.length || 0 })}
+          title={t("codeStats.trend")}
+          hint={t("codeStats.trendHint", { start: data?.start || "", end: data?.end || "", peak })}
+          className="xl:col-span-5"
         >
-          <RankBars
-            wide
-            emptyText={t("codeStats.noCommits")}
-            items={(Array.isArray(data?.systems) ? data!.systems : []).map((p) => ({ label: String(p.path ?? ""), value: p.commits }))}
-          />
+          <TrendChart days={days} />
         </Section>
-      ) : (
-        <>
-          <div className="cs-grid2">
-            <Section title={t("codeStats.rank")} hint={t("codeStats.rankHint")}>
+
+        {personId ? (
+          <Section
+            title={t("codeStats.personProjects")}
+            hint={t("codeStats.projectCountHint", { n: data?.systems?.length || 0 })}
+            className="xl:col-span-7"
+          >
+            <RankBars
+              wide
+              emptyText={t("codeStats.noCommits")}
+              items={(Array.isArray(data?.systems) ? data!.systems : []).map((p) => ({ label: String(p.path ?? ""), value: p.commits }))}
+            />
+          </Section>
+        ) : (
+          <>
+            <Section title={t("codeStats.rank")} hint={t("codeStats.rankHint")} className="xl:col-span-3">
               <RankBars
                 medal
                 emptyText={t("codeStats.noCommits")}
@@ -417,7 +430,7 @@ export default function CodeStats({ groupId, projectId }: { groupId?: number; pr
                   }))}
               />
             </Section>
-            <Section title={t("codeStats.addedRank")} hint={t("codeStats.addedRankHint")}>
+            <Section title={t("codeStats.addedRank")} hint={t("codeStats.addedRankHint")} className="xl:col-span-4">
               <RankBars
                 medal
                 emptyText={t("codeStats.noCommits")}
@@ -432,52 +445,36 @@ export default function CodeStats({ groupId, projectId }: { groupId?: number; pr
                   }))}
               />
             </Section>
-          </div>
-          <Section
-            title={t("codeStats.distribution")}
-            hint={t("codeStats.distributionHint", { n: data?.systems?.length || 0 })}
-          >
-            <RankBars
-              wide
-              medal
-              emptyText={t("codeStats.noCommits")}
-              items={(Array.isArray(data?.systems) ? data!.systems : []).map((p) => ({ label: String(p.path ?? ""), value: p.commits }))}
-            />
-          </Section>
-        </>
-      )}
+          </>
+        )}
 
-      {!personId && (
-        <Section title={t("codeStats.hotFiles")} hint={t("codeStats.hotFilesHint")}>
-          <DataTable
+        <Section
+          title={t("codeStats.hotFiles")}
+          hint={t("codeStats.hotFilesHint")}
+          className="xl:col-span-5"
+        >
+          <MiniTable
+            maxRows={5}
             rowKey={(r: any) => `${r.system_id}:${r.path}`}
             loading={loading}
-            dataSource={Array.isArray(data?.hot_files) ? data.hot_files : []}
-            className="rounded-none border-0 bg-transparent"
-            emptyText={
-              <EmptyState title={t("common.noData")} description={t("codeStats.noCommits")} />
-            }
+            data={Array.isArray(data?.hot_files) ? data.hot_files : []}
+            emptyText={<EmptyState title={t("common.noData")} description={t("codeStats.noCommits")} />}
             columns={[
               {
-                title: t("codeStats.colFile"),
-                dataIndex: "path",
-                render: (v: string) => <span className="truncate">{v}</span>,
+                key: "path",
+                header: t("codeStats.colFile"),
+                cell: (r: any) => <span className="block truncate">{r.path}</span>,
               },
               {
-                title: t("codeStats.colProject"),
-                dataIndex: "system",
-                render: (v: string) => <span className="truncate">{v}</span>,
-              },
-              {
-                title: t("codeStats.colChanges"),
-                dataIndex: "commits",
-                width: 150,
-                render: (n: number) => (
+                key: "commits",
+                header: t("codeStats.colChanges"),
+                width: "110px",
+                cell: (r: any) => (
                   <span className="cs-inline">
                     <span className="cs-bar-track">
-                      <i className="cs-bar-fill" style={{ width: `${(n / hotMax) * 100}%` }} />
+                      <i className="cs-bar-fill" style={{ width: `${(r.commits / hotMax) * 100}%` }} />
                     </span>
-                    {n}
+                    {r.commits}
                   </span>
                 ),
               },
@@ -486,25 +483,36 @@ export default function CodeStats({ groupId, projectId }: { groupId?: number; pr
             ]}
           />
         </Section>
-      )}
 
-      <Section title={t("codeStats.dailyDetail")} hint={t("codeStats.dailyHint")}>
-        <DataTable<Day>
-          rowKey="date"
-          loading={loading}
-          dataSource={Array.isArray(data?.daily) ? data.daily : []}
-          className="rounded-none border-0 bg-transparent"
-          emptyText={
-            <EmptyState title={t("common.noData")} description={t("codeStats.emptyRange")} />
-          }
-          columns={[
-            { title: t("codeStats.colDate"), dataIndex: "date" },
-            num(t("codeStats.colCommits"), "commits"),
-            num(t("codeStats.colAdditions"), "additions"),
-            num(t("codeStats.colDeletions"), "deletions"),
-          ]}
-        />
-      </Section>
+        <Section title={t("codeStats.dailyDetail")} hint={t("codeStats.dailyHint")} className="xl:col-span-4">
+          <MiniTable<Day>
+            maxRows={5}
+            rowKey="date"
+            loading={loading}
+            data={Array.isArray(data?.daily) ? data.daily : []}
+            emptyText={<EmptyState title={t("common.noData")} description={t("codeStats.emptyRange")} />}
+            columns={[
+              { key: "date", header: t("codeStats.colDate"), cell: (r: Day) => r.date },
+              num(t("codeStats.colCommits"), "commits"),
+              num(t("codeStats.colAdditions"), "additions"),
+              num(t("codeStats.colDeletions"), "deletions"),
+            ]}
+          />
+        </Section>
+
+        <Section
+          title={t("codeStats.distribution")}
+          hint={t("codeStats.distributionHint", { n: data?.systems?.length || 0 })}
+          className="xl:col-span-3"
+        >
+          <RankBars
+            wide
+            medal
+            emptyText={t("codeStats.noCommits")}
+            items={(Array.isArray(data?.systems) ? data!.systems : []).map((p) => ({ label: String(p.path ?? ""), value: p.commits }))}
+          />
+        </Section>
+      </div>
     </div>
   );
 }

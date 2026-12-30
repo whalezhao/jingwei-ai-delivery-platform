@@ -83,6 +83,16 @@
 
 
 @layer components {
+/* MiniTable 紧凑单元格内边距：避免小卡片里短表头（如「执行次数」）被省略号截断 */
+@layer components {
+  .mini-table td,
+  .mini-table thead button,
+  .mini-table thead th > div {
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+  }
+}
+
 /* 弹层锁滚动：同时冻结壳层内滚动区（body overflow 由 scrollLock 设置） */
 html[data-scroll-locked] [data-app-scroll] {
   overflow: hidden !important;

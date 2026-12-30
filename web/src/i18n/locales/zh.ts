@@ -865,12 +865,12 @@ export const zh = {
     qaOwner: "测试负责人",
     qaOwnerTooltip:
       "该系统测试执行开始/结束时在研发组 octo 群 @ 的人；不配则不通知",
-    auditPrefixes: "AI 审计前缀（MR 改动命中才触发 CRG 初审；留空 = 不审）",
-    auditPrefixesTooltip: "前缀匹配规则：多个前缀用分号隔开，如 api/; src/core/；* = 匹配全部文件",
-    auditPlaceholder: "api/; src/core/ 或 *",
-    autoApprove: "自动放行前缀（初审可批准 + CI 绿 + 全部改动命中才自动合并；留空 = 不放行）",
+    auditPrefixes: "AI 审计前缀",
+    auditPrefixesTooltip: "MR 改动命中才触发 CRG 初审（留空 = 不审）。多个前缀用分号隔开，如 api/; src/core/；* = 匹配全部文件",
+    auditPlaceholder: "api/; src/core/ or *",
+    autoApprove: "自动放行前缀",
     autoApproveTooltip:
-      "前缀匹配规则：多个前缀用分号隔开；fail-closed，改动文件只要有一个不命中就不会自动合并；* = 全部文件",
+      "初审通过 + CI 绿 + 全部改动命中才自动合并（留空 = 不放行）。多个前缀用分号隔开；fail-closed — 任一文件不匹配即不放行；* = 匹配全部文件",
     amTeam: "agent-memory 团队（系统级绑定，用于 AI 开发任务 / MR 评审 / 项目级 EGM 等）",
     amTeamTooltip:
       "展开实时拉取团队列表；留空回退研发组配置；需求/方案对话不读取此配置，需在对话输入框显式选择",

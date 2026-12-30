@@ -263,6 +263,7 @@ export function Table<T>({
     >
       <div
         ref={scrollRef}
+        data-table-scroll=""
         onScroll={handleScroll}
         className="overflow-auto"
         style={{ height }}
@@ -323,7 +324,7 @@ export function Table<T>({
             {sortedRows.length === 0 ? (
               loading ? (
                 <SkeletonRows
-                  count={Math.max(1, Math.ceil(height / rowHeight))}
+                  count={Math.max(1, Math.ceil((typeof height === "number" ? height : 440) / rowHeight))}
                   columns={orderedColumns}
                   selectable={selectable}
                   rowHeight={rowHeight}
@@ -332,7 +333,7 @@ export function Table<T>({
                 <tr>
                   <td
                     colSpan={leadColumns + 1}
-                    className="p-10 text-center text-muted-foreground"
+                    className="px-4 py-4 text-center text-muted-foreground"
                   >
                     {emptyState}
                   </td>
@@ -402,7 +403,7 @@ export function Table<T>({
                         <td
                           key={column.key}
                           className={cn(
-                            "truncate px-4 text-foreground",
+                            "truncate px-3 text-foreground",
                             alignText(column.align),
                           )}
                         >

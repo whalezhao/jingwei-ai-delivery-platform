@@ -701,7 +701,7 @@ function Shell() {
         <div
           ref={scrollRef}
           data-app-scroll=""
-          className="flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]"
+          className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden"
         >
           <ErrorBoundary key={loc.pathname}>
             <Suspense fallback={<RouteFallback />}>

@@ -612,6 +612,7 @@ export function PopoverContent({ children, className }: PopoverContentProps) {
     triggerRef,
     measureRef,
     portalReady,
+    open,
   );
 
   useEffect(() => setPortalReady(true), []);

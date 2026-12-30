@@ -162,14 +162,13 @@ export default function Tasks() {
     {
       title: t("tasks.colCode"),
       dataIndex: "code",
-      width: 144,
+      width: 136,
       sortable: true,
       render: (v, r) => openOrTell(r, `/tasks/${r.id}`, v, "font-mono text-[0.75rem] text-primary"),
     },
     {
       title: t("tasks.colTitle"),
       dataIndex: "title",
-      width: 252,
       sortable: true,
       sortValue: (r) => r.scope || r.title || "",
       render: (v, r) => <span className="truncate">{r.scope || v || "—"}</span>,
@@ -183,7 +182,7 @@ export default function Tasks() {
     {
       title: `${t("tasks.colSystem")} / ${t("tasks.colRunner")}`,
       dataIndex: "system_name",
-      width: 140,
+      width: 124,
       sortable: true,
       render: (v, r) => (
         <span className="flex min-w-0 flex-col">
@@ -195,7 +194,7 @@ export default function Tasks() {
     {
       title: t("common.status"),
       dataIndex: "status",
-      width: 112,
+      width: 100,
       sortable: true,
       render: (v, r) => {
         const pair = STATUS[v];
@@ -220,7 +219,7 @@ export default function Tasks() {
     {
       title: `${t("tasks.colBranch")} / MR`,
       dataIndex: "branch",
-      width: 140,
+      width: 124,
       sortable: true,
       render: (v, r) => (
         <span className="flex min-w-0 flex-col">
@@ -247,7 +246,7 @@ export default function Tasks() {
     {
       title: t("tasks.colError"),
       dataIndex: "error",
-      width: 96,
+      width: 84,
       render: (v) =>
         v ? (
           <span className="truncate text-[0.75rem] text-destructive" title={v}>
@@ -260,7 +259,7 @@ export default function Tasks() {
     {
       title: t("tasks.colCreated"),
       dataIndex: "created_at",
-      width: 112,
+      width: 100,
       sortable: true,
       render: (v) =>
         v ? (
@@ -273,7 +272,7 @@ export default function Tasks() {
     },
     {
       title: t("common.actions"),
-      width: 136,
+      width: 124,
       render: (_, r) => (
         <span className="flex items-center gap-2">
           {openOrTell(r, `/tasks/${r.id}`, t("tasks.detail"), "text-primary")}

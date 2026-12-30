@@ -871,13 +871,13 @@ export const en = {
     qaOwner: "QA owners",
     qaOwnerTooltip:
       "Mentioned in the R&D group's Octo chat when this system's test run starts and finishes; leave empty to disable",
-    auditPrefixes: "AI audit prefixes (CRG pre-review runs only when changed files match; blank = no audit)",
+    auditPrefixes: "AI audit prefixes",
     auditPrefixesTooltip:
-      "Prefix matching: separate multiple prefixes with semicolons, e.g. api/; src/core/; * = all files",
+      "CRG pre-review runs only when changed files match (blank = no audit). Separate prefixes with semicolons, e.g. api/; src/core/; * = all files",
     auditPlaceholder: "api/; src/core/ or *",
-    autoApprove: "Auto-release prefixes (auto-merge only when pre-review approves + CI green + all changed files match; blank = never)",
+    autoApprove: "Auto-release prefixes",
     autoApproveTooltip:
-      "Prefix matching: separate multiple prefixes with semicolons; fail-closed — one unmatched file blocks auto-merge; * = all files",
+      "Auto-merge only when pre-review approves, CI is green, and all changed files match (blank = never). Separate prefixes with semicolons; fail-closed — one unmatched file blocks auto-merge; * = all files",
     amTeam: "agent-memory team (system-level binding for AI dev tasks, MR review, project-level EGM, etc.)",
     amTeamTooltip:
       "Expands to fetch teams live; blank falls back to the R&D group config; requirement/plan chat does not use it — pick explicitly in the chat composer",

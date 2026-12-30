@@ -1,18 +1,13 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Table, useRootFontSize, type SortState, type TableColumn } from "../components/motion/table";
-import { Pagination } from "../components/motion/pagination";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "../components/motion/popover";
+  Table,
+  useRootFontSize,
+  type SortState,
+  type TableColumn,
+} from "../components/motion/table";
+import { Pagination } from "../components/motion/pagination";
+import { Popover, PopoverContent, PopoverTrigger } from "../components/motion/popover";
 import { cn } from "@/lib/utils";
 
 export interface DataTableColumn<T> {
@@ -114,10 +109,7 @@ export default function DataTable<T extends object>({
     const target = rawTarget as HTMLElement | null;
     if (!target) return hideTip();
     // 单元格里的控件自己带标签，别再弹一层
-    if (
-      target.closest("button,a,input,select,textarea,[role='combobox']")
-    )
-      return hideTip();
+    if (target.closest("button,a,input,select,textarea,[role='combobox']")) return hideTip();
     const td = target.closest("td") as HTMLElement | null;
     if (!td) return hideTip();
     if (td === tipCell.current) return;
@@ -148,6 +140,7 @@ export default function DataTable<T extends object>({
   const currentPageSize = serverPagination?.pageSize ?? pageSize;
   const total = serverPagination?.total ?? dataSource.length;
   const totalPages = Math.max(1, Math.ceil(total / currentPageSize));
+  const visibleRowCount = Math.max(0, Math.min(currentPageSize, total - (currentPage - 1) * currentPageSize));
   useEffect(() => {
     if (!isServer && page > totalPages) setPage(totalPages);
   }, [isServer, page, totalPages]);
@@ -183,21 +176,57 @@ export default function DataTable<T extends object>({
         window.removeEventListener("resize", measure);
       };
     }
+    let raf = 0;
     const measure = () => {
-      const top = rootRef.current?.getBoundingClientRect().top ?? 0;
-      setHeight(Math.max(260, Math.round(window.innerHeight - top - 92)));
+      const root = rootRef.current;
+      // 非激活 Tab 面板处于 display:none，getBoundingClientRect 全为 0，此时跳过测量避免把表撑成视口高度
+      if (!root || root.getClientRects().length === 0) return;
+      const top = root.getBoundingClientRect().top;
+      const scroller = root.closest<HTMLElement>("[data-app-scroll]");
+      // 底部可用边界 = min(壳层滚动区底边, 窗口底) 再扣除各级祖先元素的内边距/边框/底部 margin，
+      // 这样卡片带 p-4、Tab 面板带 mb-3 等场景都不会被表体往下顶出 10~20px 的外层滚动条
+      let bottomLimit = Math.min(
+        scroller ? scroller.getBoundingClientRect().bottom : window.innerHeight,
+        window.innerHeight,
+      );
+      let node: HTMLElement | null = root;
+      while (node) {
+        const cs = getComputedStyle(node);
+        bottomLimit -=
+          (parseFloat(cs.paddingBottom) || 0) +
+          (parseFloat(cs.borderBottomWidth) || 0) +
+          (parseFloat(cs.marginBottom) || 0);
+        node = node.parentElement;
+      }
+      bottomLimit -= 8;
+      const footer = footerRef.current?.getBoundingClientRect().height ?? 44;
+      const availHeight = Math.max(180, Math.round(bottomLimit - top - footer - 2));
+      // 行数少时高度贴合内容，避免 1~2 行数据下面留出一大块空白；行数多时撑满可视区并在表内滚动
+      const naturalHeight = Math.ceil(resolvedRowHeight + 1 + visibleRowCount * resolvedRowHeight) + 2;
+      setHeight(Math.min(availHeight, Math.max(180, naturalHeight)));
+    };
+    const scheduleMeasure = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(measure);
     };
     measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, [fill]);
+    const scroller = rootRef.current?.closest<HTMLElement>("[data-app-scroll]");
+    const observer = new ResizeObserver(scheduleMeasure);
+    if (scroller) observer.observe(scroller);
+    if (footerRef.current) observer.observe(footerRef.current);
+    window.addEventListener("resize", scheduleMeasure);
+    return () => {
+      cancelAnimationFrame(raf);
+      observer.disconnect();
+      window.removeEventListener("resize", scheduleMeasure);
+    };
+  }, [fill, visibleRowCount, resolvedRowHeight]);
 
   // 排序必须在切页之前：先对全量排序，再按当前页切片；服务端分页对当前页排序并透传排序状态。
   const sortedSource = useMemo(() => {
     if (!sort) return dataSource;
     const target = columns.findIndex(
-      (column, i) =>
-        (column.key ?? String(column.dataIndex ?? i)) === sort.key,
+      (column, i) => (column.key ?? String(column.dataIndex ?? i)) === sort.key,
     );
     if (target < 0) return dataSource;
     const column = columns[target];
@@ -221,18 +250,12 @@ export default function DataTable<T extends object>({
   }, [dataSource, columns, sort]);
 
   const pageRows = useMemo(
-    () =>
-      isServer
-        ? sortedSource
-        : sortedSource.slice((page - 1) * pageSize, page * pageSize),
+    () => (isServer ? sortedSource : sortedSource.slice((page - 1) * pageSize, page * pageSize)),
     [isServer, sortedSource, page, pageSize],
   );
 
   // 渲染函数需要行号；对象引用在列表里唯一，用它建索引。
-  const indexOf = useMemo(
-    () => new Map(dataSource.map((row, i) => [row, i])),
-    [dataSource],
-  );
+  const indexOf = useMemo(() => new Map(dataSource.map((row, i) => [row, i])), [dataSource]);
 
   const tableColumns: TableColumn<T>[] = useMemo(
     () =>
@@ -366,10 +389,7 @@ export default function DataTable<T extends object>({
                     onClick={() => {
                       setPageSize(size);
                       try {
-                        window.localStorage.setItem(
-                          PAGE_SIZE_STORAGE_KEY,
-                          String(size),
-                        );
+                        window.localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(size));
                       } catch {
                         // 存储不可用不影响本次切换
                       }
@@ -378,15 +398,11 @@ export default function DataTable<T extends object>({
                     }}
                     className={cn(
                       "flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors hover:bg-muted",
-                      size === pageSize
-                        ? "text-foreground"
-                        : "text-muted-foreground",
+                      size === pageSize ? "text-foreground" : "text-muted-foreground",
                     )}
                   >
                     {size}
-                    {size === pageSize ? (
-                      <span className="text-primary">•</span>
-                    ) : null}
+                    {size === pageSize ? <span className="text-primary">•</span> : null}
                   </button>
                 ))}
               </PopoverContent>

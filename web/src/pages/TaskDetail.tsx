@@ -365,6 +365,7 @@ export default function TaskDetail() {
 
   return (
     <Page
+      fit
       title={t("taskDetail.titleWithCode", { code: task.code })}
       desc={
         <span>
@@ -445,7 +446,7 @@ export default function TaskDetail() {
             {final_plan && final_plan.version > 0 ? t("taskDetail.version", { version: final_plan.version }) : ""}
           </h4>
           {final_plan ? (
-            <div className="md-body td-evt-wrap">
+            <div className="td-doc-body md-body">
               <Suspense fallback={null}>
                 <MarkdownBody>{final_plan.content}</MarkdownBody>
               </Suspense>
@@ -459,20 +460,18 @@ export default function TaskDetail() {
           <h4>{t("taskDetail.finalDoc")}</h4>
           {final_doc ? (
             <>
-              <div style={{ fontSize: "0.75rem", color: "var(--muted)", marginBottom: 6 }}>
+              <div className="td-doc-sub">
                 🎯 {final_doc.filename}（v{final_doc.version}）
               </div>
-              <div className="td-evt-wrap">
+              <div className="td-doc-body">
                 <DocPreview reqId={req.id} doc={final_doc} />
               </div>
             </>
           ) : (
-            <>
+            <div className="td-doc-body md-body">
               <span className="muted text-xs">{t("taskDetail.noDoc")}</span>
-              <div className="md-body td-evt-wrap" style={{ marginTop: 6 }}>
-                {req.description || t("taskDetail.noDescription")}
-              </div>
-            </>
+              <div style={{ marginTop: 6 }}>{req.description || t("taskDetail.noDescription")}</div>
+            </div>
           )}
         </div>
 
@@ -499,7 +498,7 @@ export default function TaskDetail() {
 
       </div>
 
-      <aside className="rc-dock">
+      <aside className="rc-dock td-dock">
           <div className="rc-dock-head">
             <span className="rc-dock-title">
               <Bot size={15} className="text-primary" />
@@ -509,9 +508,9 @@ export default function TaskDetail() {
             {live && <i className="sess-live" />}
           </div>
           {events.length ? (
-            <div className="td-evt-wrap">
-              {/* Claude 式会话树：主会话行可折叠，子会话 L 形连线挂载，点击切换下方思考链 */}
-              <div className="sess-tree">
+            <>
+              {/* 会话树固定在右栏顶部，思考链单独滚动，避免树跟着几千条事件滚走 */}
+              <div className="sess-tree shrink-0">
                 <div
                   className={`sess-row main${sel === "main" ? " on" : ""}`}
                   role="button"
@@ -568,6 +567,7 @@ export default function TaskDetail() {
                     </div>
                   ))}
               </div>
+              <div className="td-evt-wrap">
               {sel === "main"
                 ? laneBlock(
                     <span className="td-lane-title">
@@ -590,7 +590,8 @@ export default function TaskDetail() {
                     lanes.subLanes.find((s) => s.key === sel)?.evts || [],
                     live
                   )}
-            </div>
+              </div>
+            </>
           ) : (
             <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
               {live && <LoaderCircle size={14} className="animate-spin" />}

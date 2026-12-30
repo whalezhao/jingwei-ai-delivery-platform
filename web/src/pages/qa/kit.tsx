@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { RefreshCw } from "lucide-react";
@@ -37,7 +31,7 @@ const QA_NAV: { to: string; key: MsgKey; match: string[] }[] = [
   { to: "/qa/workers", key: "qa.nav.workers", match: ["/qa/workers"] },
 ];
 
-export function QaNav() {
+export function QaNav({ className }: { className?: string }) {
   const { t } = useTranslation();
   const { pathname } = useLocation();
   // 最长前缀优先：/qa/executions/1 属于「执行记录」，不会命中「总览 /qa」
@@ -52,7 +46,10 @@ export function QaNav() {
   return (
     <nav
       aria-label={t("qa.nav.aria")}
-      className="mb-4 flex items-center gap-1 overflow-x-auto rounded-xl border border-border bg-card p-1"
+      className={cn(
+        "mb-4 flex items-center gap-1 overflow-x-auto rounded-xl border border-border bg-card p-1",
+        className,
+      )}
     >
       {QA_NAV.map((item) => {
         const on = active?.to === item.to;
@@ -141,8 +138,7 @@ export function useQaData<T>(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [depsKey]);
 
-  const pollEnabled =
-    !!opts.pollMs && (opts.pollWhen ? opts.pollWhen(data) : true);
+  const pollEnabled = !!opts.pollMs && (opts.pollWhen ? opts.pollWhen(data) : true);
   useHiddenPolling(() => run("poll"), opts.pollMs ?? 0, pollEnabled);
 
   const reload = useCallback(() => {
@@ -245,17 +241,24 @@ export function Card({
   children,
   className,
   bodyClassName,
+  headerClassName,
 }: {
   title?: ReactNode;
   extra?: ReactNode;
   children: ReactNode;
   className?: string;
   bodyClassName?: string;
+  headerClassName?: string;
 }) {
   return (
     <section className={cn("rounded-xl border border-border bg-card", className)}>
       {(title || extra) && (
-        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+        <header
+          className={cn(
+            "flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3",
+            headerClassName,
+          )}
+        >
           <div className="text-[0.8125rem] font-medium text-foreground">{title}</div>
           {extra}
         </header>
@@ -270,11 +273,14 @@ export function Kpi({
   value,
   hint,
   tone = "neutral",
+  compact = false,
 }: {
   label: ReactNode;
   value: ReactNode;
   hint?: ReactNode;
   tone?: "neutral" | "success" | "danger" | "warning" | "info";
+  /** 紧凑模式：一屏仪表盘里压低卡片高度，hint 单行截断 */
+  compact?: boolean;
 }) {
   const toneCls: Record<string, string> = {
     neutral: "text-foreground",
@@ -284,12 +290,21 @@ export function Kpi({
     info: "text-primary",
   };
   return (
-    <div className="rounded-xl border border-border bg-card px-4 py-3">
-      <div className="text-[0.75rem] text-muted-foreground">{label}</div>
-      <div className={cn("mt-1 text-[1.375rem] font-semibold tabular-nums", toneCls[tone])}>
+    <div className={cn("rounded-xl border border-border bg-card", compact ? "px-3 py-2" : "px-4 py-3")}>
+      <div className="truncate text-[0.75rem] text-muted-foreground" title={typeof label === "string" ? label : undefined}>
+        {label}
+      </div>
+      <div className={cn("font-semibold tabular-nums", compact ? "mt-0.5 text-lg leading-7" : "mt-1 text-[1.375rem]", toneCls[tone])}>
         {value}
       </div>
-      {hint != null && <div className="mt-1 text-[0.75rem] text-muted-foreground">{hint}</div>}
+      {hint != null && (
+        <div
+          className={cn("text-[0.75rem] text-muted-foreground", compact ? "mt-0.5 truncate" : "mt-1")}
+          title={typeof hint === "string" ? hint : undefined}
+        >
+          {hint}
+        </div>
+      )}
     </div>
   );
 }
@@ -349,9 +364,7 @@ export function VerdictBadge({ verdict }: { verdict?: string | null }) {
   const { t } = useTranslation();
   if (!verdict) return null;
   const pair = VERDICT_META[verdict];
-  return (
-    <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : verdict}</Badge>
-  );
+  return <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : verdict}</Badge>;
 }
 
 export const OWNER_META: Record<string, [BadgeTone, MsgKey]> = {
@@ -376,9 +389,7 @@ export function StageBadge({ stage }: { stage?: string | null }) {
   const { t } = useTranslation();
   if (!stage) return <>—</>;
   const pair = STAGE_META[stage];
-  return (
-    <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : stage}</Badge>
-  );
+  return <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : stage}</Badge>;
 }
 
 export const REPORT_STATUS: Record<string, [BadgeTone, MsgKey]> = {
@@ -458,9 +469,7 @@ export function CoverageStatusBadge({ status }: { status?: string | null }) {
   const { t } = useTranslation();
   if (!status) return <Badge tone="neutral">—</Badge>;
   const pair = COVERAGE_META[status];
-  return (
-    <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : status}</Badge>
-  );
+  return <Badge tone={pair?.[0] ?? "neutral"}>{pair ? t(pair[1]) : status}</Badge>;
 }
 
 export const TRIGGER_TONE: Record<string, BadgeTone> = {
@@ -486,11 +495,7 @@ export const TRIGGER_KEY: Record<string, MsgKey> = {
 export function TriggerBadge({ trigger }: { trigger: string }) {
   const { t } = useTranslation();
   const key = TRIGGER_KEY[trigger];
-  return (
-    <Badge tone={TRIGGER_TONE[trigger] ?? "neutral"}>
-      {key ? t(key) : trigger || "—"}
-    </Badge>
-  );
+  return <Badge tone={TRIGGER_TONE[trigger] ?? "neutral"}>{key ? t(key) : trigger || "—"}</Badge>;
 }
 
 export function Progress({
@@ -550,9 +555,7 @@ export function ReqLink({
 }
 
 export function Toolbar({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <div className={cn("mb-3 flex flex-wrap items-center gap-2", className)}>{children}</div>
-  );
+  return <div className={cn("mb-3 flex flex-wrap items-center gap-2", className)}>{children}</div>;
 }
 
 export function RefreshButton({ onClick, loading }: { onClick: () => void; loading?: boolean }) {
@@ -565,7 +568,15 @@ export function RefreshButton({ onClick, loading }: { onClick: () => void; loadi
   );
 }
 
-export function Hint({ children, tone = "info" }: { children: ReactNode; tone?: "info" | "warning" | "danger" | "success" }) {
+export function Hint({
+  children,
+  tone = "info",
+  className,
+}: {
+  children: ReactNode;
+  tone?: "info" | "warning" | "danger" | "success";
+  className?: string;
+}) {
   const cls: Record<string, string> = {
     info: "border-border bg-muted/40 text-muted-foreground",
     warning: "border-warning/30 bg-warning/10 text-warning",
@@ -573,14 +584,14 @@ export function Hint({ children, tone = "info" }: { children: ReactNode; tone?: 
     success: "border-success/30 bg-success/10 text-success",
   };
   return (
-    <div className={cn("rounded-lg border px-3 py-2 text-[0.75rem]", cls[tone])}>{children}</div>
+    <div className={cn("rounded-lg border px-3 py-2 text-[0.75rem]", cls[tone], className)}>
+      {children}
+    </div>
   );
 }
 
 export function Empty({ children }: { children: ReactNode }) {
-  return (
-    <div className="py-8 text-center text-[0.8125rem] text-muted-foreground">{children}</div>
-  );
+  return <div className="py-8 text-center text-[0.8125rem] text-muted-foreground">{children}</div>;
 }
 
 /** 内联加载失败提示 + 重试按钮（替代只弹 toast / 只显示一行错误）。 */
@@ -643,9 +654,7 @@ export function QueryState({
 }) {
   const { t } = useTranslation();
   if (error) {
-    const hint = (
-      <ErrorHint error={error} errorStatus={errorStatus} onRetry={onRetry} />
-    );
+    const hint = <ErrorHint error={error} errorStatus={errorStatus} onRetry={onRetry} />;
     if (!keepDataOnError || empty) return hint;
     return (
       <>

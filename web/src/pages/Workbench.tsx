@@ -83,6 +83,7 @@ function isLiveTask(task: Req["tasks"][number]) {
 }
 
 export default function Workbench() {
+  const [tab, setTab] = useState("flow");
   const { t } = useTranslation();
   const nav = useNavigate();
   // 复用 GroupProvider 已拉取的全局 systems（字段与 /api/systems 一致），避免本页重复请求
@@ -186,13 +187,14 @@ export default function Workbench() {
 
   return (
     <Page
+      fit={tab === "stats"}
       title={t("nav.workbench")}
       desc={t("workbench.desc")}
       headerClassName="mb-2"
-      className="flex flex-1 flex-col"
+      className={tab === "stats" ? "xl:overflow-hidden" : "flex flex-1 flex-col"}
     >
-      <Tabs defaultValue="flow" variant="segment" className="flex flex-1 flex-col">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <Tabs value={tab} onValueChange={setTab} variant="segment" className="flex min-h-0 flex-1 flex-col">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
           <TabsList wrapperClassName="min-w-0 flex-1">
             <TabsTrigger value="flow">{t("workbench.tabFlow")}</TabsTrigger>
             <TabsTrigger value="list">{t("workbench.tabList")}</TabsTrigger>
@@ -350,7 +352,7 @@ export default function Workbench() {
             </ul>
           )}
         </TabsContent>
-        <TabsContent value="stats" className="mt-2">
+        <TabsContent value="stats" className="mt-2 flex min-h-0 flex-1 flex-col">
           <CodeStats groupId={groupId ?? undefined} projectId={projectId} />
         </TabsContent>
       </Tabs>

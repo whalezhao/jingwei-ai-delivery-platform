@@ -1,6 +1,8 @@
 import { Info } from "lucide-react";
 import {
   cloneElement,
+  useEffect,
+  useRef,
   isValidElement,
   useId,
   useMemo,
@@ -133,6 +135,17 @@ export function Field({
 }) {
   const reactId = useId();
   const descId = `${reactId}-desc`;
+  const labelTextRef = useRef<HTMLSpanElement>(null);
+  const [labelClipped, setLabelClipped] = useState(false);
+  useEffect(() => {
+    const el = labelTextRef.current;
+    if (!el) return;
+    const check = () => setLabelClipped(el.scrollWidth > el.clientWidth + 1);
+    check();
+    const observer = new ResizeObserver(check);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [label]);
   const hasDesc = Boolean(error || hint);
   const childProps =
     isValidElement(children)
@@ -156,12 +169,17 @@ export function Field({
     <div className="flex flex-col gap-1.5">
       <label
         htmlFor={controlId}
-        className="flex items-center gap-1 px-1 text-sm font-medium text-foreground"
+        className="flex h-5 min-w-0 items-center gap-1 px-1 text-sm font-medium text-foreground"
       >
-        {label}
+        {/* 标签保持单行对齐输入框；超长截断时悬停只展示完整 label，提示说明仍由右侧 ⓘ 按钮展示 */}
+        <Tooltip content={label} disabled={!labelClipped}>
+          <span ref={labelTextRef} className="min-w-0 truncate">
+            {label}
+          </span>
+        </Tooltip>
         {tip ? (
           <Tooltip content={tip}>
-            <span className="text-muted-foreground">
+            <span className="inline-flex shrink-0 items-center text-muted-foreground">
               <Info className="size-3.5" aria-hidden="true" />
             </span>
           </Tooltip>

@@ -54,6 +54,7 @@ export function MultiSelectContent({
     context.triggerRef,
     measureRef,
     portalReady,
+    context.open,
   );
 
   useEffect(() => setPortalReady(true), []);

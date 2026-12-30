@@ -1,14 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import {
-  Activity,
-  BarChart3,
-  CirclePlay,
-  FileText,
-  ListChecks,
-  Sparkles,
-} from "lucide-react";
+import { Activity, BarChart3, CirclePlay, FileText, ListChecks, Sparkles } from "lucide-react";
 import Page from "../../ui/Page";
 import { useGroup } from "../../group";
 import { qa, type QaBatch, type QaTaskList, type QaWorkerStatus } from "../../qa";
@@ -42,7 +35,7 @@ export default function QaHome() {
       if (projectId) p.set("project_id", String(projectId));
       if (groupId) p.set("group_id", String(groupId));
       const qs = p.toString();
-      return qa<BatchList>(`/api/batches${qs ? `?${qs}` : ""}`);
+      return qa<BatchList>(`/api/batches?limit=50${qs ? `&${qs}` : ""}`);
     },
     [projectId, groupId],
     { initial: { items: [], total: 0 }, pollMs: activeHint ? 5000 : undefined },
@@ -66,7 +59,8 @@ export default function QaHome() {
 
   const items = batches.data.items;
   const active = useMemo(
-    () => items.some((b) => b.status === "running" || b.status === "queued" || b.status === "pending"),
+    () =>
+      items.some((b) => b.status === "running" || b.status === "queued" || b.status === "pending"),
     [items],
   );
   useEffect(() => {
@@ -82,18 +76,20 @@ export default function QaHome() {
       b.ai_verdict === "risky" ||
       b.ai_verdict === "needs_attention",
   ).length;
-  const reqBatches = items.filter((b) => b.task_type === "requirement_test");
+  // 右栏「需求测试」只展示最近一批，避免长列表把首页撑成内外双滚动
+  const reqBatches = items.filter((b) => b.task_type === "requirement_test").slice(0, 5);
   const recent = items;
   const w = workers.data;
-  const onlineWorkers = w ? w.workers.filter((x) => x.age_seconds <= w.worker_stale_seconds).length : 0;
+  const onlineWorkers = w
+    ? w.workers.filter((x) => x.age_seconds <= w.worker_stale_seconds).length
+    : 0;
   const totalWorkers = w ? w.workers.length : 0;
-  const activeTaskCount = tasks.data.items.filter((x) =>
-    isActiveTaskStatus(x.status),
-  ).length;
+  const activeTaskCount = tasks.data.items.filter((x) => isActiveTaskStatus(x.status)).length;
   const projectName = projects.find((p) => p.id === projectId)?.name;
 
   return (
     <Page
+      fit
       title={t("qa.home.title")}
       desc={t("qa.home.desc")}
       actions={
@@ -114,10 +110,12 @@ export default function QaHome() {
         />
       }
     >
-      <QaNav />
+      <div className="shrink-0">
+        <QaNav />
+      </div>
 
       {batches.error ? (
-        <div className="mb-4">
+        <div className="mb-3 shrink-0">
           <QueryState
             error={batches.error}
             errorStatus={batches.errorStatus}
@@ -129,7 +127,7 @@ export default function QaHome() {
         </div>
       ) : null}
       {workers.error ? (
-        <div className="mb-4">
+        <div className="mb-3 shrink-0">
           <QueryState
             error={workers.error}
             errorStatus={workers.errorStatus}
@@ -141,7 +139,7 @@ export default function QaHome() {
         </div>
       ) : null}
       {tasks.error ? (
-        <div className="mb-4">
+        <div className="mb-3 shrink-0">
           <QueryState
             error={tasks.error}
             errorStatus={tasks.errorStatus}
@@ -153,7 +151,7 @@ export default function QaHome() {
         </div>
       ) : null}
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
         <Kpi
           label={t("qa.home.kpiActive")}
           value={running}
@@ -183,15 +181,17 @@ export default function QaHome() {
         />
       </div>
 
-      <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[1.5fr_1fr]">
+      <div className="mt-3 grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-[1.5fr_1fr] max-xl:[flex:none]">
         <Card
           title={t("qa.home.recentRuns")}
+          className="flex min-h-0 flex-col overflow-hidden"
+          headerClassName="shrink-0 py-2.5"
           extra={
             <Link to="/qa/executions" className="text-[0.75rem] text-primary hover:underline">
               {t("qa.home.viewAll")}
             </Link>
           }
-          bodyClassName="p-0"
+          bodyClassName="min-h-0 flex-1 overflow-y-auto p-0 max-xl:max-h-[480px]"
         >
           {recent.length === 0 ? (
             <Empty>{batches.loading ? t("qa.common.loading") : t("qa.exec.empty")}</Empty>
@@ -201,7 +201,7 @@ export default function QaHome() {
                 <li key={b.id}>
                   <Link
                     to={`/qa/executions/${b.id}`}
-                    className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 transition-colors hover:bg-muted/40"
+                    className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 transition-colors hover:bg-muted/40"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[0.8125rem] font-medium text-foreground">
@@ -210,7 +210,10 @@ export default function QaHome() {
                       <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[0.75rem] text-muted-foreground">
                         <TriggerBadge trigger={b.trigger} />
                         {b.requirement_code && (
-                          <span className="font-mono text-[0.6875rem]" title={b.requirement_title || undefined}>
+                          <span
+                            className="font-mono text-[0.6875rem]"
+                            title={b.requirement_title || undefined}
+                          >
                             {b.requirement_code}
                           </span>
                         )}
@@ -227,8 +230,13 @@ export default function QaHome() {
           )}
         </Card>
 
-        <div className="flex flex-col gap-4">
-          <Card title={t("qa.home.reqTests")} bodyClassName="p-0">
+        <div className="flex min-h-0 flex-col gap-3">
+          <Card
+            title={t("qa.home.reqTests")}
+            className="flex min-h-0 flex-1 flex-col overflow-hidden"
+            headerClassName="shrink-0 py-2.5"
+            bodyClassName="min-h-0 flex-1 overflow-y-auto p-0 max-xl:max-h-[320px]"
+          >
             {reqBatches.length === 0 ? (
               <Empty>{t("qa.home.noReqTests")}</Empty>
             ) : (
@@ -264,7 +272,12 @@ export default function QaHome() {
             )}
           </Card>
 
-          <Card title={t("qa.home.quick")} bodyClassName="grid grid-cols-2 gap-2 p-3">
+          <Card
+            title={t("qa.home.quick")}
+            className="shrink-0"
+            headerClassName="py-2.5"
+            bodyClassName="grid grid-cols-2 gap-2 p-3"
+          >
             <QuickLink to="/qa/features" icon={Sparkles} label={t("qa.home.qAiCase")} />
             <QuickLink to="/qa/tasks" icon={CirclePlay} label={t("qa.home.qRegression")} />
             <QuickLink to="/qa/executions" icon={ListChecks} label={t("qa.home.qExecutions")} />
@@ -276,7 +289,7 @@ export default function QaHome() {
       </div>
 
       {projectName && (
-        <div className="mt-3 text-[0.75rem] text-muted-foreground">
+        <div className="mt-2 shrink-0 text-[0.75rem] text-muted-foreground max-xl:hidden">
           {t("qa.home.scope", { name: projectName, n: activeTaskCount })}
         </div>
       )}
