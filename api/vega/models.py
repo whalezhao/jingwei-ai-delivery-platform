@@ -199,6 +199,9 @@ class System(Base):
     # x-agent-id 头下发，proxy 据此直选注入团队资产，跳过会话初始化提问
     am_team_id: Mapped[str | None] = mapped_column(String(64))
     am_agent_id: Mapped[str | None] = mapped_column(String(64))
+    # 微调预览配置（JSON）：{frontend:{cwd,cmd,port,health_path,env}, backend:{...}, test_cmd}
+    # 空 = 由 runner 读取仓库 .vega/preview.json 或自动识别
+    preview_config: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)
 
     pms: Mapped[list[SystemPM]] = relationship(back_populates="system", cascade="all,delete-orphan")
@@ -697,3 +700,150 @@ class GitlabMember(Base):
     name: Mapped[str] = mapped_column(String(190), default="")
     email: Mapped[str] = mapped_column(String(190), default="")
     synced_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)
+
+
+class FineTuneThread(Base):
+    """需求级微调会话：一个需求可有多个线程（历史保留），同一时刻只应有一个活跃线程。"""
+
+    __tablename__ = "fine_tune_thread"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    requirement_id: Mapped[int] = mapped_column(ForeignKey("requirement.id"), index=True)
+    title: Mapped[str] = mapped_column(String(256), default="")
+    # active / finished / archived
+    status: Mapped[str] = mapped_column(String(16), default="active", index=True)
+    created_by: Mapped[int] = mapped_column(ForeignKey("person.id"))
+    created_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow, onupdate=utcnow)
+
+
+class FineTuneTurn(Base):
+    """微调对话的一轮消息：user 消息与回合收尾的 assistant 摘要各占一行。"""
+
+    __tablename__ = "fine_tune_turn"
+    __table_args__ = (Index("ix_fine_tune_turn_thread_seq", "thread_id", "seq"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    thread_id: Mapped[int] = mapped_column(ForeignKey("fine_tune_thread.id"), index=True)
+    seq: Mapped[int] = mapped_column(Integer, default=1)
+    role: Mapped[str] = mapped_column(String(16))  # user / assistant
+    content: Mapped[str] = mapped_column(Text, default="")
+    annotations: Mapped[list | None] = mapped_column(JSON)
+    target_systems: Mapped[list | None] = mapped_column(JSON)  # system_id 列表
+    # user: running/done/failed；assistant 固定 done
+    status: Mapped[str] = mapped_column(String(16), default="done")
+    error: Mapped[str | None] = mapped_column(Text)
+    author_id: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)
+
+
+class FineTuneJob(Base):
+    """回合 × 系统执行：每仓一个 runner 任务，记录分支/提交/MR/测试摘要。"""
+
+    __tablename__ = "fine_tune_job"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    turn_id: Mapped[int] = mapped_column(ForeignKey("fine_tune_turn.id"), index=True)
+    thread_id: Mapped[int] = mapped_column(ForeignKey("fine_tune_thread.id"), index=True)
+    system_id: Mapped[int] = mapped_column(ForeignKey("dev_system.id"), index=True)
+    runner_task_id: Mapped[int | None] = mapped_column(ForeignKey("runner_task.id"), index=True)
+    branch: Mapped[str | None] = mapped_column(String(256))
+    base_sha: Mapped[str | None] = mapped_column(String(64))
+    # queued / running / done / failed / cancelled
+    status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
+    commit_sha: Mapped[str | None] = mapped_column(String(64))
+    mr_iid: Mapped[int | None] = mapped_column(Integer)
+    mr_url: Mapped[str | None] = mapped_column(String(512))
+    changed_files: Mapped[list | None] = mapped_column(JSON)
+    test_summary: Mapped[dict | None] = mapped_column(JSON)
+    result_text: Mapped[str | None] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow, onupdate=utcnow)
+
+
+class FineTuneBranch(Base):
+    """线程 × 系统当前分支/MR 状态（唯一），跨轮保留 worktree 与 Claude session。"""
+
+    __tablename__ = "fine_tune_branch"
+    __table_args__ = (
+        UniqueConstraint("thread_id", "system_id", name="uq_fine_tune_branch_thread_system"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    thread_id: Mapped[int] = mapped_column(ForeignKey("fine_tune_thread.id"), index=True)
+    system_id: Mapped[int] = mapped_column(ForeignKey("dev_system.id"), index=True)
+    branch: Mapped[str] = mapped_column(String(256))
+    base_branch: Mapped[str] = mapped_column(String(256))  # 目标分支快照
+    base_sha: Mapped[str | None] = mapped_column(String(64))  # 新分支的起点 commit
+    mr_iid: Mapped[int | None] = mapped_column(Integer)
+    mr_url: Mapped[str | None] = mapped_column(String(512))
+    # open / merged / closed / new（尚未建 MR）
+    mr_state: Mapped[str] = mapped_column(String(16), default="new")
+    last_sha: Mapped[str | None] = mapped_column(String(64))
+    # reuse_open = 直接复用原开发分支/MR（原 MR 仍打开）；new_branch = 新建 fine-tune/{code}/f{n}
+    strategy: Mapped[str] = mapped_column(String(16), default="new_branch")
+    claude_session_id: Mapped[str | None] = mapped_column(String(64))
+    # 微调 worktree / 预览所在 runner（粘性路由；多 runner 隧道 P2）
+    runner_id: Mapped[int | None] = mapped_column(ForeignKey("runner_node.id"))
+    created_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow, onupdate=utcnow)
+
+
+class FineTuneAttachment(Base):
+    """微调会话附件/标注截图：先上传拿 id，随消息绑定 turn_id。"""
+
+    __tablename__ = "fine_tune_attachment"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    requirement_id: Mapped[int] = mapped_column(ForeignKey("requirement.id"), index=True)
+    thread_id: Mapped[int] = mapped_column(ForeignKey("fine_tune_thread.id"), index=True)
+    turn_id: Mapped[int | None] = mapped_column(ForeignKey("fine_tune_turn.id"), index=True)
+    uploaded_by: Mapped[int] = mapped_column(ForeignKey("person.id"))
+    filename: Mapped[str] = mapped_column(String(256))
+    mime: Mapped[str] = mapped_column(String(128), default="application/octet-stream")
+    size: Mapped[int] = mapped_column(Integer, default=0)
+    content: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)
+
+
+class FineTunePreview(Base):
+    """预览记录：每线程每系统最多 1 个前端 + 1 个后端；一行一个预览端口。"""
+
+    __tablename__ = "fine_tune_preview"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    thread_id: Mapped[int] = mapped_column(ForeignKey("fine_tune_thread.id"), index=True)
+    system_id: Mapped[int] = mapped_column(ForeignKey("dev_system.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))  # frontend / backend
+    public_port: Mapped[int] = mapped_column(Integer, index=True)  # Gateway 对外端口 18100-18199
+    internal_port: Mapped[int | None] = mapped_column(Integer)  # runner 容器内端口
+    token_hash: Mapped[str | None] = mapped_column(String(64))
+    # 签名 token 的 Fernet 密文（API 发 api-call 时复用；停止时清空即可失效）
+    token_enc: Mapped[str | None] = mapped_column(Text)
+    # stopped / starting / running / failed
+    status: Mapped[str] = mapped_column(String(16), default="stopped", index=True)
+    command: Mapped[str | None] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(Text)
+    log_tail: Mapped[str | None] = mapped_column(Text)
+    runner_id: Mapped[int | None] = mapped_column(ForeignKey("runner_node.id"))
+    runner_task_id: Mapped[int | None] = mapped_column(ForeignKey("runner_task.id"))
+    last_active_at: Mapped[datetime | None] = mapped_column(TZDateTime)
+    created_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow, onupdate=utcnow)
+
+
+class FineTuneEvent(Base):
+    """微调思考链/工具调用留痕（同 PlanEvent 形状），刷新后按轮回放。"""
+
+    __tablename__ = "fine_tune_event"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    requirement_id: Mapped[int] = mapped_column(ForeignKey("requirement.id"), index=True)
+    thread_id: Mapped[int] = mapped_column(ForeignKey("fine_tune_thread.id"), index=True)
+    turn_id: Mapped[int | None] = mapped_column(ForeignKey("fine_tune_turn.id"), index=True)
+    runner_task_id: Mapped[int | None] = mapped_column(ForeignKey("runner_task.id"), index=True)
+    seq: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(16))
+    payload: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)

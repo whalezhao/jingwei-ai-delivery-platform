@@ -170,6 +170,28 @@ async def _enqueue_mr_review_if_needed(group_id: int, gitlab_project_id, payload
             async with client_ctx() as client:
                 changes = await gl.mr_changes(client, project.gitlab_project_id, iid)
                 detail = await gl.mr_detail(client, project.gitlab_project_id, iid)
+            from ..fine_tune import active_thread_for_mr, has_active_fine_tune, mr_labels_include_fine_tune
+
+            # 微调 MR（Draft + vega-fine-tune 标签）或需求处于活跃微调会话：暂停自动初审
+            if mr_labels_include_fine_tune(detail) or str(detail.get("title") or "").lower().startswith("draft:"):
+                return "fine_tune_draft"
+            if await active_thread_for_mr(s, project.id, iid):
+                return "fine_tune_active"
+            task_row = await s.scalar(
+                select(DevTask.requirement_id)
+                .join(Requirement, DevTask.requirement_id == Requirement.id)
+                .where(
+                    DevTask.mr_iid == iid,
+                    or_(
+                        DevTask.system_id == project.id,
+                        and_(DevTask.system_id.is_(None), Requirement.system_id == project.id),
+                    ),
+                )
+                .order_by(DevTask.id.desc())
+                .limit(1)
+            )
+            if task_row and await has_active_fine_tune(s, task_row):
+                return "fine_tune_active"
             # MR hook 的顶层没有 author 字段（只有 user / object_attributes），
             # 外部 MR 要按「MR 作者」匹配人员，只能取详情里的 author.username；
             # 取不到就落回研发组 → proxy 默认，评审会用错模型甚至打不出去
@@ -685,6 +707,11 @@ async def _mark_task_final(
     if not row:
         return None
     task, req = row
+    from ..fine_tune import has_active_fine_tune
+
+    if await has_active_fine_tune(db, req.id):
+        # 活跃微调会话期间不自动收尾（微调下一轮会检测到 MR 合并并切新分支）
+        return None
     if task.status == "done":
         return None
     task.status = "done"

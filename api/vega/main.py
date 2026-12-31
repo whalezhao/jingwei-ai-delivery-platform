@@ -16,6 +16,7 @@ from .routers import (
     am,
     auth,
     code_stats,
+    fine_tune as fine_tune_router,
     groups,
     integrations,
     llm,
@@ -145,7 +146,7 @@ def create_app() -> FastAPI:
             content={"detail": "服务器内部错误，请稍后重试", "request_id": request_id},
         )
 
-    for r in (am, auth, people, groups, projects, systems, requirements, tasks, nodes, runner_api, webhooks, integrations, llm, setup, status, workbench, code_stats):
+    for r in (am, auth, people, groups, projects, systems, requirements, tasks, nodes, runner_api, webhooks, integrations, llm, setup, status, workbench, code_stats, fine_tune_router):
         app.include_router(r.router)
     app.include_router(am.panel_router)
     return app

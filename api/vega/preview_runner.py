@@ -1,0 +1,705 @@
+"""Runner 侧预览进程管理：解析 preview_config / .vega/preview.json / 自动识别，起停 devserver 与后端服务。
+
+约束（方案第 7 节）：
+- 只给预览配置的 env + 必要基础环境，绝不透传平台密钥 / 全量 .env；
+- setsid 进程组（start_new_session=True），停止时杀整个进程组；
+- 每 runner 并发上限 preview_max_concurrent（默认 3），每线程每系统每类最多 1 个；
+- runner 启动清理残留 ft-* 预览进程与端口。
+
+进程登记以 VEGA_PREVIEW_TAG=ft-{thread_id}-{system_id}-{kind} 环境变量标记，方便跨进程清理。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import io
+import json
+import logging
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import httpx
+
+from .config import get_settings
+
+log = logging.getLogger("vega.preview")
+
+PREVIEW_ENV_MARKER = "VEGA_PREVIEW_TAG"
+BASE_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "USER", "SHELL", "TERM")
+# 常见的 devserver 端口（自动识别时的候选）
+FRONTEND_PORTS = (5173, 3000, 8080, 5000, 4200)
+BACKEND_PORTS = (8000, 8080, 5000, 3000)
+LOG_TAIL_CHARS = 4000
+
+
+@dataclass
+class PreviewSpec:
+    cmd: str
+    port: int
+    health_path: str
+    env: dict[str, str]
+    cwd: str
+    source: str  # system / repo / auto
+    test_cmd: str | None = None
+    start_timeout_s: float = 45.0
+    # 自动识别的预览由 runner 分配空闲内部端口（多线程同容器并发）；自定义配置固定用其 port
+    auto_port: bool = False
+
+
+@dataclass
+class RunningPreview:
+    tag: str
+    popen: subprocess.Popen
+    port: int
+    cmd: str
+    log_path: Path
+    started_at: float = field(default_factory=time.time)
+
+
+def _read_json(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _as_str_list(cmd) -> str:
+    if isinstance(cmd, list):
+        return " ".join(str(x) for x in cmd)
+    return str(cmd or "").strip()
+
+
+def _normalize_spec(raw: dict | None, source: str) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    cmd = _as_str_list(raw.get("cmd") or raw.get("command"))
+    if not cmd:
+        return None
+    port = raw.get("port")
+    try:
+        port = int(port) if port is not None else 0
+    except (TypeError, ValueError):
+        port = 0
+    env = raw.get("env")
+    if not isinstance(env, dict):
+        env = {}
+    return {
+        "cmd": cmd,
+        "port": port,
+        "health_path": str(raw.get("health_path") or raw.get("healthPath") or "/"),
+        "env": {str(k): str(v) for k, v in env.items()},
+        "cwd": str(raw.get("cwd") or "."),
+        "test_cmd": _as_str_list(raw.get("test_cmd") or raw.get("testCmd")) or None,
+        "start_timeout_s": raw.get("start_timeout_s") or raw.get("startTimeoutS") or 45.0,
+        "source": source,
+    }
+
+
+def _package_manager(wt: Path) -> tuple[str, str | None]:
+    if (wt / "pnpm-lock.yaml").exists():
+        return "pnpm", "pnpm-lock.yaml"
+    if (wt / "yarn.lock").exists():
+        return "yarn", "yarn.lock"
+    if (wt / "package-lock.json").exists():
+        return "npm", "package-lock.json"
+    return "pnpm" if shutil.which("pnpm") else "npm", None
+
+
+def _detect_frontend(wt: Path, port: int | None = None) -> dict | None:
+    pkg = _read_json(wt / "package.json")
+    if not pkg:
+        return None
+    scripts = pkg.get("scripts") if isinstance(pkg.get("scripts"), dict) else {}
+    script = None
+    for name in ("dev", "start", "serve"):
+        val = scripts.get(name)
+        if isinstance(val, str) and val.strip() and "placeholder" not in val.lower():
+            script = name
+            break
+    if not script:
+        return None
+    pm, _lock = _package_manager(wt)
+    deps = {**(pkg.get("dependencies") or {}), **(pkg.get("devDependencies") or {})}
+    default_port = (
+        FRONTEND_PORTS[0]
+        if "vite" in deps
+        else 3000
+        if ("next" in deps or "react-scripts" in deps)
+        else 5173
+    )
+    port = int(port or default_port)
+    base = f"{pm} run {script}" if pm != "npm" else f"npm run {script}"
+    # Vite/Next：显式绑定 0.0.0.0 与端口，网关才能从另一个容器访问；其它脚本用 env PORT
+    if "vite" in deps:
+        cmd = f"{base} -- --host 0.0.0.0 --port {port}"
+    elif "next" in deps:
+        cmd = f"{base} -- -H 0.0.0.0 -p {port}"
+    else:
+        cmd = base
+    return {
+        "cmd": cmd,
+        "port": port,
+        "health_path": "/",
+        "env": {},
+        "cwd": ".",
+        "test_cmd": _as_str_list(scripts.get("test")) or None,
+        "start_timeout_s": 60.0,
+        "source": "auto",
+        "auto_port": True,
+    }
+
+
+def _has_fastapi_entry(path: Path) -> bool:
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return "FastAPI(" in text or "fastapi" in text.lower()
+
+
+def _detect_backend(wt: Path, port: int | None = None) -> dict | None:
+    # 1) Python FastAPI 常见入口
+    for rel, mod in (("app/main.py", "app.main:app"), ("main.py", "main:app"), ("src/main.py", "src.main:app")):
+        p = wt / rel
+        if p.is_file() and _has_fastapi_entry(p):
+            pnum = int(port or BACKEND_PORTS[0])
+            py = "python" if shutil.which("python") else "python3"
+            return {
+                "cmd": f"{py} -m uvicorn {mod} --host 0.0.0.0 --port {pnum}",
+                "port": pnum,
+                "health_path": "/",
+                "env": {},
+                "cwd": ".",
+                "start_timeout_s": 45.0,
+                "source": "auto",
+                "auto_port": True,
+            }
+    # 2) Django
+    if (wt / "manage.py").is_file():
+        pnum = int(port or 8000)
+        return {
+            "cmd": f"python manage.py runserver 0.0.0.0:{pnum} --noreload",
+            "port": pnum,
+            "health_path": "/",
+            "env": {},
+            "cwd": ".",
+            "start_timeout_s": 45.0,
+            "source": "auto",
+            "auto_port": True,
+        }
+    # 3) Maven Spring Boot
+    if (wt / "pom.xml").is_file() and (shutil.which("mvn") or (wt / "mvnw").is_file()):
+        mvn = "./mvnw" if (wt / "mvnw").is_file() else "mvn"
+        pnum = int(port or 8080)
+        return {
+            "cmd": (
+                f"{mvn} -q spring-boot:run "
+                f"-Dspring-boot.run.arguments='--server.address=0.0.0.0 --server.port={pnum}'"
+            ),
+            "port": pnum,
+            "health_path": "/",
+            "env": {"SERVER_PORT": str(pnum)},
+            "cwd": ".",
+            "start_timeout_s": 120.0,
+            "source": "auto",
+            "auto_port": True,
+        }
+    # 4) package.json 后端脚本（start/serve）
+    pkg = _read_json(wt / "package.json")
+    if pkg and isinstance(pkg.get("scripts"), dict):
+        scripts = pkg["scripts"]
+        for name in ("start", "serve"):
+            val = scripts.get(name)
+            if isinstance(val, str) and val.strip() and "placeholder" not in val.lower():
+                pm, _ = _package_manager(wt)
+                cmd = f"{pm} run {name}" if pm != "npm" else f"npm run {name}"
+                pnum = int(port or 3000)
+                return {
+                    "cmd": cmd,
+                    "port": pnum,
+                    "health_path": "/",
+                    "env": {},
+                    "cwd": ".",
+                    "test_cmd": _as_str_list(scripts.get("test")) or None,
+                    "start_timeout_s": 60.0,
+                    "source": "auto",
+                    "auto_port": True,
+                }
+    return None
+
+
+def resolve_preview_spec(
+    worktree: Path,
+    kind: str,
+    system_preview_config: dict | None = None,
+    *,
+    port_override: int | None = None,
+) -> PreviewSpec:
+    """配置来源优先级：system.preview_config > 仓库 .vega/preview.json > 自动识别。
+
+    自动识别返回 auto_port=True；PreviewManager 会先分配空闲内部端口再带 port_override 重建命令。
+    自定义配置（system/repo）忽略 port_override，仍按配置里的 port 启动。
+    """
+    if kind not in ("frontend", "backend"):
+        raise RuntimeError(f"未知预览类型 {kind}")
+    sys_cfg = system_preview_config if isinstance(system_preview_config, dict) else {}
+    repo_cfg = _read_json(worktree / ".vega" / "preview.json") or {}
+    sys_section = _normalize_spec(sys_cfg.get(kind), "system")
+    repo_section = _normalize_spec(repo_cfg.get(kind), "repo")
+    chosen = sys_section or repo_section
+    if chosen is not None:
+        # test_cmd 顶层兜底
+        if not chosen.get("test_cmd"):
+            test_cmd = _as_str_list(
+                sys_cfg.get("test_cmd") or repo_cfg.get("test_cmd") or (sys_cfg.get(kind) or {}).get("test_cmd") or (repo_cfg.get(kind) or {}).get("test_cmd")
+            )
+            chosen["test_cmd"] = test_cmd or None
+        raw = chosen
+    else:
+        raw = (
+            _detect_frontend(worktree, port_override)
+            if kind == "frontend"
+            else _detect_backend(worktree, port_override)
+        )
+        if raw is None:
+            raise RuntimeError(
+                f"无法识别{'前端' if kind == 'frontend' else '后端'}预览命令："
+                "未在系统管理配置 preview_config，仓库也没有 .vega/preview.json，"
+                "自动识别（package.json dev/start/serve、FastAPI/Django/Maven 入口）失败。"
+                "请补全预览配置后重试。"
+            )
+        # 顶层 test_cmd 覆盖自动识别
+        test_cmd = _as_str_list(sys_cfg.get("test_cmd") or repo_cfg.get("test_cmd"))
+        if test_cmd:
+            raw["test_cmd"] = test_cmd
+    port = int(raw.get("port") or 0)
+    if port <= 0:
+        raise RuntimeError("预览配置缺少有效 port")
+    if port > 65535:
+        raise RuntimeError(f"预览端口非法：{port}")
+    return PreviewSpec(
+        cmd=str(raw["cmd"]),
+        port=port,
+        health_path=str(raw.get("health_path") or "/"),
+        env=dict(raw.get("env") or {}),
+        cwd=str(raw.get("cwd") or "."),
+        source=str(raw.get("source") or "system"),
+        test_cmd=raw.get("test_cmd"),
+        start_timeout_s=float(raw.get("start_timeout_s") or 45.0),
+        auto_port=bool(raw.get("auto_port") or raw.get("source") == "auto"),
+    )
+
+
+def resolve_test_cmd(
+    worktree: Path, system_preview_config: dict | None = None
+) -> str | None:
+    """取微调回合要跑的 test_cmd：系统 preview_config.test_cmd > 仓库 .vega/preview.json > package.json scripts.test。"""
+    sys_cfg = system_preview_config if isinstance(system_preview_config, dict) else {}
+    repo_cfg = _read_json(worktree / ".vega" / "preview.json") or {}
+    cmd = _as_str_list(sys_cfg.get("test_cmd") or repo_cfg.get("test_cmd"))
+    if cmd:
+        return cmd
+    for kind in ("frontend", "backend"):
+        sec = sys_cfg.get(kind) if isinstance(sys_cfg.get(kind), dict) else {}
+        val = _as_str_list(sec.get("test_cmd"))
+        if val:
+            return val
+        rsec = repo_cfg.get(kind) if isinstance(repo_cfg.get(kind), dict) else {}
+        val = _as_str_list(rsec.get("test_cmd"))
+        if val:
+            return val
+    pkg = _read_json(worktree / "package.json")
+    if pkg and isinstance(pkg.get("scripts"), dict):
+        t = pkg["scripts"].get("test")
+        if isinstance(t, str) and t.strip() and "no test specified" not in t.lower():
+            pm, _ = _package_manager(worktree)
+            return f"{pm} test" if pm != "npm" else "npm test"
+    return None
+
+
+def build_preview_env(spec: PreviewSpec, tag: str) -> dict[str, str]:
+    """只传必要基础环境 + preview_config.env；绝不透传平台密钥 / 全量 .env。"""
+    env: dict[str, str] = {}
+    for key in BASE_ENV_KEYS:
+        val = os.environ.get(key)
+        if val:
+            env[key] = val
+    env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
+    env["PORT"] = str(spec.port)
+    env["HOST"] = "0.0.0.0"
+    env["BROWSER"] = "none"
+    env["CI"] = "1"
+    env[PREVIEW_ENV_MARKER] = tag
+    # Vite 6 host 检查：Gateway 以容器内 service 名反代时默认 Host（runner）会被 403；
+    # 把反代主机加入白名单（用户可在 preview_config.env 覆盖）。
+    runner_host = (get_settings().preview_runner_host or "").strip()
+    if runner_host:
+        env.setdefault("__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS", runner_host)
+    env.update(spec.env)
+    # 防护：平台密钥类变量即使误写进 preview_config.env 也不下发
+    for k in list(env):
+        if k.upper() in (
+            "VEGA_SECRET_KEY",
+            "VEGA_RUNNER_TOKEN",
+            "DATABASE_URL",
+            "VEGA_DATABASE_URL",
+            "ENVIRONMENT_SECRET_KEY",
+        ) or k.upper().startswith(("ANTHROPIC_", "VEGA_")):
+            if k != PREVIEW_ENV_MARKER:
+                env.pop(k, None)
+    return env
+
+
+def tail_file(path: Path, limit: int = LOG_TAIL_CHARS) -> str:
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return ""
+    if len(data) > limit:
+        data = data[-limit:]
+    return data.decode("utf-8", errors="replace")
+
+
+def _port_open(port: int, host: str = "127.0.0.1") -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.3)
+        return s.connect_ex((host, port)) == 0
+
+
+def port_in_use(port: int) -> bool:
+    return _port_open(port)
+
+
+def _port_bindable(port: int) -> bool:
+    """真实探测端口在本机是否可绑定（避免仅靠 connect 漏掉已绑定未监听/竞态）。"""
+    if port < 1024 or port > 65535:
+        return False
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        try:
+            s.bind(("0.0.0.0", port))
+        except OSError:
+            return False
+    return True
+
+
+def allocate_free_port(preferred: int, used: set[int] | None = None) -> int:
+    """为自动识别预览分配空闲内部端口：从 preferred 起顺序探测，避开已占用端口与 OS 占用。"""
+    used = used or set()
+    start = max(1024, int(preferred or 0))
+    for port in range(start, min(65535, start + 200) + 1):
+        if port in used:
+            continue
+        if _port_bindable(port):
+            return port
+    for _ in range(100):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("0.0.0.0", 0))
+            port = int(s.getsockname()[1])
+        if port not in used and _port_bindable(port):
+            return port
+    raise RuntimeError("无法分配空闲预览内部端口")
+
+
+def kill_process_group(proc: subprocess.Popen | None, pid: int | None = None) -> None:
+    """杀 setsid 进程组（先 TERM 后 KILL）。"""
+    target_pid = proc.pid if proc is not None else pid
+    if not target_pid:
+        return
+    try:
+        pgid = os.getpgid(target_pid)
+    except (ProcessLookupError, PermissionError):
+        pgid = target_pid
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, signal.SIGTERM)
+    if proc is not None:
+        try:
+            proc.wait(timeout=5)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+    else:
+        time.sleep(1.0)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, signal.SIGKILL)
+    if proc is not None:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=3)
+
+
+def cleanup_stale_previews() -> list[int]:
+    """runner 启动清理残留 ft-* 预览进程（按 VEGA_PREVIEW_TAG 环境变量识别）。"""
+    killed: list[int] = []
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return killed
+    me = os.getpid()
+    for p in proc_root.iterdir():
+        if not p.name.isdigit():
+            continue
+        pid = int(p.name)
+        if pid == me:
+            continue
+        try:
+            env_raw = (p / "environ").read_bytes()
+        except OSError:
+            continue
+        marker = None
+        for item in env_raw.split(b"\0"):
+            if item.startswith(f"{PREVIEW_ENV_MARKER}=".encode()):
+                marker = item.split(b"=", 1)[1].decode("utf-8", errors="ignore")
+                break
+        if not marker or not marker.startswith("ft-"):
+            continue
+        # 只杀整个进程组的组长（进程组内其它进程随组一起退出）
+        try:
+            if os.getpgid(pid) != pid:
+                continue
+        except (ProcessLookupError, PermissionError):
+            continue
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pid, signal.SIGTERM)
+            killed.append(pid)
+    if killed:
+        time.sleep(0.5)
+        for pid in killed:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pid, signal.SIGKILL)
+        log.info("cleaned stale preview process groups: %s", killed)
+    return killed
+
+
+def stop_by_tag(tag: str) -> list[int]:
+    killed: list[int] = []
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return killed
+    me = os.getpid()
+    for p in proc_root.iterdir():
+        if not p.name.isdigit():
+            continue
+        pid = int(p.name)
+        if pid == me:
+            continue
+        try:
+            env_raw = (p / "environ").read_bytes()
+        except OSError:
+            continue
+        if f"{PREVIEW_ENV_MARKER}={tag}".encode() not in env_raw.split(b"\0"):
+            continue
+        try:
+            pgid = os.getpgid(pid)
+        except (ProcessLookupError, PermissionError):
+            continue
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pgid, signal.SIGTERM)
+        killed.append(pid)
+    if killed:
+        time.sleep(0.6)
+        for pid in killed:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(os.getpgid(pid), signal.SIGKILL)
+    return killed
+
+
+class PreviewManager:
+    """单个 Runner 进程内的预览进程表与启动/停止/健康检查。"""
+
+    def __init__(self, workdir: Path) -> None:
+        self.workdir = workdir
+        self.running: dict[str, RunningPreview] = {}
+        self._lock = asyncio.Lock()
+
+    def _previews_dir(self) -> Path:
+        d = self.workdir / "previews"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _prune_dead(self) -> None:
+        for tag, rp in list(self.running.items()):
+            if rp.popen.poll() is not None:
+                self.running.pop(tag, None)
+
+    async def start(
+        self,
+        *,
+        thread_id: int,
+        system_id: int,
+        kind: str,
+        worktree: Path,
+        system_preview_config: dict | None,
+    ) -> dict:
+        tag = f"ft-{thread_id}-{system_id}-{kind}"
+        async with self._lock:
+            self._prune_dead()
+            if tag in self.running:
+                old = self.running.pop(tag)
+                kill_process_group(old.popen)
+                with contextlib.suppress(Exception):
+                    (worktree / ".git").exists()  # no-op
+            limit = get_settings().preview_max_concurrent
+            if len(self.running) >= limit:
+                return {
+                    "status": "failed",
+                    "error": f"预览并发已达上限（每 runner 最多 {limit} 个），请先停止其他预览",
+                    "log_tail": "",
+                }
+            try:
+                spec = resolve_preview_spec(worktree, kind, system_preview_config)
+                if spec.auto_port:
+                    used_ports = {rp.port for rp in self.running.values()}
+                    try:
+                        port = allocate_free_port(spec.port, used_ports)
+                    except RuntimeError as e:
+                        return {"status": "failed", "error": str(e), "log_tail": ""}
+                    spec = resolve_preview_spec(
+                        worktree, kind, system_preview_config, port_override=port
+                    )
+            except Exception as e:  # noqa: BLE001
+                return {"status": "failed", "error": str(e), "log_tail": ""}
+            cwd = worktree / spec.cwd if spec.cwd and spec.cwd != "." else worktree
+            if not cwd.is_dir():
+                return {
+                    "status": "failed",
+                    "error": f"预览 cwd 不存在：{spec.cwd}",
+                    "command": spec.cmd,
+                    "log_tail": "",
+                }
+            if port_in_use(spec.port):
+                return {
+                    "status": "failed",
+                    "error": f"预览端口 {spec.port} 已被占用（可能残留旧进程或其他预览）",
+                    "command": spec.cmd,
+                    "log_tail": "",
+                }
+            log_path = self._previews_dir() / f"{tag}.log"
+            env = build_preview_env(spec, tag)
+            try:
+                logf = open(log_path, "wb")
+                proc = subprocess.Popen(
+                    spec.cmd,
+                    shell=True,
+                    cwd=str(cwd),
+                    env=env,
+                    stdout=logf,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                logf.close()
+            except Exception as e:  # noqa: BLE001
+                return {
+                    "status": "failed",
+                    "error": f"预览进程启动失败：{e}",
+                    "command": spec.cmd,
+                    "log_tail": tail_file(log_path),
+                }
+            rp = RunningPreview(tag=tag, popen=proc, port=spec.port, cmd=spec.cmd, log_path=log_path)
+            self.running[tag] = rp
+        # 健康检查在锁外等待，避免阻塞其他预览起停
+        ok, err = await asyncio.to_thread(self._wait_healthy, rp, spec)
+        if not ok:
+            kill_process_group(rp.popen)
+            self.running.pop(tag, None)
+            return {
+                "status": "failed",
+                "error": err,
+                "command": spec.cmd,
+                "log_tail": tail_file(log_path),
+            }
+        return {
+            "status": "running",
+            "internal_port": spec.port,
+            "command": spec.cmd,
+            "config_source": spec.source,
+            "test_cmd": spec.test_cmd,
+            "log_tail": tail_file(log_path),
+        }
+
+    @staticmethod
+    def _wait_healthy(rp: RunningPreview, spec: PreviewSpec) -> tuple[bool, str]:
+        deadline = time.monotonic() + max(5.0, spec.start_timeout_s)
+        last_err = ""
+        while time.monotonic() < deadline:
+            code = rp.popen.poll()
+            if code is not None:
+                return False, f"预览进程提前退出（exit {code}）"
+            if spec.health_path:
+                try:
+                    r = httpx.get(
+                        f"http://127.0.0.1:{rp.port}{spec.health_path}",
+                        timeout=1.5,
+                        follow_redirects=False,
+                        trust_env=False,
+                    )
+                    if r.status_code < 500:
+                        return True, ""
+                    last_err = f"健康检查 HTTP {r.status_code}"
+                except Exception as e:  # noqa: BLE001
+                    last_err = str(e)
+            elif _port_open(rp.port):
+                return True, ""
+            time.sleep(0.5)
+        return False, f"健康检查超时（{spec.start_timeout_s:.0f}s，端口 {rp.port}）：{last_err}"
+
+    async def stop(self, *, thread_id: int, system_id: int, kind: str) -> dict:
+        tag = f"ft-{thread_id}-{system_id}-{kind}"
+        async with self._lock:
+            rp = self.running.pop(tag, None)
+        if rp is not None:
+            await asyncio.to_thread(kill_process_group, rp.popen)
+        else:
+            # runner 重启后内存表为空：按环境变量标记兜底清理
+            await asyncio.to_thread(stop_by_tag, tag)
+        return {"status": "stopped", "tag": tag}
+
+    async def stop_all(self) -> None:
+        for tag, rp in list(self.running.items()):
+            await asyncio.to_thread(kill_process_group, rp.popen)
+            self.running.pop(tag, None)
+        await asyncio.to_thread(cleanup_stale_previews)
+
+
+def run_test_cmd(cmd: str, cwd: Path, env: dict[str, str], timeout_s: float = 600.0) -> dict:
+    """在微调 worktree 跑 test_cmd，返回摘要（不抛异常）。"""
+    started = time.monotonic()
+    try:
+        r = subprocess.run(
+            cmd,
+            shell=True,
+            cwd=str(cwd),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+        )
+        out = (r.stdout or "") + ("\n" + r.stderr if r.stderr else "")
+        ok = r.returncode == 0
+        exit_code = r.returncode
+    except subprocess.TimeoutExpired as e:
+        out = ((e.stdout or "") if isinstance(e.stdout, str) else "") + "\n测试执行超时"
+        ok = False
+        exit_code = -1
+    except Exception as e:  # noqa: BLE001
+        out = f"测试执行异常：{e}"
+        ok = False
+        exit_code = -1
+    elapsed = round(time.monotonic() - started, 1)
+    lines = [line for line in out.strip().splitlines() if line.strip()]
+    summary = "\n".join(lines[-8:])[-1500:]
+    return {
+        "cmd": cmd,
+        "ok": ok,
+        "exit_code": exit_code,
+        "elapsed_s": elapsed,
+        "summary": summary,
+        "output_tail": out[-4000:],
+    }

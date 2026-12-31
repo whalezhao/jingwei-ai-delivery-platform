@@ -216,6 +216,18 @@ async def _job_egm_drift() -> None:
             log.exception("egm_drift failed")
 
 
+async def _job_preview_idle_sweep() -> None:
+    from .fine_tune import preview_idle_sweep
+
+    async with sessionmaker()() as s:
+        try:
+            n = await preview_idle_sweep(s)
+            if n:
+                log.info("preview_idle_sweep stopped %s preview(s)", n)
+        except Exception:  # noqa: BLE001
+            log.exception("preview_idle_sweep failed")
+
+
 async def _job_backup_db() -> None:
     try:
         from .db import backup_sqlite_db
@@ -265,6 +277,13 @@ def start_scheduler() -> None:
         "interval",
         minutes=5,
         id="dev_pending_timeout",
+        max_instances=1,
+    )
+    scheduler.add_job(
+        _job_preview_idle_sweep,
+        "interval",
+        minutes=1,
+        id="preview_idle_sweep",
         max_instances=1,
     )
     scheduler.start()

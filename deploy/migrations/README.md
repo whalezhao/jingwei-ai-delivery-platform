@@ -21,6 +21,10 @@ vega-api 建表依赖 SQLAlchemy `create_all`，它只创建缺失的表，**不
 | `2026-12-15-multi-repo.sql` | 新建 `requirement_system(requirement_id, system_id, role)`（唯一键）；`dev_task.system_id`（nullable，回落需求主仓）；回填存量任务与主仓关联（api 启动时 `init_db` 也会幂等执行同样逻辑） [2026-12-15-multi-repo.sql:CREATE TABLE IF NOT EXISTS requirement_system] |
 | `2026-12-17-llm-auto-compact.sql` | `person.llm_auto_compact VARCHAR(16)`、`dev_group.llm_auto_compact VARCHAR(16)`（nullable，自动压缩阈值 `auto` / `>=100000` tokens；空=继承）；api 启动时 `init_db` 也会幂等补列 [2026-12-17-llm-auto-compact.sql:ALTER TABLE person] |
 | `2026-12-21-system-dev-base-branch.sql` | `dev_system.dev_base_branch VARCHAR(64)`（nullable，AI 开发任务基准分支；空=回退 `default_branch`）；api 启动时 `init_db` 也会幂等补列 [2026-12-21-system-dev-base-branch.sql:ALTER TABLE dev_system] |
+| `2026-12-21-bug-feedback.sql` | `requirement.parent_requirement_id`、`bug_round`、`iteration_branches`（Bug 反馈链）；api 启动时 `init_db` 幂等补列 |
+| `2026-12-22-dev-task-retry.sql` | `dev_task.retry_count`；api 启动时 `init_db` 幂等补列 |
+| `2026-12-23-system-auto-deploy.sql` | `dev_system.auto_deploy`、`deploy_event.is_virtual`；api 启动时 `init_db` 幂等补列 |
+| `2026-12-31-fine-tune.sql` | 人工微调 P0+P1：新建 `fine_tune_thread` / `fine_tune_turn` / `fine_tune_job` / `fine_tune_branch` / `fine_tune_attachment` / `fine_tune_preview` / `fine_tune_event`，`dev_system.preview_config JSON`；`create_all` 建新表 + `init_db` 幂等补 `preview_config` [2026-12-31-fine-tune.sql:CREATE TABLE fine_tune_thread] |
 
 ## Invariants
 
@@ -55,6 +59,7 @@ psql "$VEGA_DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/2026-12-02-dis
 psql "$VEGA_DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/2026-12-15-plan-message-author.sql
 psql "$VEGA_DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/2026-12-17-llm-auto-compact.sql
 psql "$VEGA_DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/2026-12-21-system-dev-base-branch.sql
+psql "$VEGA_DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/migrations/2026-12-31-fine-tune.sql
 ```
 
 以各脚本末尾的 `SELECT` 报告核对结果（研发组→项目映射、`req_type`/`egm` 计数、`merged_at` 计数等）。

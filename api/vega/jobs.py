@@ -1327,6 +1327,11 @@ async def merge_poll(db: AsyncSession) -> dict:
         if not task.mr_iid:
             continue
         req = task.requirement
+        # 活跃微调期间暂停自动收尾/升级（避免 AI 改到一半被自动合走；手动合并由下一轮微调切换分支处理）
+        from .fine_tune import has_active_fine_tune
+
+        if await has_active_fine_tune(db, req.id):
+            continue
         proj = await db.get(System, task.system_id or req.system_id)
         group = await db.get(DevGroup, proj.group_id)
         gl = _gitlab(group)

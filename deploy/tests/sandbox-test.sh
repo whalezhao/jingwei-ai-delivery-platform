@@ -70,6 +70,10 @@ sb=$(new_sandbox ok)
 rc=$(run_deploy "$sb" --yes)
 check_rc "$rc" 0 "部署成功"
 check_grep "$sb/log" "一致性校验通过：api/runner/web 均为 deadbeefcafe" "三容器校验通过"
+check_grep "$sb/log" "sandbox compose build: api web runner preview-gateway" "默认构建含 preview-gateway"
+check_grep "$sb/log" "sandbox compose up: -d --no-deps api web runner preview-gateway" "默认启动含 preview-gateway"
+check_grep "$sb/log" "preview-gateway OK" "默认校验 preview-gateway"
+check_grep "$sb/log" "preview-gateway 一致性校验通过：deadbeefcafe" "preview-gateway 汇总通过"
 check_grep "$sb/log" "git sha: deadbeefcafe" "日志打印 git sha"
 check_grep "$sb/log" "本机锁已获取" "本机锁获取"
 check_grep "$sb/log" "目标机锁已获取" "目标机锁获取"
@@ -157,6 +161,8 @@ check_grep "$sb/log" "构建服务: web" "打印构建服务"
 check_grep "$sb/log" "sandbox compose build: web (GIT_SHA=deadbeefcafe)" "只 build web"
 check_grep "$sb/log" "sandbox compose up: -d --no-deps web" "只 up web"
 check_grep "$sb/log" "一致性校验通过（按服务）：api=1111111111 runner=1111111111 web=deadbeefcafe" "按服务校验通过"
+check_grep "$sb/log" "未构建 preview-gateway 且当前容器缺失/无 VEGA_BUILD_SHA" "旧部署无 preview-gateway 时跳过其校验"
+check_no_grep "$sb/log" "--include-preview-gateway" "旧部署 --services web 不强制校验 preview-gateway"
 [[ $(cat "$sb/state/sha/api") == 1111111111 && $(cat "$sb/state/sha/web") == deadbeefcafe ]] \
   && ok "未重建服务镜像未变" || bad "未重建服务镜像未变"
 
@@ -214,7 +220,7 @@ sb=$(new_sandbox drain-force)
 rc=$(FAKE_ACTIVE_TASKS="$ACTIVE_ONE" FORCE_DEPLOY=1 run_deploy "$sb" --yes)
 check_rc "$rc" 0 "强制部署成功"
 check_grep "$sb/log" "警告：FORCE_DEPLOY=1" "打印强制部署警告"
-check_grep "$sb/log" "sandbox compose up: -d --no-deps api web runner" "强制部署继续重启服务"
+check_grep "$sb/log" "sandbox compose up: -d --no-deps api web runner preview-gateway" "强制部署继续重启新老服务"
 
 echo "== 16. --services web 不重启 runner：跳过排空等待 =="
 sb=$(new_sandbox drain-partial-web)
@@ -239,6 +245,60 @@ rc=$(FAKE_ACTIVE_TASKS="$ACTIVE_ONE" DEPLOY_DRAIN_TIMEOUT=0 run_deploy "$sb")
 check_rc "$rc" 0 "dry-run 有活跃任务仍成功"
 check_grep "$sb/log" "[dry-run] 真实部署会等待活跃任务排空" "dry-run 打印排空计划"
 [[ ! -e "$sb/state/containers/runner" ]] && ok "dry-run 不启动容器" || bad "dry-run 不启动容器"
+
+echo "== 19. --services preview-gateway：只构建/重启 preview-gateway，并可被校验 =="
+sb=$(new_sandbox partial-preview-gateway)
+seed_running "$sb" 1111111111
+rc=$(run_deploy "$sb" --yes --services preview-gateway)
+check_rc "$rc" 0 "部分构建 preview-gateway 成功"
+check_grep "$sb/log" "构建服务: preview-gateway" "打印构建服务 preview-gateway"
+check_grep "$sb/log" "sandbox compose build: preview-gateway (GIT_SHA=deadbeefcafe)" "只 build preview-gateway"
+check_grep "$sb/log" "sandbox compose up: -d --no-deps preview-gateway" "只 up preview-gateway"
+check_grep "$sb/log" "本次不重启 runner" "只部署 preview-gateway 跳过排空"
+check_grep "$sb/log" "verify-build-sha.sh 'deadbeefcafe' --expect 'api=1111111111 web=1111111111 runner=1111111111 preview-gateway=deadbeefcafe' --include-preview-gateway" "校验参数含 preview-gateway"
+check_grep "$sb/log" "一致性校验通过（按服务）：api=1111111111 runner=1111111111 web=1111111111" "三服务按服务校验保持"
+check_grep "$sb/log" "preview-gateway 一致性校验通过：deadbeefcafe" "preview-gateway 校验通过"
+[[ $(cat "$sb/state/sha/preview-gateway") == deadbeefcafe && $(cat "$sb/state/sha/api") == 1111111111 ]] \
+  && ok "只更新 preview-gateway 镜像" || bad "只更新 preview-gateway 镜像"
+
+echo "== 20. 全量部署但 preview-gateway 未构建：fail-closed =="
+sb=$(new_sandbox full-preview-gateway-mismatch)
+FAKE_SKIP_SVC=preview-gateway
+rc=$(run_deploy "$sb" --yes)
+unset FAKE_SKIP_SVC
+check_rc "$rc" 1 "preview-gateway 校验失败退出"
+check_grep "$sb/log" "preview-gateway MISMATCH" "指出 preview-gateway 不一致"
+check_grep "$sb/log" "expected=deadbeefcafe actual=<empty>" "打印 preview-gateway actual"
+
+echo "== 21. verify-build-sha.sh：preview-gateway 为可选校验 =="
+run_verify() {
+  local sb=$1
+  shift
+  env PATH="$sb/bin:$PATH" FAKE_STATE="$sb/state" \
+    bash "$sb/app/deploy/verify-build-sha.sh" "$@" >"$sb/vlog" 2>&1
+  echo $?
+}
+sb=$(new_sandbox verify-optional)
+seed_running "$sb" deadbeefcafe
+# 默认不校验 preview-gateway（保持既有三服务行为）
+rc=$(run_verify "$sb" deadbeefcafe)
+check_rc "$rc" 0 "默认三服务校验通过"
+check_grep "$sb/vlog" "一致性校验通过：api/runner/web 均为 deadbeefcafe" "默认输出三服务汇总"
+check_no_grep "$sb/vlog" "preview-gateway" "默认不检查 preview-gateway"
+# 显式 --include-preview-gateway：容器缺失时 fail-closed
+rc=$(run_verify "$sb" deadbeefcafe --include-preview-gateway)
+check_rc "$rc" 1 "显式包含 preview-gateway 但缺失时失败"
+check_grep "$sb/vlog" "preview-gateway MISSING" "指出 preview-gateway 缺失"
+# 补上容器后通过
+touch "$sb/state/containers/preview-gateway"
+printf '%s\n' deadbeefcafe >"$sb/state/sha/preview-gateway"
+rc=$(run_verify "$sb" deadbeefcafe --include-preview-gateway)
+check_rc "$rc" 0 "preview-gateway 存在时校验通过"
+check_grep "$sb/vlog" "preview-gateway 一致性校验通过：deadbeefcafe" "输出 preview-gateway 通过"
+# --expect 带 preview-gateway= 也会自动校验
+rc=$(run_verify "$sb" deadbeefcafe --expect 'api=deadbeefcafe web=deadbeefcafe runner=deadbeefcafe preview-gateway=deadbeefcafe')
+check_rc "$rc" 0 "--expect 含 preview-gateway 校验通过"
+check_grep "$sb/vlog" "preview-gateway 一致性校验通过：deadbeefcafe" "--expect 自动启用 preview-gateway 校验"
 
 echo
 printf '通过 %d，失败 %d\n' "$passed" "$failed"

@@ -7,7 +7,7 @@
 #   bash deploy/remote.sh --check          # 只读健康检查（不动服务，不需要 --yes）
 #   bash deploy/remote.sh --rollback       # 预演回滚到上一个版本
 #   bash deploy/remote.sh --rollback --yes # 真正回滚
-#   bash deploy/remote.sh --yes --services web  # 只构建/重启指定服务（api,web,runner 逗号分隔；默认全部）
+#   bash deploy/remote.sh --yes --services web  # 只构建/重启指定服务（api,web,runner,preview-gateway 逗号分隔；默认全部）
 #
 # 在 macOS/Linux 本机运行时通过 ssh + rsync 同步源码；直接在目标机上运行时跳过同步。
 #
@@ -24,9 +24,11 @@
 #   否则会与外部数据库争端口，整批容器会停在 Created。
 # - runner 在 compose profile 里，命令必须带 --profile runner。
 # - 目标机上的项目目录不要求是 git 仓库：源码由本脚本 rsync 过去，镜像在目标机上 build。
-# - 不 sudo、不写密码、只操作本项目的 api/runner/web 三个服务。
-# - 构建时把本机 HEAD（短 sha，可用 DEPLOY_GIT_SHA 覆盖）作为 GIT_SHA 注入 api/web/runner
-#   镜像（环境变量 VEGA_BUILD_SHA）；up 后逐个容器校验，不一致立即失败退出，不留半新半旧部署。
+# - 不 sudo、不写密码、只操作本项目的 api/runner/web/preview-gateway 四个服务
+#   （preview-gateway 与 api 同镜像，承载微调预览 18100-18199 端口；默认部署自动构建并启动）。
+# - 构建时把本机 HEAD（短 sha，可用 DEPLOY_GIT_SHA 覆盖）作为 GIT_SHA 注入
+#   api/web/runner/preview-gateway 镜像（环境变量 VEGA_BUILD_SHA）；up 后逐个容器校验，
+#   不一致立即失败退出，不留半新半旧部署（旧部署尚无 preview-gateway 时按可选服务跳过校验）。
 # - 真部署/回滚（--yes）有两级互斥锁：本机 mkdir 锁目录 + 目标机 flock .deploy.lock，
 #   拿不到锁立即报错退出，避免两次部署交叉执行。
 # - 重启 runner 前默认等待活跃 runner_task 排空（每 DEPLOY_DRAIN_INTERVAL=10s 查询，
@@ -71,7 +73,7 @@ while [[ $# -gt 0 ]]; do
     --rollback) ACTION=rollback ;;
     --yes|-y)   ASSUME_YES=1 ;;
     --services)
-      [[ $# -ge 2 ]] || { echo "参数 --services 需要一个值（如 api,web）" >&2; exit 2; }
+      [[ $# -ge 2 ]] || { echo "参数 --services 需要一个值（如 api,web,preview-gateway）" >&2; exit 2; }
       SERVICES_ARG=$2; SERVICES_SET=1; shift ;;
     --services=*) SERVICES_ARG=${1#*=}; SERVICES_SET=1 ;;
     -h|--help)  usage; exit 0 ;;
@@ -80,26 +82,26 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
-# --services：逗号分隔的服务子集；默认全部。校验后按 api web runner 固定顺序去重。
+# --services：逗号分隔的服务子集；默认全部。校验后按 api web runner preview-gateway 固定顺序去重。
 SELECTED=()
 if [[ $SERVICES_SET -eq 1 ]]; then
   for svc in $(printf '%s' "$SERVICES_ARG" | tr ',' ' '); do
     case $svc in
-      api|web|runner) ;;
-      *) echo "未知服务: ${svc}（可选 api,web,runner）" >&2; exit 2 ;;
+      api|web|runner|preview-gateway) ;;
+      *) echo "未知服务: ${svc}（可选 api,web,runner,preview-gateway）" >&2; exit 2 ;;
     esac
   done
-  for svc in api web runner; do
+  for svc in api web runner preview-gateway; do
     for req in $(printf '%s' "$SERVICES_ARG" | tr ',' ' '); do
       if [[ $req == "$svc" ]]; then SELECTED+=("$svc"); break; fi
     done
   done
   if (( ${#SELECTED[@]} == 0 )); then
-    echo "--services 至少包含一个服务（api,web,runner）" >&2
+    echo "--services 至少包含一个服务（api,web,runner,preview-gateway）" >&2
     exit 2
   fi
 else
-  SELECTED=(api web runner)
+  SELECTED=(api web runner preview-gateway)
 fi
 
 # --check 只读，直接执行；部署/回滚默认 dry-run，--yes 才动手。
@@ -456,25 +458,33 @@ preflight() {
 }
 
 deploy() {
-  local ts svc sha partial=0 expect_str=""
+  local ts svc sha partial=0 expect_str="" pg_flag=""
   ts=$(date +%Y%m%d-%H%M%S)
 
-  for svc in api web runner; do
+  for svc in api web runner preview-gateway; do
     is_selected "$svc" || partial=1
   done
 
   step "部署信息"
   note "git sha: ${GIT_SHA:-<未知>}"
   note "构建服务: ${SELECTED[*]}"
+  if (( partial == 0 )); then
+    pg_flag=" --include-preview-gateway"
+  fi
   if (( partial )); then
     # 未重建服务按当前容器里的 VEGA_BUILD_SHA 校验，先确认有值再动手（失败前不改任何状态）。
     if [[ -n $GIT_SHA ]]; then
-      for svc in api web runner; do
+      for svc in api web runner preview-gateway; do
         if is_selected "$svc"; then
           sha=$GIT_SHA
         else
           sha=$(service_build_sha "$svc")
           if [[ -z $sha ]]; then
+            if [[ $svc == preview-gateway ]]; then
+              # 老部署可能还没有 preview-gateway（可选服务）：未构建且容器缺失/无 sha 时跳过校验
+              note "未构建 preview-gateway 且当前容器缺失/无 VEGA_BUILD_SHA（旧版本尚未包含该服务），跳过其校验"
+              continue
+            fi
             if [[ $DRY_RUN -eq 1 ]]; then
               sha="<当前值>"
             else
@@ -486,12 +496,15 @@ deploy() {
         expect_str+="${expect_str:+ }$svc=$sha"
       done
     fi
+    if [[ " $expect_str " == *" preview-gateway="* ]]; then
+      pg_flag=" --include-preview-gateway"
+    fi
     note "其余服务保持当前运行版本（--services 只构建/重启上面列出的服务）"
   fi
   note "开始时间: $(date '+%F %T')"
 
   step "1/7 给当前镜像打回滚 tag（rollback-${ts}）"
-  on_server "for svc in api web runner; do if docker image inspect vega-\$svc:latest >/dev/null 2>&1; then docker tag vega-\$svc:latest vega-\$svc:rollback-$ts; fi; done"
+  on_server "for svc in api web runner preview-gateway; do if docker image inspect vega-\$svc:latest >/dev/null 2>&1; then docker tag vega-\$svc:latest vega-\$svc:rollback-$ts; fi; done"
 
   step "2/7 同步源码到目标机"
   if [[ $MODE == ssh ]]; then
@@ -525,11 +538,11 @@ deploy() {
   else
     if (( partial )); then
       note "期望 VEGA_BUILD_SHA（按服务）：$expect_str"
-      on_server "bash deploy/verify-build-sha.sh '$GIT_SHA' --expect '$expect_str'" \
+      on_server "bash deploy/verify-build-sha.sh '$GIT_SHA' --expect '$expect_str'$pg_flag" \
         || { note "容器内代码与本次提交不一致（见上方 expected/actual）；修复后重试，或 --rollback --yes 回滚"; exit 1; }
     else
       note "期望 VEGA_BUILD_SHA=$GIT_SHA"
-      on_server "bash deploy/verify-build-sha.sh '$GIT_SHA'" \
+      on_server "bash deploy/verify-build-sha.sh '$GIT_SHA'$pg_flag" \
         || { note "容器内代码与本次提交不一致（见上方 expected/actual）；修复后重试，或 --rollback --yes 回滚"; exit 1; }
     fi
   fi
@@ -552,7 +565,7 @@ check() {
   step "容器状态"
   on_server "$DC ps"
   step "镜像"
-  on_server "docker images --format '{{.Repository}}:{{.Tag}}  {{.CreatedSince}}  {{.ID}}' | grep -E '^vega-(api|web|runner):' || true"
+  on_server "docker images --format '{{.Repository}}:{{.Tag}}  {{.CreatedSince}}  {{.ID}}' | grep -E '^vega-(api|web|runner|preview-gateway):' || true"
   step "活跃任务"
   active_json=$(active_tasks_json)
   active_count=$(active_task_count "$active_json")
@@ -592,30 +605,42 @@ manual_rollback() {
 人工回滚步骤：
   1) $step1
   2) cd $REMOTE_DIR
-  3) docker images | grep -E 'vega-(api|web|runner)'   # 找上一个可用镜像 ID
-  4) docker tag <旧镜像ID或tag> vega-api:latest        # web、runner 同理
-  5) $DC up -d --no-deps --force-recreate api runner web
+  3) docker images | grep -E 'vega-(api|web|runner|preview-gateway)'   # 找上一个可用镜像 ID
+  4) docker tag <旧镜像ID或tag> vega-api:latest        # web、runner、preview-gateway 同理
+  5) $DC up -d --no-deps --force-recreate api runner web preview-gateway
 或者回到旧源码重新部署：本机 git checkout <旧 commit> && bash deploy/remote.sh --yes
 EOF
   exit 1
 }
 
 rollback() {
-  local api_tag web_tag runner_tag missing=""
+  local api_tag web_tag runner_tag preview_tag missing="" tag_cmd up_services rmi_args
   api_tag=$(capture_server "docker images --format '{{.Tag}}' vega-api | grep '^rollback-' | sort | tail -n1" || true)
   web_tag=$(capture_server "docker images --format '{{.Tag}}' vega-web | grep '^rollback-' | sort | tail -n1" || true)
   runner_tag=$(capture_server "docker images --format '{{.Tag}}' vega-runner | grep '^rollback-' | sort | tail -n1" || true)
-  note "解析到的 rollback tag：api=${api_tag:-<无>} web=${web_tag:-<无>} runner=${runner_tag:-<无>}"
+  preview_tag=$(capture_server "docker images --format '{{.Tag}}' vega-preview-gateway | grep '^rollback-' | sort | tail -n1" || true)
+  note "解析到的 rollback tag：api=${api_tag:-<无>} web=${web_tag:-<无>} runner=${runner_tag:-<无>} preview-gateway=${preview_tag:-<无>}"
   [[ -n $api_tag ]]    || missing+="vega-api "
   [[ -n $web_tag ]]    || missing+="vega-web "
   [[ -n $runner_tag ]] || missing+="vega-runner "
   [[ -z $missing ]] || manual_rollback "$missing"
 
-  step "回滚到 api:$api_tag web:$web_tag runner:$runner_tag"
-  note "把这三个 rollback tag 重新打成 :latest，再 --no-deps 重建 api/runner/web（不启动 db）"
+  step "回滚到 api:$api_tag web:$web_tag runner:$runner_tag${preview_tag:+ preview-gateway:$preview_tag}"
+  tag_cmd="docker tag vega-api:$api_tag vega-api:latest && docker tag vega-web:$web_tag vega-web:latest && docker tag vega-runner:$runner_tag vega-runner:latest"
+  up_services="api runner web"
+  rmi_args="vega-api:$api_tag vega-web:$web_tag vega-runner:$runner_tag"
+  if [[ -n $preview_tag ]]; then
+    note "把 rollback tag 重新打成 :latest，再 --no-deps 重建 api/runner/web/preview-gateway（不启动 db）"
+    tag_cmd+=" && docker tag vega-preview-gateway:$preview_tag vega-preview-gateway:latest"
+    up_services+=" preview-gateway"
+    rmi_args+=" vega-preview-gateway:$preview_tag"
+  else
+    note "preview-gateway 无 rollback tag（旧部署尚未包含该服务），本次回滚跳过它"
+    note "把这三个 rollback tag 重新打成 :latest，再 --no-deps 重建 api/runner/web（不启动 db）"
+  fi
   drain_runner_tasks
-  on_server "docker tag vega-api:$api_tag vega-api:latest && docker tag vega-web:$web_tag vega-web:latest && docker tag vega-runner:$runner_tag vega-runner:latest"
-  on_server "$DC up -d --no-deps --force-recreate api runner web"
+  on_server "$tag_cmd"
+  on_server "$DC up -d --no-deps --force-recreate $up_services"
 
   step "等待 api healthy"
   if [[ $DRY_RUN -eq 1 ]]; then
@@ -627,7 +652,7 @@ rollback() {
   step "结果"
   health_report || exit 1
   # 用掉的 rollback tag 删掉，下次 --rollback 继续回上一个版本。
-  on_server "docker rmi vega-api:$api_tag vega-web:$web_tag vega-runner:$runner_tag"
+  on_server "docker rmi $rmi_args"
   note "已回滚。当前 latest 是旧版本；重新 --yes 部署即可回到新版本。"
 }
 

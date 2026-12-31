@@ -887,6 +887,16 @@ def dev_args(session_id: str) -> list[str]:
     ]
 
 
+def fine_tune_args(session_id: str, resume: bool) -> list[str]:
+    """微调回合：写权限同开发任务（--dangerously-skip-permissions），支持线程级会话续跑。"""
+    return [
+        "--dangerously-skip-permissions",
+        *_SETTING_SOURCES,
+        "--resume" if resume else "--session-id",
+        session_id,
+    ]
+
+
 def _rule_path(p: str) -> str:
     """权限规则里的路径（gitignore 四分法）：家目录内用 ~/，其余绝对路径用 //。"""
     home = os.path.expanduser("~").rstrip("/")

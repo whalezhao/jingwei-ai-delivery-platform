@@ -1,0 +1,12 @@
+[fine-tune-desktop.png] console.error: Failed to load resource: the server responded with a status of 404 (Not Found)
+[fine-tune-desktop.png] clicked open-preview
+[fine-tune-desktop.png] preview body: 样例微调应用 新增按钮
+[fine-tune-desktop.png] iframe present=true
+[fine-tune-desktop.png] saved /home/ai/orca/workspaces/vega/cowrie/e2e-evidence/fine-tune-20261231/screenshots/fine-tune-desktop.png
+[fine-tune-desktop.png] saved /home/ai/orca/workspaces/vega/cowrie/e2e-evidence/fine-tune-20261231/screenshots/fine-tune-desktop-viewport.png
+[fine-tune-narrow.png] console.error: Failed to load resource: the server responded with a status of 404 (Not Found)
+[fine-tune-narrow.png] clicked open-preview
+[fine-tune-narrow.png] preview body: 样例微调应用 新增按钮
+[fine-tune-narrow.png] iframe present=true
+[fine-tune-narrow.png] saved /home/ai/orca/workspaces/vega/cowrie/e2e-evidence/fine-tune-20261231/screenshots/fine-tune-narrow.png
+[fine-tune-narrow.png] saved /home/ai/orca/workspaces/vega/cowrie/e2e-evidence/fine-tune-20261231/screenshots/fine-tune-narrow-viewport.png

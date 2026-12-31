@@ -30,6 +30,7 @@ import httpx
 from .claude import (
     ClaudeError,
     dev_args,
+    fine_tune_args,
     egm_job_args,
     egm_plan_args,
     egm_review_args,
@@ -38,7 +39,7 @@ from .claude import (
     review_args,
     run_claude,
 )
-from . import bili, crg_review
+from . import bili, crg_review, preview_runner
 from .config import get_settings
 from .crg_http import CrgHttpPool
 from .numbering import gen_session_id
@@ -337,6 +338,17 @@ class Runner:
         # 优雅退出：收到 SIGTERM/SIGINT 后停止认领新任务，等待执行中任务结束
         self.draining = False
         self._drain_event = asyncio.Event()
+        self._preview_manager: preview_runner.PreviewManager | None = None
+
+    @property
+    def previews(self) -> preview_runner.PreviewManager:
+        if self._preview_manager is None:
+            self._preview_manager = preview_runner.PreviewManager(self.workdir or _workdir())
+        return self._preview_manager
+
+    async def stop_previews(self) -> None:
+        if self._preview_manager is not None:
+            await self._preview_manager.stop_all()
 
     def request_drain(self) -> None:
         """请求排空：不再认领新任务（长轮询立即中断），已领任务继续跑。"""
@@ -657,6 +669,15 @@ class Runner:
                 await self._exec_egm_review(tid, task["payload"])
             elif task["type"] == "egm_job":
                 await self._exec_egm_job(tid, task["payload"])
+            elif task["type"] == "fine_tune_turn":
+                # 同一微调线程×系统串行：多轮共用 worktree 与 claude session
+                key = (task["payload"].get("thread_id") or 0) * 100000 + (task["payload"].get("system_id") or 0)
+                async with self._req_lock(key):
+                    await self._exec_fine_tune_turn(tid, task["payload"])
+            elif task["type"] == "preview_start":
+                await self._exec_preview_start(tid, task["payload"])
+            elif task["type"] == "preview_stop":
+                await self._exec_preview_stop(tid, task["payload"])
             else:
                 await self._result(tid, "failed", f"未知任务类型 {task['type']}")
         except ClaudeError as e:
@@ -1564,6 +1585,280 @@ class Runner:
         async with self._repo_lock(payload["git_http_url"]):
             _git("--git-dir", git_dir, "worktree", "remove", "--force", str(wt))
         await self._result(task_id, "done", data={"status": "pushed", "branch": branch, "commits": commits})
+
+    # ---------- 微调（Fine-tune）与预览 ----------
+
+    async def _fine_tune_attachment_paths(self, payload: dict) -> list[str]:
+        """下载微调回合附件/标注截图到本机（目录按线程+回合隔离）。"""
+        atts = payload.get("attachments") or []
+        if not atts:
+            return []
+        base = (
+            (self.workdir or _workdir())
+            / "attachments"
+            / f"ft-{payload.get('thread_id')}-{payload.get('turn_id')}"
+        )
+        base.mkdir(parents=True, exist_ok=True)
+        paths: list[str] = []
+        for a in atts:
+            name = (a.get("filename") or "").replace("\\", "/").rsplit("/", 1)[-1]
+            if not name:
+                continue
+            dest = base / f"{a['id']}-{name}"
+            r = await self.client.get(
+                f"/api/runner/requirements/{payload['requirement_id']}/fine-tune/attachments/{a['id']}/raw"
+            )
+            r.raise_for_status()
+            dest.write_bytes(r.content)
+            paths.append(str(dest))
+        return paths
+
+    async def _prepare_fine_tune_worktree(
+        self, payload: dict
+    ) -> tuple[Path, Path, str]:
+        """准备微调 worktree（跨轮保留；丢失从分支 HEAD/基线重建；已有未提交改动不丢）。"""
+        wd = self.workdir or _workdir()
+        if self.workdir:
+            self.workdir.mkdir(parents=True, exist_ok=True)
+        wt = wd / "worktrees" / f"ft-{payload['thread_id']}-{payload['system_id']}"
+        branch = payload["branch"]
+        base = payload.get("base_branch") or payload.get("default_branch") or "master"
+        base_sha = (payload.get("base_sha") or "").strip()
+        existing = bool(payload.get("existing_branch"))
+        url = payload["git_http_url"]
+        async with self._repo_lock(url):
+            await self._ensure_project_repo(payload)
+            repo_dir = self._repo_dir(url)
+            git_dir = str(repo_dir / ".git")
+            if existing:
+                ref = f"refs/heads/{branch}"
+                present = _git(
+                    "--git-dir", git_dir, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False
+                ).strip()
+                if not present:
+                    authed = self._with_token(url, payload.get("git_token", ""))
+                    _git(
+                        "--git-dir", git_dir, "fetch", authed,
+                        f"+refs/heads/{branch}:refs/heads/{branch}", check=False,
+                    )
+                    present = _git(
+                        "--git-dir", git_dir, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False
+                    ).strip()
+                if not present:
+                    raise RuntimeError(f"微调分支 {branch} 在远端不存在，无法续跑")
+                start_ref = ref
+                expected_sha = present
+            else:
+                if base_sha:
+                    await self._ensure_commit(repo_dir, git_dir, payload, base_sha)
+                    start_ref = base_sha
+                    expected_sha = base_sha
+                else:
+                    start_ref, _is_tag = _resolve_base_ref(git_dir, base)
+                    expected_sha = _git(
+                        "--git-dir", git_dir, "rev-parse", f"{start_ref}^{{commit}}"
+                    ).strip()
+            if wt.exists() and not (wt / ".git").exists():
+                shutil.rmtree(wt, ignore_errors=True)
+            reused = False
+            if (wt / ".git").exists():
+                dirty = _git("status", "--porcelain", cwd=str(wt), check=False).strip()
+                if dirty:
+                    # 上一轮失败留下的未提交改动：保留继续做
+                    reused = True
+                elif existing:
+                    reused = True
+                else:
+                    ahead = _git(
+                        "rev-list", "--count", f"{expected_sha}..HEAD", cwd=str(wt), check=False
+                    ).strip()
+                    try:
+                        reused = int(ahead) > 0
+                    except ValueError:
+                        reused = False
+            if not reused:
+                if wt.exists():
+                    _git("--git-dir", git_dir, "worktree", "remove", "--force", str(wt), check=False)
+                    if wt.exists():
+                        shutil.rmtree(wt)
+                _git("--git-dir", git_dir, "worktree", "prune", check=False)
+                _git("--git-dir", git_dir, "worktree", "add", "--detach", str(wt), start_ref)
+                actual = _git("rev-parse", "HEAD", cwd=str(wt)).strip()
+                if expected_sha and actual != expected_sha:
+                    _git("--git-dir", git_dir, "worktree", "remove", "--force", str(wt), check=False)
+                    raise RuntimeError(
+                        f"微调 worktree 基线 preflight 失败：期望 {expected_sha}，实际 {actual}"
+                    )
+            elif existing:
+                # 干净且已有分支：确保检出到分支最新提交
+                dirty = _git("status", "--porcelain", cwd=str(wt), check=False).strip()
+                if not dirty:
+                    cur = _git("rev-parse", "HEAD", cwd=str(wt), check=False).strip()
+                    if expected_sha and cur != expected_sha:
+                        _git("checkout", "-q", "--detach", "-f", expected_sha, cwd=str(wt))
+            return wt, repo_dir, git_dir
+
+    async def _run_fine_tune_claude(
+        self, task_id: int, payload: dict, wt: Path, env: dict[str, str], prompt: str
+    ) -> str:
+        session_id = payload["session_id"]
+        resume = bool(payload.get("resume"))
+
+        async def once(use_resume: bool) -> str:
+            chunks: list[str] = []
+            final_text = ""
+            async for evt in run_claude(
+                fine_tune_args(session_id, use_resume),
+                env,
+                cwd=str(wt),
+                prompt=prompt,
+                partial=True,
+            ):
+                if evt["kind"] == "text" and not evt.get("parent"):
+                    chunks.append(evt["text"])
+                elif evt["kind"] == "result":
+                    final_text = evt["text"] or final_text
+                elif evt["kind"] == "timing":
+                    continue
+                await self._emit(task_id, evt)
+            return final_text or "".join(chunks)
+
+        try:
+            return await once(resume)
+        except ClaudeError as e:
+            if not resume or "No conversation found" not in str(e):
+                raise
+            await self._emit(task_id, {"kind": "text", "text": "（会话已失效，基于对话摘要重建会话后重试）"})
+            return await once(False)
+
+    async def _exec_fine_tune_turn(self, task_id: int, payload: dict) -> None:
+        prompt = payload["prompt"]
+        att_paths = await self._fine_tune_attachment_paths(payload)
+        prompt = self._with_attachments(prompt, att_paths)
+        wt, repo_dir, git_dir = await self._prepare_fine_tune_worktree(payload)
+        start_sha = _git("rev-parse", "HEAD", cwd=str(wt)).strip()
+        _git("config", "user.name", "经纬AI研发交付平台 Agent", cwd=str(wt))
+        _git("config", "user.email", "vega@runner.local", cwd=str(wt))
+        wd = self.workdir or _workdir()
+        cache_env = self._dev_cache_env(wd)
+        self._install_precommit_hooks(wt, cache_env)
+        home = Path(tempfile.mkdtemp(prefix=f"vega-ft-{task_id}-"))
+        env = {
+            **cache_env,
+            **payload["claude_env"],
+            "HOME": str(home),
+            "TMPDIR": str(home),
+            "CRG_REPO_ROOT": str(repo_dir),
+        }
+        await self._prepare_dev_workspace(wt, env)
+        await self._crg_ready(repo_dir, timeout=20)
+        try:
+            text = await self._run_fine_tune_claude(task_id, payload, wt, env, prompt)
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
+
+        # 未提交的兜底提交（模型常忘记 commit；不让整轮改动白做）
+        dirty = _git("status", "--porcelain", cwd=str(wt)).strip()
+        if dirty:
+            req_code = payload.get("requirement_code") or f"ft-{payload.get('thread_id')}"
+            _git("add", "-A", cwd=str(wt))
+            _git(
+                "-c", "user.name=经纬AI研发交付平台 Agent",
+                "-c", "user.email=vega@runner.local",
+                "commit", "-m", f"fix({req_code}): 微调本轮改动", cwd=str(wt), stderr_tail=2000,
+            )
+        commits_ahead = _git(
+            "rev-list", "--count", f"{start_sha}..HEAD", cwd=str(wt), check=False
+        ).strip()
+        changed = [
+            line.strip()
+            for line in _git(
+                "diff", "--name-only", f"{start_sha}..HEAD", cwd=str(wt), check=False
+            ).splitlines()
+            if line.strip()
+        ]
+        if not commits_ahead or int(commits_ahead) == 0:
+            await self._result(
+                task_id,
+                "done",
+                data={
+                    "status": "no_change",
+                    "branch": payload["branch"],
+                    "start_sha": start_sha,
+                    "changed_files": [],
+                    "text": text,
+                    "test_summary": None,
+                },
+            )
+            return
+        commit_sha = _git("rev-parse", "HEAD", cwd=str(wt)).strip()
+        test_cmd = preview_runner.resolve_test_cmd(wt, payload.get("preview_config") or {})
+        test_summary = None
+        if test_cmd:
+            test_env = {
+                "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+                "HOME": str(wd),
+                "LANG": os.environ.get("LANG", "C.UTF-8"),
+                "CI": "1",
+                **cache_env,
+            }
+            test_summary = await asyncio.to_thread(
+                preview_runner.run_test_cmd, test_cmd, wt, test_env
+            )
+        authed = self._with_token(payload["git_http_url"], payload["git_token"])
+        cred_dir = Path(tempfile.mkdtemp(prefix=f"vega-ftcred-{task_id}-"))
+        cred = cred_dir / ".git-credentials"
+        host = urlparse(payload["git_http_url"]).netloc
+        cred.write_text(f"https://oauth2:{payload['git_token']}@{host}\n", encoding="utf-8")
+        cred.chmod(0o600)
+        try:
+            _git(
+                "-c", f"credential.helper=store --file={cred}",
+                "push", authed, f"HEAD:refs/heads/{payload['branch']}",
+                cwd=str(wt), stderr_tail=2000,
+            )
+        finally:
+            shutil.rmtree(cred_dir, ignore_errors=True)
+        await self._result(
+            task_id,
+            "done",
+            data={
+                "status": "pushed",
+                "branch": payload["branch"],
+                "commit_sha": commit_sha,
+                "start_sha": start_sha,
+                "changed_files": changed,
+                "test_summary": test_summary,
+                "text": text,
+            },
+        )
+
+    async def _exec_preview_start(self, task_id: int, payload: dict) -> None:
+        try:
+            wt, _repo_dir, _git_dir = await self._prepare_fine_tune_worktree(payload)
+        except Exception as e:  # noqa: BLE001 worktree 准备失败也按预览失败回传清晰原因
+            await self._result(
+                task_id,
+                "done",
+                data={"status": "failed", "error": f"准备微调 worktree 失败：{e}", "log_tail": ""},
+            )
+            return
+        data = await self.previews.start(
+            thread_id=int(payload["thread_id"]),
+            system_id=int(payload["system_id"]),
+            kind=str(payload["kind"]),
+            worktree=wt,
+            system_preview_config=payload.get("preview_config") or {},
+        )
+        await self._result(task_id, "done", data=data)
+
+    async def _exec_preview_stop(self, task_id: int, payload: dict) -> None:
+        data = await self.previews.stop(
+            thread_id=int(payload["thread_id"]),
+            system_id=int(payload["system_id"]),
+            kind=str(payload["kind"]),
+        )
+        await self._result(task_id, "done", data=data)
 
     async def _ensure_commit(self, repo_dir: Path, git_dir: str, payload: dict, sha: str) -> None:
         """确保 commit 存在于常驻仓库：本地没有就尝试从带 token 的远端按 sha 拉取。"""
@@ -2648,6 +2943,11 @@ async def _worker_main() -> None:
     except Exception:  # noqa: BLE001 - fail-safe：bili 起不来也要让 runner 继续跑，后续直连
         log.warning("bili 代理初始化异常，claude 将直连原上游", exc_info=True)
     runner = Runner()
+    # 启动清理上一进程残留的 ft-* 预览进程（释放端口）
+    try:
+        preview_runner.cleanup_stale_previews()
+    except Exception:  # noqa: BLE001 清理失败不阻塞启动
+        log.warning("清理残留预览进程失败", exc_info=True)
     log.info("runner %s 启动，api=%s", name, s.api_url)
     loop = asyncio.get_running_loop()
     stop = asyncio.Event()
@@ -2674,6 +2974,8 @@ async def _worker_main() -> None:
         with contextlib.suppress(asyncio.CancelledError):
             await worker
     await runner.drain(_runner_drain_seconds())
+    with contextlib.suppress(Exception):
+        await runner.stop_previews()
     heartbeat.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await heartbeat

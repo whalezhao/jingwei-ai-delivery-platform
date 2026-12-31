@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..bus import bus
 from ..autoflow import try_autoflow
+from .. import fine_tune as ft
 from ..bug_feedback import mr_target_branch
 from ..config import get_settings
 from ..db import get_db
@@ -32,6 +33,8 @@ from ..models import (
     DevTask,
     DevTaskEvent,
     EgmReport,
+    FineTuneAttachment,
+    FineTuneJob,
     MrReview,
     Person,
     PlanAttachment,
@@ -145,6 +148,11 @@ async def next_task(
         if dev and dev.status == "queued":
             dev.status = "running"
             await db.commit()
+    elif claimed["type"] == "fine_tune_turn" and claimed["payload"].get("fine_tune_job_id"):
+        job = await db.get(FineTuneJob, int(claimed["payload"]["fine_tune_job_id"]))
+        if job and job.status == "queued":
+            job.status = "running"
+            await db.commit()
     task = {"id": task_id, "type": claimed["type"], "payload": claimed["payload"]}
     if queue_wait is not None:
         task["queue_wait"] = queue_wait
@@ -171,6 +179,25 @@ async def get_doc_raw(
     return Response(
         doc.content,
         media_type="application/octet-stream",
+        headers={"content-disposition": f"attachment; filename*=UTF-8''{fn}"},
+    )
+
+
+@router.get("/requirements/{req_id}/fine-tune/attachments/{att_id}/raw")
+async def get_fine_tune_attachment_raw(
+    req_id: int,
+    att_id: int,
+    node: RunnerNode = Depends(_auth_node),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """runner 下载微调附件/标注截图原始字节。"""
+    att = await db.get(FineTuneAttachment, att_id)
+    if not att or att.requirement_id != req_id:
+        raise HTTPException(404, "附件不存在")
+    fn = quote(att.filename)
+    return Response(
+        att.content,
+        media_type=att.mime or "application/octet-stream",
         headers={"content-disposition": f"attachment; filename*=UTF-8''{fn}"},
     )
 
@@ -206,6 +233,12 @@ async def post_events(
         raise HTTPException(404, "任务不存在或不属于该节点")
     # runner 仍在持续上报事件 → 续约，僵死任务兜底扫描不会误伤
     touch_task_lease(task.id)
+    if task.type == "fine_tune_turn":
+        await ft.append_events(db, task, body.events)
+        await db.commit()
+        return {"ok": True}
+    if task.type in ("preview_start", "preview_stop"):
+        return {"ok": True}
     # plan 直播帧带模式，SSE 据此只推给同模式的订阅者
     plan_mode = (task.payload or {}).get("mode", "plan")
     # dev_task 全过程落库留痕（SSE 只在直播时可见，回看靠这张表）。
@@ -341,6 +374,14 @@ async def _apply_result(db: AsyncSession, task: RunnerTask, body: TaskResultIn) 
         await _finish_egm_review(db, task, body)
     elif task.type == "egm_job":
         await _finish_egm_job(db, task, body)
+    elif task.type == "fine_tune_turn":
+        await ft.finish_fine_tune_job(
+            db, task, status=task.status, data=body.data or {}, error=body.error
+        )
+    elif task.type in ("preview_start", "preview_stop"):
+        await ft.finish_preview_task(
+            db, task, status=task.status, data=body.data or {}, error=body.error
+        )
 
 
 _ORPHAN_ERROR = "runner 重启，任务中断，请重试本轮"
@@ -1516,7 +1557,10 @@ async def _finish_mr_review(db: AsyncSession, task: RunnerTask, body: TaskResult
                 .order_by(DevTask.id.desc())
                 .limit(1)
             )
-        if req_id:
+        if req_id and await ft.has_active_fine_tune(db, req_id):
+            log.info("mr_review !%s skip rework: requirement %s has active fine-tune", review.mr_iid, req_id)
+            should_rework = False
+        if should_rework and req_id:
             findings = (
                 _compact_rework_findings(review)
                 if only_introduced

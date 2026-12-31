@@ -1,0 +1,20 @@
+# PR #160 review 3 项修复验证（2026-12-31）
+# 1) 自动识别预览内部端口分配：
+#    - api/tests/test_fine_tune.py::test_auto_detected_preview_commands_use_allocated_port
+#      （vite --port / next -p / uvicorn --port / django 0.0.0.0:P / maven --server.port + SERVER_PORT；自定义 preview_config 仍用其 port）
+#    - api/tests/test_fine_tune.py::test_preview_manager_two_auto_frontends_get_distinct_ports
+#      （两个不同线程并发启动自动识别前端预览，均 running、internal_port 不同，各自监听自己端口；stop 后端口释放）
+#    - 本地 e2e 复跑 run_local_e2e.py：frontend preview running internal_port=5175 command='pnpm run dev'（原 5173/5174 占用时自动避开），E2E FLOW PASSED
+# 2) preview_config.env 对无编辑权限者遮盖：
+#    - api/tests/test_system_edit_permissions.py::test_preview_config_env_masked_for_non_editors
+#      （管理员/系统负责人拿原值；无编辑权限 can_edit=false 时 env 值均为 ***，键名/命令/端口/test_cmd 保留；PUT 仍 403）
+# 3) deploy/remote.sh + verify-build-sha.sh 纳入 preview-gateway：
+#    - deploy/tests/sandbox-test.sh：通过 101，失败 0（含默认全量 build/up/verify preview-gateway；--services preview-gateway；
+#      全量未构建 preview-gateway fail-closed；旧三服务部署 --services web 跳过可选 preview-gateway 校验；
+#      verify-build-sha 默认三服务/--include-preview-gateway/--expect 含 preview-gateway 三种模式）
+#    - deploy/README.md 已补充 preview-gateway 服务、18100-18199 端口段与部署说明
+#
+# 命令与结果：
+#   cd api && uv run pytest -q tests/test_fine_tune.py tests/test_system_edit_permissions.py tests/test_crud.py  => 35 passed
+#   bash deploy/tests/sandbox-test.sh => 通过 101，失败 0
+#   cd api && uv run python ../e2e-evidence/fine-tune-20261231/run_local_e2e.py => E2E FLOW PASSED（internal_port=5175）

@@ -198,3 +198,65 @@ async def test_system_create_and_delete_still_admin_only(admin_client, client, d
     assert r.status_code == 200, r.text
     r = await client.delete(f"/api/systems/{sid}", headers=_auth(tok))
     assert r.status_code == 403
+
+
+async def test_preview_config_env_masked_for_non_editors(admin_client, client, db, seeded):
+    """系统 preview_config 可能含业务密钥：无编辑权限者只见 env 键名（值 ***），编辑者仍拿原值。"""
+    group_id = seeded["group"].id
+    owner_tok, owner = await _login_new(client, db, "cfg-owner")
+    outsider_tok, outsider = await _login_new(client, db, "cfg-outsider")
+    cfg = {
+        "frontend": {
+            "cmd": "pnpm dev --host 0.0.0.0 --port 5173",
+            "port": 5173,
+            "health_path": "/",
+            "env": {"API_KEY": "secret-front", "PUBLIC_FLAG": "1"},
+        },
+        "backend": {
+            "cmd": "uvicorn app.main:app --port 8000",
+            "port": 8000,
+            "env": {"DB_PASSWORD": "pw"},
+        },
+        "test_cmd": "pytest -q",
+    }
+    r = await admin_client.post(
+        "/api/systems",
+        json=_new_system(group_id, owner_person_ids=[owner.id], preview_config=cfg),
+    )
+    assert r.status_code == 200, r.text
+    created = r.json()
+    sid = created["id"]
+    # 管理员（可编辑）创建返回原值
+    assert created["can_edit"] is True
+    assert created["preview_config"]["frontend"]["env"]["API_KEY"] == "secret-front"
+
+    # 系统负责人可编辑 → 原值
+    row_owner = await _system_row(client, _auth(owner_tok), group_id, sid)
+    assert row_owner["can_edit"] is True
+    assert row_owner["preview_config"]["frontend"]["env"] == {
+        "API_KEY": "secret-front",
+        "PUBLIC_FLAG": "1",
+    }
+    assert row_owner["preview_config"]["backend"]["env"] == {"DB_PASSWORD": "pw"}
+
+    # 无编辑权限 → env 值遮盖、键名与其它字段保留
+    row_out = await _system_row(client, _auth(outsider_tok), group_id, sid)
+    assert row_out["can_edit"] is False
+    pc = row_out["preview_config"]
+    assert set(pc["frontend"]["env"].keys()) == {"API_KEY", "PUBLIC_FLAG"}
+    assert all(v == "***" for v in pc["frontend"]["env"].values())
+    assert pc["frontend"]["cmd"] == cfg["frontend"]["cmd"]
+    assert pc["frontend"]["port"] == 5173
+    assert pc["backend"]["env"] == {"DB_PASSWORD": "***"}
+    assert pc["test_cmd"] == "pytest -q"
+
+    # 遮盖是深拷贝，不改数据库/其他调用方的原值
+    row_owner_again = await _system_row(client, _auth(owner_tok), group_id, sid)
+    assert row_owner_again["preview_config"]["frontend"]["env"]["API_KEY"] == "secret-front"
+    # 无编辑权限仍不能 PUT
+    r = await client.put(
+        f"/api/systems/{sid}",
+        json={"preview_config": {"frontend": {"env": {"API_KEY": "hacked"}}}},
+        headers=_auth(outsider_tok),
+    )
+    assert r.status_code == 403

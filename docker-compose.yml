@@ -121,6 +121,32 @@ services:
       start_period: 30s
     <<: *logging
 
+  # 微调预览网关：与 api 同镜像（python -m vega.preview_gateway），每活跃预览占 18100-18199 一个端口
+  # （独立 origin）。与 runner/api 同网络，反代到 runner:<internal_port>；只在内网使用。
+  preview-gateway:
+    build:
+      context: ./api
+      target: api
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+        GIT_SHA: ${GIT_SHA:-}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      <<: *no-proxy
+      VEGA_DATABASE_URL: ${VEGA_DATABASE_URL:-postgresql+asyncpg://vega:${POSTGRES_PASSWORD:?请在 .env 设置 POSTGRES_PASSWORD}@db:5432/vega}
+      VEGA_PREVIEW_RUNNER_HOST: ${VEGA_PREVIEW_RUNNER_HOST:-runner}
+      VEGA_PREVIEW_PUBLIC_HOST: ${VEGA_PREVIEW_PUBLIC_HOST:-}
+      VEGA_PREVIEW_WEB_ORIGIN: ${VEGA_PREVIEW_WEB_ORIGIN:-}
+    command: ["python", "-m", "vega.preview_gateway"]
+    ports:
+      - "${VEGA_PREVIEW_PORTS:-18100-18199}:18100-18199"
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false
+    <<: *logging
+
   web:
     build:
       context: .

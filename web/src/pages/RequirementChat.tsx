@@ -48,6 +48,7 @@ import { useAmEnabled } from "../am";
 import PersonAvatar from "../components/PersonAvatar";
 import { LogoMark } from "../components/Logo";
 import DocPreview from "../components/DocPreview";
+import FineTune from "./FineTune";
 import EgmMark from "../components/EgmMark";
 import { rawNode } from "../eventNodes";
 import {
@@ -1417,6 +1418,8 @@ export default function RequirementChat() {
   const { groups, systems } = useGroup();
 
   const [req, setReq] = useState<any>(null);
+  const [fineAvail, setFineAvail] = useState<{ can_start: boolean; threads: any[] } | null>(null);
+  const [topView, setTopView] = useState<"chat" | "fine">("chat");
   const [loadErr, setLoadErr] = useState("");
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [streaming, setStreaming] = useState("");
@@ -1661,6 +1664,9 @@ export default function RequirementChat() {
     api<BugRound[]>(`/api/requirements/${reqId}/bug-rounds`)
       .then(setBugRounds)
       .catch(() => setBugRounds([]));
+    api<any>(`/api/requirements/${reqId}/fine-tune`)
+      .then(setFineAvail)
+      .catch(() => setFineAvail(null));
   };
   useEffect(() => {
     reload();
@@ -1668,6 +1674,7 @@ export default function RequirementChat() {
     setPreviewFull(false);
     setInfoEdit(false);
     setViewMode(null);
+    setTopView("chat");
     setAsk(null);
     setReviewStopping(null);
     setReviewDeleting(null);
@@ -2874,6 +2881,28 @@ export default function RequirementChat() {
               {req.code}
             </span>
             <Badge tone={st?.[0] ?? "neutral"}>{st ? t(st[1]) : req.status}</Badge>
+            {fineAvail && (fineAvail.can_start || (fineAvail.threads?.length ?? 0) > 0) && (
+              <div className="rc-mode-seg ml-2" role="tablist" aria-label={t("fineTune.tabAria")}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={topView === "chat"}
+                  className={topView === "chat" ? "on" : ""}
+                  onClick={() => setTopView("chat")}
+                >
+                  {t("fineTune.tabDev")}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={topView === "fine"}
+                  className={topView === "fine" ? "on" : ""}
+                  onClick={() => setTopView("fine")}
+                >
+                  {t("fineTune.tabFine")}
+                </button>
+              </div>
+            )}
           </div>
           <div className="ml-auto flex items-center gap-3 text-[0.8125rem]">
             <Link to="/reqs" className="text-primary hover:underline">
@@ -3022,6 +3051,9 @@ export default function RequirementChat() {
             )}
           </details>
 
+        {topView === "fine" ? (
+          <FineTune reqId={reqId} req={req} canWrite={canChat} />
+        ) : (
         <div className="rc-main-body">
           <div className="rc-grid">
             {/* 主区：AI 对话（页面主体）；文档预览在右侧停靠栏 */}
@@ -3584,9 +3616,10 @@ export default function RequirementChat() {
             </div>
           </div>
         </div>
+        )}
       </main>
 
-      {dockOpen && (
+      {dockOpen && topView === "chat" && (
         <>
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- 可聚焦 separator 按 ARIA 规范支持方向键调整宽度 */}
       <div

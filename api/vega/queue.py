@@ -27,7 +27,7 @@ WHERE id = (
   WHERE status='queued'
     AND (payload->>'sticky_runner_id' IS NULL
          OR payload->>'sticky_runner_id' = :rid_txt)
-  ORDER BY CASE type WHEN 'mr_review' THEN 0 WHEN 'plan_turn' THEN 1 WHEN 'egm_review' THEN 2 ELSE 3 END, id LIMIT 1
+  ORDER BY CASE type WHEN 'mr_review' THEN 0 WHEN 'plan_turn' THEN 1 WHEN 'egm_review' THEN 2 WHEN 'preview_start' THEN 2 WHEN 'preview_stop' THEN 3 WHEN 'fine_tune_turn' THEN 4 ELSE 5 END, id LIMIT 1
   FOR UPDATE SKIP LOCKED
 ) RETURNING id, type, payload, secrets
 """
@@ -39,7 +39,7 @@ WHERE id = (
   WHERE status='queued'
     AND (json_extract(payload,'$.sticky_runner_id') IS NULL
          OR json_extract(payload,'$.sticky_runner_id') = :rid)
-  ORDER BY CASE type WHEN 'mr_review' THEN 0 WHEN 'plan_turn' THEN 1 WHEN 'egm_review' THEN 2 ELSE 3 END, id LIMIT 1
+  ORDER BY CASE type WHEN 'mr_review' THEN 0 WHEN 'plan_turn' THEN 1 WHEN 'egm_review' THEN 2 WHEN 'preview_start' THEN 2 WHEN 'preview_stop' THEN 3 WHEN 'fine_tune_turn' THEN 4 ELSE 5 END, id LIMIT 1
 ) RETURNING id, type, payload, secrets
 """
 
