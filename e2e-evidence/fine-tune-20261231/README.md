@@ -25,10 +25,10 @@
    `Draft: feat: 原开发结果` + `vega-fine-tune` 标签；完成后 MR !503 的 Draft 前缀与标签被去掉（`feat: 完成微调示例` / `["ai-gen"]`）。
    合并 / 关闭 / 中途合并切 `f{n+1}`、多仓按系统拆 job、认领人/管理员权限在 `api/tests/test_fine_tune.py` 覆盖。
 2. **Runner 微调回合**：真实 `Runner` 在 `worktrees/ft-{thread}-{system}` 上执行 claude stub，修改 `app/main.py` +
-   `server.mjs` 并提交，推送回裸仓 `feature/dev`；`commit_sha=6b927f62…`，`changed_files=["app/main.py","server.mjs"]`；
+   `server.mjs` 并提交，推送回裸仓 `feature/dev`；`commit_sha=d329c090…`，`changed_files=["app/main.py","server.mjs"]`；
    `test_summary.ok=true`（`python -m pytest -q`，1 passed，2.1s）；MR 保持 Draft + `vega-fine-tune` 标签；assistant 回合回填结果。
 3. **前端预览（自动识别）**：`package.json` 有 `scripts.dev` 且无系统 frontend 配置 → runner 自动识别 `pnpm run dev`
-   （Vite/常见端口规则在 `api/vega/preview_runner.py`），端口 5173 → Gateway 对外 18100。
+   （Vite/常见端口规则在 `api/vega/preview_runner.py`）；自动识别预览由 runner 分配空闲内部端口（本次环境 5173/5174 被占 → 分配 5175）→ Gateway 对外 18100。
    - token 换取 HttpOnly cookie 并 302 跳转（去 `__vega_token`）；
    - HTML 响应强制 identity 并注入 `/__vega/annotate.js` + `/__vega/html2canvas.min.js` + `window.__VEGA_PREVIEW__`，
      剥离 `Content-Security-Policy` / `X-Frame-Options`；

@@ -10,6 +10,7 @@
 | `api` | FastAPI，容器内 8000，不对外暴露 |
 | `web` | nginx 托管前端 + 反代 `/api` `/webhooks`，宿主机 `8180` |
 | `runner` | 可选（`--profile runner`），执行 claude 的节点；工具链全在镜像里 |
+| `preview-gateway` | 微调预览网关（与 `api` 同镜像，`python -m vega.preview_gateway`），宿主机发布 `18100-18199`（独立端口 = 独立 origin，仅内网）；反代到 `runner:<内部端口>` 并注入 `annotate.js` |
 | `qa-api` | 测试域 API，容器内 8000，宿主机 `8100`；与 vega 共库，只建 `qa_*` 表 |
 | `qa-worker` | 测试域执行器（Python + Node + Chromium），长任务，独立进程 |
 | `playground` | 可选（`--profile qa-playground`），单个调试台容器（5831/19030+），bridge 网络发布端口，8G/4 核上限 |
@@ -17,7 +18,7 @@
 
 ## 前置
 
-- Docker 24+ / Compose v2.20+（`depends_on.required`），宿主机 8180 空闲。
+- Docker 24+ / Compose v2.20+（`depends_on.required`），宿主机 8180 与预览端口段 `18100-18199` 空闲。微调预览端口只应对内网开放（预览会暴露 devserver 页面；访问需签名 token），不要映射到公网。
 - 用 `remote.sh` 部署时目标机要有 `flock`（util-linux，发行版默认自带）和 `rsync`。
 - PostgreSQL 17（可选）：用外部实例时把连接串写进 `.env` 的 `VEGA_DATABASE_URL`；不想准备就 `--profile bundled-db` 起内置库。
 - api/runner 能访问 agent-memory（地址见 `.env` 的 `VEGA_AM_BASE_URL` / `VEGA_AM_HUB_BASE_URL`），runner 另需访问 GitLab 与 `VEGA_CRG_EMBEDDING_BASE_URL`。
@@ -25,7 +26,7 @@
 
 ## 远程部署脚本
 
-`deploy/remote.sh` 在任意能 ssh 到目标机的主机上运行：rsync 同步源码 → 目标机 `docker compose build` → `up -d --no-deps`（用外部数据库时不启动 db）→ 健康检查。另有 `--check`（只读）与 `--rollback`（回到上一个镜像版本）。
+`deploy/remote.sh` 在任意能 ssh 到目标机的主机上运行：rsync 同步源码 → 目标机 `docker compose build` → `up -d --no-deps`（用外部数据库时不启动 db）→ 健康检查。默认构建并启动 `api` / `web` / `runner` / `preview-gateway` 四个服务（`preview-gateway` 承载微调预览 18100-18199 端口）。另有 `--check`（只读）与 `--rollback`（回到上一个镜像版本）。
 
 连接信息放本机 `~/.config/vega/remote.env`（不要提交），模板见 `deploy/remote.env.example`：
 
@@ -43,18 +44,19 @@ bash deploy/remote.sh --yes            # 真正部署
 bash deploy/remote.sh --check          # 只读健康检查，不动服务
 bash deploy/remote.sh --rollback       # 预演回滚到上一个版本
 bash deploy/remote.sh --rollback --yes # 真正回滚
-bash deploy/remote.sh --yes --services web # 只重建/重启指定服务（api,web,runner 逗号分隔）
+bash deploy/remote.sh --yes --services web # 只重建/重启指定服务（api,web,runner,preview-gateway 逗号分隔）
+bash deploy/remote.sh --yes --services preview-gateway # 只重建/重启微调预览网关
 ```
 
 也可以直接在目标机上运行（非 macOS 时自动跳过 rsync，构建当前目录的源码）；`DEPLOY_MODE=ssh|local` 可强制模式。
 
-`--services` 只 build/up 列出的服务；未列出的服务保持当前运行容器不动，部署后一致性校验按服务分别比对（重建的服务须等于本次提交，未重建的须等于其当前容器里的 `VEGA_BUILD_SHA`，未重建服务容器缺失会 fail-closed）。只改前端可用 `--services web`；改 `api/`（含 runner 共用代码）用 `--services api,runner`；改 Dockerfile/compose 建议不带 `--services` 全量。默认全量，回滚逻辑不变。
+`--services` 只 build/up 列出的服务；未列出的服务保持当前运行容器不动，部署后一致性校验按服务分别比对（重建的服务须等于本次提交，未重建的须等于其当前容器里的 `VEGA_BUILD_SHA`，未重建服务容器缺失会 fail-closed；旧部署尚未包含 `preview-gateway` 时，未选择它则按可选服务跳过校验，不阻塞 `--services web` 等三服务部分部署）。只改前端可用 `--services web`；改 `api/`（含 runner/preview-gateway 共用代码）用 `--services api,runner,preview-gateway`；改 Dockerfile/compose 建议不带 `--services` 全量。默认全量，回滚逻辑不变（`preview-gateway` 也打 `rollback-*` tag，旧部署无该服务时回滚自动跳过它）。
 
 镜像层缓存：各 Dockerfile 的 `ARG GIT_SHA` 已移到依赖层之后，改业务代码不会让 apt/npm/uv/JDTLS 层缓存失效；首次使用新 Dockerfile 需重建一次依赖层，之后每次部署只重建代码层。
 
 ### 部署一致性与互斥
 
-- **提交号注入与校验**：构建时把本次提交号通过 `GIT_SHA` build arg 写进镜像（api/web/runner 的 Dockerfile 落成环境变量 `VEGA_BUILD_SHA`），`up` 之后 `deploy/verify-build-sha.sh` 逐个 `docker exec` 读出来和本地比对；不一致、容器没起来或 `exec` 失败都会打印 expected/actual 并以 1 退出——**api 更新了但 runner 还是旧镜像这种半吊子部署会当场失败**。提交号取本机 `git rev-parse --short=12 HEAD`，也可用 `DEPLOY_GIT_SHA` 显式指定（目标机上直接跑、目录不是 git 仓库时必须给，否则跳过校验并提示）。
+- **提交号注入与校验**：构建时把本次提交号通过 `GIT_SHA` build arg 写进镜像（api/web/runner/preview-gateway 的 Dockerfile 落成环境变量 `VEGA_BUILD_SHA`），`up` 之后 `deploy/verify-build-sha.sh` 逐个 `docker exec` 读出来和本地比对；不一致、容器没起来或 `exec` 失败都会打印 expected/actual 并以 1 退出——**api 更新了但 runner 还是旧镜像这种半吊子部署会当场失败**。`preview-gateway` 为可选校验：默认全量部署/`--services preview-gateway` 时传 `--include-preview-gateway` 校验；单独调用校验脚本时默认仍只校验 api/runner/web，以兼容旧部署。提交号取本机 `git rev-parse --short=12 HEAD`，也可用 `DEPLOY_GIT_SHA` 显式指定（目标机上直接跑、目录不是 git 仓库时必须给，否则跳过校验并提示）。
 - **互斥**：只有 `--yes` 加锁。本机一把（`${TMPDIR}` 下按目标机+目录命名的 `mkdir` 原子锁，同机重复触发立即失败），目标机一把（`$DEPLOY_DIR/.deploy.lock` 上的 `flock -w 10`，由后台进程持有到部署结束，退出时写 `.deploy.lock.release` 并释放）。拿不到锁直接报错退出，不排队。`--check` 与 dry-run 不加锁。
 - **部署前排空**：重启 runner 前（构建完成后、`up` 之前）通过 `docker compose exec -T api python -c …` 只读查询 `runner_task` 中 `claimed/running` 的任务；有活跃任务时默认每 `DEPLOY_DRAIN_INTERVAL=10`s 轮询等待，最长 `DEPLOY_DRAIN_TIMEOUT=600`s，超时打印任务清单并以 1 退出且不重启服务；`FORCE_DEPLOY=1` 跳过等待并打印警告。`--services web` 等不重启 runner 的子集自动跳过等待；`--check` 只读输出活跃任务不阻塞。查询失败（api 未运行/数据库不可达）只告警不阻塞，避免故障恢复被卡死。
 - **runner 优雅退出与续跑**：compose 给 runner 配 `stop_grace_period: 45s`，runner 收到 SIGTERM/SIGINT 后停止认领，等待执行中任务至 `RUNNER_DRAIN_SECONDS`（默认 30s）后退出；重启后 `_fail_orphan_tasks` 把被中断的开发任务带 `resume=true` 重新入队（不消耗重试次数），runner 保留已有 worktree 进度继续跑。
@@ -78,7 +80,7 @@ psql "$ADMIN_DATABASE_URL" -c "CREATE DATABASE vega OWNER vega"
 然后启动（`db` 在 `bundled-db` profile 里，默认不启）。**用外部数据库时必须 `--no-deps` 且不要带 `db`**，否则会与外部数据库争端口、整批容器停在 `Created`：
 
 ```bash
-docker compose up -d --build --no-deps api web
+docker compose up -d --build --no-deps api web preview-gateway
 docker compose --profile runner up -d --build --no-deps runner
 ```
 
@@ -88,6 +90,14 @@ docker compose --profile runner up -d --build --no-deps runner
 
 之后「集成」页填 GitLab 地址与 token，「研发组」为每组配 webhook secret；地址为 `<VEGA_API_URL>/webhooks/gitlab`（`VEGA_API_URL` 填 GitLab 能访问的基地址）。
 
+## 微调预览（preview-gateway）
+
+「人工微调」页签的前端/后端预览由 `preview-gateway` 以独立端口暴露（每活跃预览占一个端口 = 独立 origin，默认宿主机 `18100-18199`）。compose 用 `${VEGA_PREVIEW_PORTS:-18100-18199}` 控制宿主机端口映射（容器侧固定映射到 `18100-18199`）；网关/API 按 `VEGA_PREVIEW_PORT_START/END` 分配端口（默认 18100/18199）。若确实要改端口段，需同时修改 compose 的容器侧映射与 `VEGA_PREVIEW_PORT_START/END`。网关与 api/runner 同 compose 网络，反代到 `runner:<预览内部端口>`；容器内自动识别的预览会由 runner 分配空闲内部端口（并发上限 `VEGA_PREVIEW_MAX_CONCURRENT`，默认 3；空闲 `VEGA_PREVIEW_IDLE_MINUTES` 默认 15 分钟自动停），自定义 `preview_config` 仍按其 `port`。
+
+- 浏览器访问微调预览需放行主机 `18100-18199`（只在内网/办公网开放；不要暴露公网）。
+- 经反向代理/域名访问时，在 `.env` 设置 `VEGA_PREVIEW_PUBLIC_HOST`（浏览器可达主机名）与 `VEGA_PREVIEW_WEB_ORIGIN`（Vega web origin，预览 `postMessage` 精确 targetOrigin，不用 `*`）；`VEGA_PREVIEW_RUNNER_HOST` 默认 `runner`。
+- 预览 token 由 API 用 `VEGA_SECRET_KEY` 签发，绑定 user+thread+system+kind，停止/完成微调即失效。
+
 ## runner 节点
 
 1. 界面「节点」新建，复制发放 token；2. `.env` 写 `VEGA_RUNNER_TOKEN=…`（`VEGA_RUNNER_NAME` 可改）；3. `docker compose --profile runner up -d --build runner`（内置 PG 再加 `--profile bundled-db`）。节点页显示在线即通。
@@ -96,7 +106,7 @@ docker compose --profile runner up -d --build --no-deps runner
 
 ## 测试域（qa-api / qa-worker / 调试台）
 
-`deploy/remote.sh` 只管 vega 主链路的 api/web/runner（第 3 步 `docker compose build api web runner`），**测试域三件套不在自动部署范围内**，要单独构建与启动。原因：测试域和 vega 共库，qa 侧迁移一执行就动生产表结构，必须由人确认时机。
+`deploy/remote.sh` 只管 vega 主链路的 api/web/runner/preview-gateway（第 3 步 `docker compose build api web runner preview-gateway`），**测试域三件套不在自动部署范围内**，要单独构建与启动。原因：测试域和 vega 共库，qa 侧迁移一执行就动生产表结构，必须由人确认时机。
 
 ```bash
 cd <部署目录>
@@ -205,7 +215,7 @@ env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY docker compose bui
 | 路径 | 作用 |
 |---|---|
 | `remote.sh` | 远程部署 / 健康检查 / 回滚（SSH + rsync + docker compose） |
-| `verify-build-sha.sh` | 部署后校验 api/runner/web 容器内 `VEGA_BUILD_SHA` 与本次提交一致 |
+| `verify-build-sha.sh` | 部署后校验 api/runner/web（可选 `--include-preview-gateway`）容器内 `VEGA_BUILD_SHA` 与本次提交一致 |
 | `tests/sandbox-test.sh` | 上述两者的沙箱回归测试（假 docker/flock/curl） |
 | `remote.env.example` | `remote.sh` 的连接信息模板 |
 | `nginx.conf` | web 容器站点配置：托管前端静态文件并反代 API |

@@ -50,6 +50,8 @@ class PreviewSpec:
     source: str  # system / repo / auto
     test_cmd: str | None = None
     start_timeout_s: float = 45.0
+    # 自动识别的预览由 runner 分配空闲内部端口（多线程同容器并发）；自定义配置固定用其 port
+    auto_port: bool = False
 
 
 @dataclass
@@ -112,7 +114,7 @@ def _package_manager(wt: Path) -> tuple[str, str | None]:
     return "pnpm" if shutil.which("pnpm") else "npm", None
 
 
-def _detect_frontend(wt: Path) -> dict | None:
+def _detect_frontend(wt: Path, port: int | None = None) -> dict | None:
     pkg = _read_json(wt / "package.json")
     if not pkg:
         return None
@@ -127,11 +129,16 @@ def _detect_frontend(wt: Path) -> dict | None:
         return None
     pm, _lock = _package_manager(wt)
     deps = {**(pkg.get("dependencies") or {}), **(pkg.get("devDependencies") or {})}
-    port = FRONTEND_PORTS[0] if "vite" in deps else 3000 if ("next" in deps or "react-scripts" in deps) else 5173
+    default_port = (
+        FRONTEND_PORTS[0]
+        if "vite" in deps
+        else 3000
+        if ("next" in deps or "react-scripts" in deps)
+        else 5173
+    )
+    port = int(port or default_port)
     base = f"{pm} run {script}" if pm != "npm" else f"npm run {script}"
-    if pm == "npm":
-        base = f"npm run {script}"
-    # Vite：显式绑定 0.0.0.0 与端口，网关才能从另一个容器访问
+    # Vite/Next：显式绑定 0.0.0.0 与端口，网关才能从另一个容器访问；其它脚本用 env PORT
     if "vite" in deps:
         cmd = f"{base} -- --host 0.0.0.0 --port {port}"
     elif "next" in deps:
@@ -147,6 +154,7 @@ def _detect_frontend(wt: Path) -> dict | None:
         "test_cmd": _as_str_list(scripts.get("test")) or None,
         "start_timeout_s": 60.0,
         "source": "auto",
+        "auto_port": True,
     }
 
 
@@ -158,44 +166,52 @@ def _has_fastapi_entry(path: Path) -> bool:
     return "FastAPI(" in text or "fastapi" in text.lower()
 
 
-def _detect_backend(wt: Path) -> dict | None:
+def _detect_backend(wt: Path, port: int | None = None) -> dict | None:
     # 1) Python FastAPI 常见入口
     for rel, mod in (("app/main.py", "app.main:app"), ("main.py", "main:app"), ("src/main.py", "src.main:app")):
         p = wt / rel
         if p.is_file() and _has_fastapi_entry(p):
-            port = BACKEND_PORTS[0]
+            pnum = int(port or BACKEND_PORTS[0])
             py = "python" if shutil.which("python") else "python3"
             return {
-                "cmd": f"{py} -m uvicorn {mod} --host 0.0.0.0 --port {port}",
-                "port": port,
+                "cmd": f"{py} -m uvicorn {mod} --host 0.0.0.0 --port {pnum}",
+                "port": pnum,
                 "health_path": "/",
                 "env": {},
                 "cwd": ".",
                 "start_timeout_s": 45.0,
                 "source": "auto",
+                "auto_port": True,
             }
     # 2) Django
     if (wt / "manage.py").is_file():
+        pnum = int(port or 8000)
         return {
-            "cmd": "python manage.py runserver 0.0.0.0:8000 --noreload",
-            "port": 8000,
+            "cmd": f"python manage.py runserver 0.0.0.0:{pnum} --noreload",
+            "port": pnum,
             "health_path": "/",
             "env": {},
             "cwd": ".",
             "start_timeout_s": 45.0,
             "source": "auto",
+            "auto_port": True,
         }
     # 3) Maven Spring Boot
     if (wt / "pom.xml").is_file() and (shutil.which("mvn") or (wt / "mvnw").is_file()):
         mvn = "./mvnw" if (wt / "mvnw").is_file() else "mvn"
+        pnum = int(port or 8080)
         return {
-            "cmd": f"{mvn} -q spring-boot:run -Dspring-boot.run.arguments=--server.address=0.0.0.0",
-            "port": 8080,
+            "cmd": (
+                f"{mvn} -q spring-boot:run "
+                f"-Dspring-boot.run.arguments='--server.address=0.0.0.0 --server.port={pnum}'"
+            ),
+            "port": pnum,
             "health_path": "/",
-            "env": {},
+            "env": {"SERVER_PORT": str(pnum)},
             "cwd": ".",
             "start_timeout_s": 120.0,
             "source": "auto",
+            "auto_port": True,
         }
     # 4) package.json 后端脚本（start/serve）
     pkg = _read_json(wt / "package.json")
@@ -206,15 +222,17 @@ def _detect_backend(wt: Path) -> dict | None:
             if isinstance(val, str) and val.strip() and "placeholder" not in val.lower():
                 pm, _ = _package_manager(wt)
                 cmd = f"{pm} run {name}" if pm != "npm" else f"npm run {name}"
+                pnum = int(port or 3000)
                 return {
                     "cmd": cmd,
-                    "port": 3000,
+                    "port": pnum,
                     "health_path": "/",
                     "env": {},
                     "cwd": ".",
                     "test_cmd": _as_str_list(scripts.get("test")) or None,
                     "start_timeout_s": 60.0,
                     "source": "auto",
+                    "auto_port": True,
                 }
     return None
 
@@ -223,8 +241,14 @@ def resolve_preview_spec(
     worktree: Path,
     kind: str,
     system_preview_config: dict | None = None,
+    *,
+    port_override: int | None = None,
 ) -> PreviewSpec:
-    """配置来源优先级：system.preview_config > 仓库 .vega/preview.json > 自动识别。"""
+    """配置来源优先级：system.preview_config > 仓库 .vega/preview.json > 自动识别。
+
+    自动识别返回 auto_port=True；PreviewManager 会先分配空闲内部端口再带 port_override 重建命令。
+    自定义配置（system/repo）忽略 port_override，仍按配置里的 port 启动。
+    """
     if kind not in ("frontend", "backend"):
         raise RuntimeError(f"未知预览类型 {kind}")
     sys_cfg = system_preview_config if isinstance(system_preview_config, dict) else {}
@@ -241,7 +265,11 @@ def resolve_preview_spec(
             chosen["test_cmd"] = test_cmd or None
         raw = chosen
     else:
-        raw = _detect_frontend(worktree) if kind == "frontend" else _detect_backend(worktree)
+        raw = (
+            _detect_frontend(worktree, port_override)
+            if kind == "frontend"
+            else _detect_backend(worktree, port_override)
+        )
         if raw is None:
             raise RuntimeError(
                 f"无法识别{'前端' if kind == 'frontend' else '后端'}预览命令："
@@ -267,6 +295,7 @@ def resolve_preview_spec(
         source=str(raw.get("source") or "system"),
         test_cmd=raw.get("test_cmd"),
         start_timeout_s=float(raw.get("start_timeout_s") or 45.0),
+        auto_port=bool(raw.get("auto_port") or raw.get("source") == "auto"),
     )
 
 
@@ -348,6 +377,36 @@ def _port_open(port: int, host: str = "127.0.0.1") -> bool:
 
 def port_in_use(port: int) -> bool:
     return _port_open(port)
+
+
+def _port_bindable(port: int) -> bool:
+    """真实探测端口在本机是否可绑定（避免仅靠 connect 漏掉已绑定未监听/竞态）。"""
+    if port < 1024 or port > 65535:
+        return False
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        try:
+            s.bind(("0.0.0.0", port))
+        except OSError:
+            return False
+    return True
+
+
+def allocate_free_port(preferred: int, used: set[int] | None = None) -> int:
+    """为自动识别预览分配空闲内部端口：从 preferred 起顺序探测，避开已占用端口与 OS 占用。"""
+    used = used or set()
+    start = max(1024, int(preferred or 0))
+    for port in range(start, min(65535, start + 200) + 1):
+        if port in used:
+            continue
+        if _port_bindable(port):
+            return port
+    for _ in range(100):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("0.0.0.0", 0))
+            port = int(s.getsockname()[1])
+        if port not in used and _port_bindable(port):
+            return port
+    raise RuntimeError("无法分配空闲预览内部端口")
 
 
 def kill_process_group(proc: subprocess.Popen | None, pid: int | None = None) -> None:
@@ -495,6 +554,15 @@ class PreviewManager:
                 }
             try:
                 spec = resolve_preview_spec(worktree, kind, system_preview_config)
+                if spec.auto_port:
+                    used_ports = {rp.port for rp in self.running.values()}
+                    try:
+                        port = allocate_free_port(spec.port, used_ports)
+                    except RuntimeError as e:
+                        return {"status": "failed", "error": str(e), "log_tail": ""}
+                    spec = resolve_preview_spec(
+                        worktree, kind, system_preview_config, port_override=port
+                    )
             except Exception as e:  # noqa: BLE001
                 return {"status": "failed", "error": str(e), "log_tail": ""}
             cwd = worktree / spec.cwd if spec.cwd and spec.cwd != "." else worktree

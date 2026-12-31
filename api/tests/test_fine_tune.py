@@ -1160,3 +1160,149 @@ async def test_gateway_db_resolution_inject_and_websocket(db, seeded, monkeypatc
         p2.status = "stopped"
         thread.status = "finished"
         await db.commit()
+
+
+async def test_auto_detected_preview_commands_use_allocated_port(tmp_path):
+    """自动识别（vite/next/uvicorn/django/maven）把分配到的端口传进启动命令；自定义配置忽略覆盖仍用其 port。"""
+    from vega import preview_runner as pr
+
+    # vite：--host 0.0.0.0 --port <allocated>
+    vdir = tmp_path / "vite-app"
+    vdir.mkdir()
+    (vdir / "package.json").write_text(
+        json.dumps({"scripts": {"dev": "vite"}, "devDependencies": {"vite": "^5"}}),
+        encoding="utf-8",
+    )
+    (vdir / "pnpm-lock.yaml").write_text("", encoding="utf-8")
+    spec = pr.resolve_preview_spec(vdir, "frontend", {}, port_override=6101)
+    assert spec.source == "auto" and spec.auto_port is True
+    assert spec.port == 6101 and "--port 6101" in spec.cmd and "--host 0.0.0.0" in spec.cmd
+    assert pr.build_preview_env(spec, "ft-1-1-frontend")["PORT"] == "6101"
+
+    # next：-p <allocated>
+    ndir = tmp_path / "next-app"
+    ndir.mkdir()
+    (ndir / "package.json").write_text(
+        json.dumps({"scripts": {"dev": "next dev"}, "dependencies": {"next": "^14"}}),
+        encoding="utf-8",
+    )
+    (ndir / "pnpm-lock.yaml").write_text("", encoding="utf-8")
+    nspec = pr.resolve_preview_spec(ndir, "frontend", {}, port_override=6102)
+    assert nspec.auto_port and nspec.port == 6102 and "-p 6102" in nspec.cmd
+
+    # FastAPI/uvicorn：--port <allocated>
+    bdir = tmp_path / "fastapi-app"
+    bdir.mkdir()
+    (bdir / "app").mkdir()
+    (bdir / "app" / "main.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n", encoding="utf-8")
+    bspec = pr.resolve_preview_spec(bdir, "backend", {}, port_override=6103)
+    assert bspec.auto_port and bspec.port == 6103 and "--port 6103" in bspec.cmd
+
+    # Django：runserver 0.0.0.0:<allocated>
+    ddir = tmp_path / "django-app"
+    ddir.mkdir()
+    (ddir / "manage.py").write_text("", encoding="utf-8")
+    dspec = pr.resolve_preview_spec(ddir, "backend", {}, port_override=6104)
+    assert dspec.auto_port and dspec.port == 6104 and "0.0.0.0:6104" in dspec.cmd
+
+    # Maven Spring Boot：--server.port=<allocated> + SERVER_PORT env
+    mdir = tmp_path / "maven-app"
+    mdir.mkdir()
+    (mdir / "pom.xml").write_text("<project/>", encoding="utf-8")
+    (mdir / "mvnw").write_text("#!/bin/sh\n", encoding="utf-8")
+    mspec = pr.resolve_preview_spec(mdir, "backend", {}, port_override=6105)
+    assert mspec.auto_port and mspec.port == 6105
+    assert "--server.port=6105" in mspec.cmd and mspec.env.get("SERVER_PORT") == "6105"
+
+    # 自定义 preview_config：仍按自己的 port，忽略 port_override（auto_port=False）
+    cspec = pr.resolve_preview_spec(
+        vdir,
+        "frontend",
+        {"frontend": {"cmd": "pnpm dev --host 0.0.0.0 --port 4200", "port": 4200}},
+        port_override=6110,
+    )
+    assert cspec.source == "system" and cspec.auto_port is False
+    assert cspec.port == 4200 and "4200" in cspec.cmd
+
+    # 端口分配跳过已占用集合与不可绑定端口
+    picked = pr.allocate_free_port(6110, {6110, 6111})
+    assert picked not in {6110, 6111} and pr._port_bindable(picked)
+
+
+async def test_preview_manager_two_auto_frontends_get_distinct_ports(tmp_path, monkeypatch):
+    """同一 runner 容器并发启动两个不同微调线程的自动识别前端预览：都成功且内部端口不同。"""
+    from vega import preview_runner as pr
+
+    # 假 pnpm：解析 vite 命令里的 --host/--port，把 PORT 传给我们的小 devserver（不依赖真实 node/pnpm）
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    fake_pm = fakebin / "pnpm"
+    fake_pm.write_text(
+        """#!/bin/sh
+# 模拟 pnpm run dev -- --host 0.0.0.0 --port <N>
+shift 2 || exit 2
+[ "$1" = "--" ] && shift
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --port) export PORT="$2"; shift 2 ;;
+    --host) shift 2 ;;
+    *) shift ;;
+  esac
+done
+exec python3 server.py
+""",
+        encoding="utf-8",
+    )
+    fake_pm.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fakebin}:{os.environ.get('PATH', '')}")
+
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    (wt / "package.json").write_text(
+        json.dumps({"scripts": {"dev": "node server.mjs"}, "devDependencies": {"vite": "^5"}}),
+        encoding="utf-8",
+    )
+    (wt / "pnpm-lock.yaml").write_text("", encoding="utf-8")
+    (wt / "server.py").write_text(
+        """import http.server, os
+port = int(os.environ["PORT"])
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(("ok:%d" % port).encode())
+    def log_message(self, *a):
+        pass
+http.server.HTTPServer(("0.0.0.0", port), H).serve_forever()
+""",
+        encoding="utf-8",
+    )
+
+    mgr = pr.PreviewManager(tmp_path / "runner-home")
+    a = b = None
+    try:
+        # 不同线程（同系统）并发起自动识别前端预览 → 各自分配空闲端口且都启动成功
+        a, b = await asyncio.gather(
+            mgr.start(thread_id=1001, system_id=1, kind="frontend", worktree=wt, system_preview_config={}),
+            mgr.start(thread_id=1002, system_id=1, kind="frontend", worktree=wt, system_preview_config={}),
+        )
+        assert a["status"] == "running", a
+        assert b["status"] == "running", b
+        assert a["internal_port"] != b["internal_port"]
+        assert f"--port {a['internal_port']}" in a["command"]
+        assert f"--port {b['internal_port']}" in b["command"]
+        assert a["config_source"] == "auto" and b["config_source"] == "auto"
+        assert pr.port_in_use(a["internal_port"]) and pr.port_in_use(b["internal_port"])
+        # 两个预览各自响应自身端口（确认真实起在两个不同端口）
+        ra = httpx.get(f"http://127.0.0.1:{a['internal_port']}/", timeout=3, trust_env=False)
+        rb = httpx.get(f"http://127.0.0.1:{b['internal_port']}/", timeout=3, trust_env=False)
+        assert ra.status_code == 200 and ra.text == f"ok:{a['internal_port']}"
+        assert rb.status_code == 200 and rb.text == f"ok:{b['internal_port']}"
+    finally:
+        await mgr.stop(thread_id=1001, system_id=1, kind="frontend")
+        await mgr.stop(thread_id=1002, system_id=1, kind="frontend")
+    await asyncio.sleep(0.6)
+    if a:
+        assert not pr.port_in_use(a["internal_port"])
+    if b:
+        assert not pr.port_in_use(b["internal_port"])

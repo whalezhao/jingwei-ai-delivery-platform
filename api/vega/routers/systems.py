@@ -54,6 +54,32 @@ async def can_edit_system(db: AsyncSession, me: Person, system_id: int) -> bool:
     return False
 
 
+def mask_preview_config(config, can_edit: bool):
+    """预览配置可能含业务密钥（env）：无编辑权限的调用方只返回键名，值遮盖为 ***。
+
+    返回深拷贝，不改动 ORM 上的原配置；有编辑权限（管理员/系统负责人等）仍拿到原值供编辑弹窗使用。
+    """
+    if can_edit or not isinstance(config, dict):
+        return config
+    import copy
+
+    masked = copy.deepcopy(config)
+
+    def _mask(node) -> None:
+        if isinstance(node, dict):
+            for key, val in node.items():
+                if key == "env" and isinstance(val, dict):
+                    node[key] = {str(k): "***" for k in val}
+                else:
+                    _mask(val)
+        elif isinstance(node, list):
+            for item in node:
+                _mask(item)
+
+    _mask(masked)
+    return masked
+
+
 def system_to_out(
     p: System,
     tech_lead_ids: list[int],
@@ -81,7 +107,7 @@ def system_to_out(
         "auto_deploy": bool(p.auto_deploy) if p.auto_deploy is not None else True,
         "am_team_id": p.am_team_id,
         "am_agent_id": p.am_agent_id,
-        "preview_config": p.preview_config,
+        "preview_config": mask_preview_config(p.preview_config, can_edit),
         "can_edit": can_edit,
     }
 

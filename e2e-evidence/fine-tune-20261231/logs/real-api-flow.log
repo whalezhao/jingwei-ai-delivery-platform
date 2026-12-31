@@ -1,20 +1,20 @@
-[11:56:52] tmp dir: /tmp/vega-ft-e2e-9q44s974
-[11:56:56] step1 thread created id=1 branch=feature/dev strategy=reuse_open MR title=Draft: feat: 原开发结果 labels=['ai-gen', 'vega-fine-tune']
-[11:56:56] step2 message posted turn_id=1 jobs=[{'job_id': 1, 'system_id': 1, 'task_id': 1}]
-[11:56:57] runner claimed task 1 type=fine_tune_turn
-[11:57:03] step2 runner tasks: [{'id': 1, 'type': 'fine_tune_turn', 'payload_keys': ['attachments', 'base_branch', 'base_sha', 'branch', 'claude_env', 'default_branch', 'existing_branch', 'fine_tune_job_id', 'git_http_url', 'git_token', 'mode', 'preview_config', 'prompt', 'requirement_code', 'requirement_id', 'requirement_title', 'resume', 'session_id', 'sticky_runner_id', 'strategy', 'system_id', 'thread_id', 'turn_id']}]
-[11:57:03] step2 job done commit=2093d131 changed=['app/main.py', 'server.mjs'] test='.                                                                        [100%]\n=============================== warnings' MR_labels=['ai-gen', 'vega-fine-tune']
-[11:57:03] step2 bare repo new commit: 2093d13 fix(REQ-FT-E2E): 微调按钮与接口字段
-[11:57:03] step3 preview start requested port=18100 url=http://127.0.0.1:18100/?__vega_token=eyJ1IjoyLCJ0IjoxLCJzIjoxLCJrIjoiZnJvbnRlbmQ...
-[11:57:03] runner claimed task 2 type=preview_start
-[11:57:06] step3 frontend preview running internal_port=5173 command='pnpm run dev'
-[11:57:07] step3 gateway auth redirect=302 cookie_httponly=yes html_injected=yes csp_removed=yes annotate_js=14505B
-[11:57:07] step3 websocket HMR handshake through gateway: subprotocol=None open=yes
-[11:57:07] runner claimed task 3 type=preview_start
-[11:57:11] step4 backend preview running internal_port=18055 command='/home/ai/orca/workspaces/vega/cowrie/api/.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 18055'
-[11:57:12] step4 api-call GET /api/report/summary?month=2026-12 -> HTTP 200 883ms body={"month":"2026-12","totalAmount":42}
-[11:57:14] runner claimed task 4 type=preview_stop
-[11:57:16] runner claimed task 5 type=preview_start
-[11:57:18] step5 preview degrade: status=failed error='预览进程提前退出（exit 2）' log_tail='missing env FOO: devserver exited\n'
-[11:57:20] runner claimed task 6 type=preview_start
-[11:57:24] step6 finish thread: MR !503 title='feat: 完成微调示例' labels=['ai-gen']
+[12:15:58] tmp dir: /tmp/vega-ft-e2e-yjp_2j58
+[12:16:03] step1 thread created id=1 branch=feature/dev strategy=reuse_open MR title=Draft: feat: 原开发结果 labels=['ai-gen', 'vega-fine-tune']
+[12:16:03] step2 message posted turn_id=1 jobs=[{'job_id': 1, 'system_id': 1, 'task_id': 1}]
+[12:16:03] runner claimed task 1 type=fine_tune_turn
+[12:16:09] step2 runner tasks: [{'id': 1, 'type': 'fine_tune_turn', 'payload_keys': ['attachments', 'base_branch', 'base_sha', 'branch', 'claude_env', 'default_branch', 'existing_branch', 'fine_tune_job_id', 'git_http_url', 'git_token', 'mode', 'preview_config', 'prompt', 'requirement_code', 'requirement_id', 'requirement_title', 'resume', 'session_id', 'sticky_runner_id', 'strategy', 'system_id', 'thread_id', 'turn_id']}]
+[12:16:09] step2 job done commit=d329c090 changed=['app/main.py', 'server.mjs'] test='.                                                                        [100%]\n=============================== warnings' MR_labels=['ai-gen', 'vega-fine-tune']
+[12:16:09] step2 bare repo new commit: d329c09 fix(REQ-FT-E2E): 微调按钮与接口字段
+[12:16:09] step3 preview start requested port=18100 url=http://127.0.0.1:18100/?__vega_token=eyJ1IjoyLCJ0IjoxLCJzIjoxLCJrIjoiZnJvbnRlbmQ...
+[12:16:10] runner claimed task 2 type=preview_start
+[12:16:13] step3 frontend preview running internal_port=5175 command='pnpm run dev'
+[12:16:13] step3 gateway auth redirect=302 cookie_httponly=yes html_injected=yes csp_removed=yes annotate_js=14505B
+[12:16:13] step3 websocket HMR handshake through gateway: subprotocol=None open=yes
+[12:16:13] runner claimed task 3 type=preview_start
+[12:16:15] step4 backend preview running internal_port=18055 command='/home/ai/orca/workspaces/vega/cowrie/api/.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 18055'
+[12:16:15] step4 api-call GET /api/report/summary?month=2026-12 -> HTTP 200 156ms body={"month":"2026-12","totalAmount":42}
+[12:16:16] runner claimed task 4 type=preview_stop
+[12:16:16] runner claimed task 5 type=preview_start
+[12:16:18] step5 preview degrade: status=failed error='预览进程提前退出（exit 2）' log_tail='missing env FOO: devserver exited\n'
+[12:16:18] runner claimed task 6 type=preview_start
+[12:16:21] step6 finish thread: MR !503 title='feat: 完成微调示例' labels=['ai-gen']
