@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -38,6 +39,8 @@ BASE_ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "USER", "SH
 FRONTEND_PORTS = (5173, 3000, 8080, 5000, 4200)
 BACKEND_PORTS = (8000, 8080, 5000, 3000)
 LOG_TAIL_CHARS = 4000
+# 自动安装前端依赖的超时（秒）：新 worktree 首次安装可能较慢
+INSTALL_TIMEOUT_S = 300.0
 
 
 @dataclass
@@ -52,6 +55,10 @@ class PreviewSpec:
     start_timeout_s: float = 45.0
     # 自动识别的预览由 runner 分配空闲内部端口（多线程同容器并发）；自定义配置固定用其 port
     auto_port: bool = False
+    # 依赖安装命令：auto 自动生成（缺 node_modules/所需 bin 时执行），自定义配置仅显式提供时执行
+    install_cmd: str | None = None
+    # 启动脚本依赖的可执行文件（如 vite/next），用于判断 node_modules/.bin 是否缺失
+    required_bin: str | None = None
 
 
 @dataclass
@@ -99,6 +106,7 @@ def _normalize_spec(raw: dict | None, source: str) -> dict | None:
         "env": {str(k): str(v) for k, v in env.items()},
         "cwd": str(raw.get("cwd") or "."),
         "test_cmd": _as_str_list(raw.get("test_cmd") or raw.get("testCmd")) or None,
+        "install_cmd": _as_str_list(raw.get("install_cmd") or raw.get("installCmd")) or None,
         "start_timeout_s": raw.get("start_timeout_s") or raw.get("startTimeoutS") or 45.0,
         "source": source,
     }
@@ -107,11 +115,59 @@ def _normalize_spec(raw: dict | None, source: str) -> dict | None:
 def _package_manager(wt: Path) -> tuple[str, str | None]:
     if (wt / "pnpm-lock.yaml").exists():
         return "pnpm", "pnpm-lock.yaml"
+    if (wt / "pnpm-workspace.yaml").exists():
+        return "pnpm", "pnpm-workspace.yaml"
     if (wt / "yarn.lock").exists():
         return "yarn", "yarn.lock"
     if (wt / "package-lock.json").exists():
         return "npm", "package-lock.json"
     return "pnpm" if shutil.which("pnpm") else "npm", None
+
+
+def _install_command(pm: str) -> str:
+    if pm == "pnpm":
+        return "pnpm install --prefer-offline"
+    if pm == "yarn":
+        return "yarn install --prefer-offline"
+    return "npm install --prefer-offline --no-audit --no-fund"
+
+
+def _run_script_command(pm: str, script: str) -> str:
+    return f"{pm} run {script}"
+
+
+def _script_required_bin(script_body: object, deps: dict | None = None) -> str | None:
+    """从 package.json script 推断入口可执行文件（vite/next 等），用于检查 node_modules/.bin。"""
+    if not isinstance(script_body, str) or not script_body.strip():
+        return None
+    try:
+        tokens = shlex.split(script_body, posix=True)
+    except ValueError:
+        tokens = script_body.split()
+    skip_cmds = {
+        "node", "sh", "bash", "zsh", "deno", "npm", "pnpm", "yarn", "npx", "bun",
+        "env", "cross-env", "exec", "command",
+    }
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in ("env", "cross-env"):
+            i += 1
+            continue
+        if "=" in tok and not tok.startswith("-"):
+            name = tok.split("=", 1)[0].replace("_", "")
+            if name.isalnum():
+                i += 1
+                continue
+        break
+    if i >= len(tokens):
+        return None
+    cmd = tokens[i]
+    if cmd in skip_cmds or "/" in cmd or "$" in cmd or cmd.startswith("-"):
+        return None
+    if deps is not None and cmd not in deps:
+        return None
+    return cmd
 
 
 def _detect_frontend(wt: Path, port: int | None = None) -> dict | None:
@@ -137,12 +193,14 @@ def _detect_frontend(wt: Path, port: int | None = None) -> dict | None:
         else 5173
     )
     port = int(port or default_port)
-    base = f"{pm} run {script}" if pm != "npm" else f"npm run {script}"
+    base = _run_script_command(pm, script)
+    # pnpm/yarn 的 script 参数直接转发（不需要 --）；npm 需要 -- 才把参数传给脚本
     # Vite/Next：显式绑定 0.0.0.0 与端口，网关才能从另一个容器访问；其它脚本用 env PORT
+    passthrough = " --" if pm == "npm" else ""
     if "vite" in deps:
-        cmd = f"{base} -- --host 0.0.0.0 --port {port}"
+        cmd = f"{base}{passthrough} --host 0.0.0.0 --port {port}"
     elif "next" in deps:
-        cmd = f"{base} -- -H 0.0.0.0 -p {port}"
+        cmd = f"{base}{passthrough} -H 0.0.0.0 -p {port}"
     else:
         cmd = base
     return {
@@ -155,6 +213,8 @@ def _detect_frontend(wt: Path, port: int | None = None) -> dict | None:
         "start_timeout_s": 60.0,
         "source": "auto",
         "auto_port": True,
+        "install_cmd": _install_command(pm),
+        "required_bin": _script_required_bin(scripts.get(script), deps),
     }
 
 
@@ -217,11 +277,12 @@ def _detect_backend(wt: Path, port: int | None = None) -> dict | None:
     pkg = _read_json(wt / "package.json")
     if pkg and isinstance(pkg.get("scripts"), dict):
         scripts = pkg["scripts"]
+        bdeps = {**(pkg.get("dependencies") or {}), **(pkg.get("devDependencies") or {})}
         for name in ("start", "serve"):
             val = scripts.get(name)
             if isinstance(val, str) and val.strip() and "placeholder" not in val.lower():
                 pm, _ = _package_manager(wt)
-                cmd = f"{pm} run {name}" if pm != "npm" else f"npm run {name}"
+                cmd = _run_script_command(pm, name)
                 pnum = int(port or 3000)
                 return {
                     "cmd": cmd,
@@ -233,6 +294,8 @@ def _detect_backend(wt: Path, port: int | None = None) -> dict | None:
                     "start_timeout_s": 60.0,
                     "source": "auto",
                     "auto_port": True,
+                    "install_cmd": _install_command(pm),
+                    "required_bin": _script_required_bin(val, bdeps),
                 }
     return None
 
@@ -296,6 +359,8 @@ def resolve_preview_spec(
         test_cmd=raw.get("test_cmd"),
         start_timeout_s=float(raw.get("start_timeout_s") or 45.0),
         auto_port=bool(raw.get("auto_port") or raw.get("source") == "auto"),
+        install_cmd=str(raw.get("install_cmd")) if raw.get("install_cmd") else None,
+        required_bin=str(raw.get("required_bin")) if raw.get("required_bin") else None,
     )
 
 
@@ -510,6 +575,101 @@ def stop_by_tag(tag: str) -> list[int]:
     return killed
 
 
+def _dependency_roots(cwd: Path, worktree: Path) -> list[Path]:
+    roots = [cwd]
+    if worktree != cwd:
+        roots.append(worktree)
+    return roots
+
+
+def _needs_dependency_install(spec: PreviewSpec, cwd: Path, worktree: Path) -> bool:
+    """自动识别的前端项目：缺 node_modules 或 node_modules/.bin/<所需 bin> 时需要安装。"""
+    roots = _dependency_roots(cwd, worktree)
+    nm_dirs = [r / "node_modules" for r in roots if (r / "node_modules").is_dir()]
+    if not nm_dirs:
+        return True
+    if spec.required_bin:
+        return not any((d / ".bin" / spec.required_bin).exists() for d in nm_dirs)
+    return False
+
+
+def _install_fingerprint(cwd: Path, worktree: Path) -> str:
+    """包清单/锁文件指纹：清单变化后允许重新安装，未变化时复用已安装标记。"""
+    parts: list[str] = []
+    names = ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "yarn.lock", "package-lock.json")
+    for root in _dependency_roots(cwd, worktree):
+        for name in names:
+            p = root / name
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            parts.append(f"{p}:{st.st_mtime_ns}:{st.st_size}")
+    return "|".join(parts)
+
+
+def run_install_cmd(
+    cmd: str,
+    cwd: Path,
+    env: dict[str, str],
+    log_path: Path,
+    timeout_s: float | None = None,
+) -> dict:
+    """执行依赖安装，stdout/stderr 追加写入预览日志；不抛异常。"""
+    if timeout_s is None:
+        timeout_s = INSTALL_TIMEOUT_S
+    started = time.monotonic()
+    timed_out = False
+    exit_code = -1
+    spawn_error: str | None = None
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "ab") as logf:
+        logf.write(f"\n[preview] $ {cmd}\n".encode("utf-8", errors="replace"))
+        logf.flush()
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                shell=True,
+                cwd=str(cwd),
+                env=env,
+                stdout=logf,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except Exception as e:  # noqa: BLE001
+            spawn_error = f"依赖安装进程启动失败：{e}"
+            logf.write(f"\n[preview] {spawn_error}\n".encode("utf-8", errors="replace"))
+            logf.flush()
+        else:
+            try:
+                exit_code = proc.wait(timeout=max(0.1, timeout_s))
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                kill_process_group(proc)
+                exit_code = proc.returncode if proc.returncode is not None else -1
+                logf.write(
+                    f"\n[preview] 依赖安装超时（{timeout_s:.0f}s）\n".encode("utf-8", errors="replace")
+                )
+                logf.flush()
+    elapsed = round(time.monotonic() - started, 1)
+    error = None
+    if spawn_error:
+        error = spawn_error
+    elif timed_out:
+        error = f"依赖安装超时（{timeout_s:.0f}s）：{cmd}"
+    elif exit_code != 0:
+        error = f"依赖安装失败（exit {exit_code}）：{cmd}"
+    return {
+        "cmd": cmd,
+        "ok": error is None,
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+        "elapsed_s": elapsed,
+        "error": error,
+    }
+
+
 class PreviewManager:
     """单个 Runner 进程内的预览进程表与启动/停止/健康检查。"""
 
@@ -517,6 +677,9 @@ class PreviewManager:
         self.workdir = workdir
         self.running: dict[str, RunningPreview] = {}
         self._lock = asyncio.Lock()
+        # 同 worktree 安装串行化 + 成功安装指纹标记，避免并发/重复安装
+        self._install_locks: dict[str, asyncio.Lock] = {}
+        self._install_markers: dict[str, str] = {}
 
     def _previews_dir(self) -> Path:
         d = self.workdir / "previews"
@@ -528,6 +691,54 @@ class PreviewManager:
             if rp.popen.poll() is not None:
                 self.running.pop(tag, None)
 
+    async def _ensure_dependencies(
+        self,
+        *,
+        spec: PreviewSpec,
+        cwd: Path,
+        worktree: Path,
+        log_path: Path,
+        tag: str,
+    ) -> tuple[dict | None, bool]:
+        """启动前按需安装依赖；返回 (失败结果 | None, 本次是否实际执行了安装)。"""
+        cmd = spec.install_cmd
+        if not cmd:
+            return None, False
+        key = str(worktree.resolve())
+        lock = self._install_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._install_locks[key] = lock
+        async with lock:
+            fingerprint = _install_fingerprint(cwd, worktree)
+            if spec.source == "auto":
+                # 锁内二次检查：并发启动同一 worktree 时只有第一个真正安装
+                if fingerprint and self._install_markers.get(key) == fingerprint:
+                    return None, False
+                if not _needs_dependency_install(spec, cwd, worktree):
+                    return None, False
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            # 清空旧日志，安装输出与后续 devserver 输出写入同一文件
+            log_path.write_bytes(b"")
+            env = build_preview_env(spec, tag)
+            result = await asyncio.to_thread(
+                run_install_cmd, cmd, cwd, env, log_path, INSTALL_TIMEOUT_S
+            )
+            if not result.get("ok"):
+                return (
+                    {
+                        "status": "failed",
+                        "error": result.get("error") or f"依赖安装失败：{cmd}",
+                        "command": cmd,
+                        "log_tail": tail_file(log_path),
+                    },
+                    True,
+                )
+            if spec.source == "auto" and fingerprint and _needs_dependency_install(spec, cwd, worktree):
+                # 安装命令成功但文件系统仍未满足（例如测试桩/非标准包布局）：记录标记避免重复安装
+                self._install_markers[key] = fingerprint
+            return None, True
+
     async def start(
         self,
         *,
@@ -538,6 +749,40 @@ class PreviewManager:
         system_preview_config: dict | None,
     ) -> dict:
         tag = f"ft-{thread_id}-{system_id}-{kind}"
+        try:
+            prelim = resolve_preview_spec(worktree, kind, system_preview_config)
+        except Exception as e:  # noqa: BLE001
+            return {"status": "failed", "error": str(e), "log_tail": ""}
+        prelim_cwd = worktree / prelim.cwd if prelim.cwd and prelim.cwd != "." else worktree
+        if not prelim_cwd.is_dir():
+            return {
+                "status": "failed",
+                "error": f"预览 cwd 不存在：{prelim.cwd}",
+                "command": prelim.cmd,
+                "log_tail": "",
+            }
+        log_path = self._previews_dir() / f"{tag}.log"
+        did_install = False
+        if prelim.install_cmd:
+            # 满额时不做无谓安装；安装本身在锁外执行，不阻塞其他预览 stop/start
+            async with self._lock:
+                self._prune_dead()
+                limit = get_settings().preview_max_concurrent
+                if tag not in self.running and len(self.running) >= limit:
+                    return {
+                        "status": "failed",
+                        "error": f"预览并发已达上限（每 runner 最多 {limit} 个），请先停止其他预览",
+                        "log_tail": "",
+                    }
+            failure, did_install = await self._ensure_dependencies(
+                spec=prelim,
+                cwd=prelim_cwd,
+                worktree=worktree,
+                log_path=log_path,
+                tag=tag,
+            )
+            if failure is not None:
+                return failure
         async with self._lock:
             self._prune_dead()
             if tag in self.running:
@@ -580,10 +825,14 @@ class PreviewManager:
                     "command": spec.cmd,
                     "log_tail": "",
                 }
-            log_path = self._previews_dir() / f"{tag}.log"
             env = build_preview_env(spec, tag)
             try:
-                logf = open(log_path, "wb")
+                if did_install:
+                    logf = open(log_path, "ab")
+                    logf.write(f"\n[preview] $ {spec.cmd}\n".encode("utf-8", errors="replace"))
+                    logf.flush()
+                else:
+                    logf = open(log_path, "wb")
                 proc = subprocess.Popen(
                     spec.cmd,
                     shell=True,

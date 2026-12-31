@@ -1239,7 +1239,7 @@ async def test_preview_manager_two_auto_frontends_get_distinct_ports(tmp_path, m
     fake_pm = fakebin / "pnpm"
     fake_pm.write_text(
         """#!/bin/sh
-# 模拟 pnpm run dev -- --host 0.0.0.0 --port <N>
+# 模拟 pnpm run dev --host 0.0.0.0 --port <N>
 shift 2 || exit 2
 [ "$1" = "--" ] && shift
 while [ $# -gt 0 ]; do
@@ -1263,6 +1263,7 @@ exec python3 server.py
         encoding="utf-8",
     )
     (wt / "pnpm-lock.yaml").write_text("", encoding="utf-8")
+    (wt / "node_modules").mkdir()
     (wt / "server.py").write_text(
         """import http.server, os
 port = int(os.environ["PORT"])
