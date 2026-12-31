@@ -65,6 +65,40 @@ test("parsePreviewConfig validates JSON object or empty", () => {
   assert.deepEqual(parsePreviewConfig("{bad"), { ok: false, error: "previewConfigInvalidJson" });
 });
 
+test("parsePreviewConfig validates login-state headers and cookies", () => {
+  const ok = parsePreviewConfig(
+    JSON.stringify({
+      frontend: {
+        cmd: "pnpm dev",
+        port: 5173,
+        headers: { Authorization: "Bearer tok", "X-Token": "x" },
+        cookies: "SESSION=abc; theme=dark",
+      },
+      backend: { cookies: { SID: "b" } },
+    }),
+  );
+  assert.equal(ok.ok, true);
+  assert.deepEqual(parsePreviewConfig('{"frontend":{"headers":{"Authorization":"Bearer t"}}}'), {
+    ok: true,
+    value: { frontend: { headers: { Authorization: "Bearer t" } } },
+  });
+  const bad = (section: unknown) =>
+    parsePreviewConfig(JSON.stringify({ frontend: section })).ok === false
+      ? (parsePreviewConfig(JSON.stringify({ frontend: section })) as { error: string }).error
+      : null;
+  assert.equal(bad("nope"), "previewConfigSectionMustBeObject");
+  assert.equal(bad({ headers: ["X"] }), "previewConfigHeadersInvalid");
+  assert.equal(bad({ headers: { "Bad Name": "x" } }), "previewConfigHeadersInvalid");
+  assert.equal(bad({ headers: { Authorization: 123 } }), "previewConfigHeadersInvalid");
+  assert.equal(bad({ headers: { Host: "evil" } }), "previewConfigHeaderNotAllowed");
+  assert.equal(bad({ headers: { "X-Forwarded-Host": "evil" } }), "previewConfigHeaderNotAllowed");
+  assert.equal(bad({ headers: { Cookie: "a=1" } }), "previewConfigHeaderNotAllowed");
+  assert.equal(bad({ cookies: 42 }), "previewConfigCookiesInvalid");
+  assert.equal(bad({ cookies: { SID: 1 } }), "previewConfigCookiesInvalid");
+  assert.equal(bad({ cookies: { SID: "a;b" } }), "previewConfigCookiesInvalid");
+  assert.equal(bad({ cookies: "no-equals" }), "previewConfigCookiesInvalid");
+});
+
 test("formatTestSummary renders pass/fail/unconfigured", () => {
   assert.equal(formatTestSummary(null), "");
   assert.equal(formatTestSummary({ cmd: "pytest", ok: true, elapsed_s: 3 }), "✓ pytest (3s)");

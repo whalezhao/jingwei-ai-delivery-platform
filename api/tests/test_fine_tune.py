@@ -63,6 +63,9 @@ async def _make_req(client, db, seeded, title: str = "微调需求") -> Requirem
     return req
 
 
+_dev_task_seq = 0
+
+
 async def _add_dev_task(
     db,
     req: Requirement,
@@ -74,10 +77,12 @@ async def _add_dev_task(
     status: str = "mr_created",
     merged_at=None,
 ) -> DevTask:
+    global _dev_task_seq
+    _dev_task_seq += 1
     dev = DevTask(
         requirement_id=req.id,
         system_id=project.id,
-        code=f"TASK-{req.code}-{int(time.time() * 1000) % 100000}",
+        code=f"TASK-{req.code}-{_dev_task_seq}",
         status=status,
         creator_id=person.id,
         branch=branch,
@@ -1307,3 +1312,397 @@ http.server.HTTPServer(("0.0.0.0", port), H).serve_forever()
         assert not pr.port_in_use(a["internal_port"])
     if b:
         assert not pr.port_in_use(b["internal_port"])
+
+
+async def test_gateway_auth_headers_cookies_injection_and_no_leak():
+    """preview_config 登录态：headers 注入、Cookie 合并（同名配置优先）、不覆盖 Host/X-Forwarded-*、不泄露给响应。"""
+    from vega.preview_runner import parse_preview_auth
+
+    class Handler(BaseHTTPRequestHandler):
+        seen: list[dict] = []
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            Handler.seen.append(
+                {"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}}
+            )
+            body = b"<html><body><h1>Authed</h1></body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    up_port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        token = ft.sign_preview_token(7, 3, 5, "frontend", web_origin="http://vega.test:8180")
+        headers, cookies = parse_preview_auth(
+            {
+                "headers": {
+                    "Authorization": "Bearer cfg-token",
+                    "X-Token": "cfg-x",
+                    "X-Dup": "one",
+                },
+                "cookies": "SESSION=raw-cookie; theme=dark",
+            }
+        )
+        assert headers == {
+            "Authorization": "Bearer cfg-token",
+            "X-Token": "cfg-x",
+            "X-Dup": "one",
+        }
+        assert cookies == {"SESSION": "raw-cookie", "theme": "dark"}
+        # 即便库里已有非法旧配置，运行时也不能覆盖 Host/X-Forwarded-* 或拼 Cookie
+        headers.update(
+            {
+                "Host": "evil.example",
+                "X-Forwarded-Host": "evil.example",
+                "X-Forwarded-Proto": "https",
+                "Cookie": "HACKED=1",
+            }
+        )
+        target = PreviewTarget(
+            preview_id=1,
+            thread_id=3,
+            system_id=5,
+            kind="frontend",
+            internal_port=up_port,
+            web_origin="http://vega.test:8180",
+            token=token,
+            auth_headers=headers,
+            auth_cookies=cookies,
+        )
+
+        async def fake_resolve(port: int, tok: str):
+            return target if tok == token else None
+
+        app = create_gateway_app(
+            18102,
+            resolve=fake_resolve,
+            upstream_override=lambda t: f"http://127.0.0.1:{up_port}",
+        )
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:18102") as c:
+            r = await c.get(
+                "/",
+                headers={
+                    "Cookie": f"theme=light; app=1; vega_preview={token}",
+                    "Authorization": "Bearer browser-token",
+                    "X-Dup": "browser",
+                },
+            )
+            assert r.status_code == 200
+            assert "Authed" in r.text
+            # 登录态不会出现在返回给浏览器的页面或响应头
+            assert "cfg-token" not in r.text and "raw-cookie" not in r.text
+            for _hk, hv in r.headers.items():
+                assert "cfg-token" not in hv and "raw-cookie" not in hv
+        seen = Handler.seen[-1]["headers"]
+        assert seen["authorization"] == "Bearer cfg-token"
+        assert seen["x-token"] == "cfg-x"
+        assert seen["x-dup"] == "one"
+        assert seen["host"] == f"localhost:{up_port}"
+        assert seen["x-forwarded-host"].startswith("127.0.0.1:")
+        assert seen["x-forwarded-proto"] == "http"
+        cookie = seen["cookie"]
+        assert "app=1" in cookie and "SESSION=raw-cookie" in cookie and "theme=dark" in cookie
+        assert "theme=light" not in cookie and "HACKED=1" not in cookie
+        assert "vega_preview" not in cookie
+    finally:
+        srv.shutdown()
+
+
+async def test_gateway_without_auth_config_preserves_behavior():
+    """未配置 headers/cookies 时请求头行为不变：浏览器 Cookie 透传（仅去掉预览 cookie），无额外头。"""
+
+    class Handler(BaseHTTPRequestHandler):
+        seen: list[dict] = []
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            Handler.seen.append({k.lower(): v for k, v in self.headers.items()})
+            body = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    up_port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        token = ft.sign_preview_token(7, 3, 5, "frontend", web_origin="http://vega.test:8180")
+        target = PreviewTarget(
+            preview_id=1,
+            thread_id=3,
+            system_id=5,
+            kind="frontend",
+            internal_port=up_port,
+            web_origin="http://vega.test:8180",
+            token=token,
+        )
+
+        async def fake_resolve(port: int, tok: str):
+            return target if tok == token else None
+
+        app = create_gateway_app(
+            18104,
+            resolve=fake_resolve,
+            upstream_override=lambda t: f"http://127.0.0.1:{up_port}",
+        )
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:18104") as c:
+            r = await c.get(
+                "/api/data",
+                headers={
+                    "Cookie": f"app=1; vega_preview={token}",
+                    "Authorization": "Bearer browser-token",
+                },
+            )
+            assert r.status_code == 200 and r.json() == {"ok": True}
+        seen = Handler.seen[-1]
+        assert seen["authorization"] == "Bearer browser-token"
+        assert "x-token" not in seen
+        assert seen["cookie"] == "app=1"
+        assert seen["host"] == f"localhost:{up_port}"
+    finally:
+        srv.shutdown()
+
+
+async def test_gateway_db_resolution_loads_system_auth_config(db, seeded, monkeypatch):
+    """默认 DB resolver：按预览 kind 取系统 preview_config 的 headers/cookies 注入上游，另一类配置不串用。"""
+    import uvicorn
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "preview_runner_host", "127.0.0.1", raising=False)
+
+    class Handler(BaseHTTPRequestHandler):
+        seen: list[dict] = []
+
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            Handler.seen.append({k.lower(): v for k, v in self.headers.items()})
+            body = b"<html><body>db-auth</body></html>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    http_srv = HTTPServer(("127.0.0.1", 0), Handler)
+    http_port = http_srv.server_address[1]
+    threading.Thread(target=http_srv.serve_forever, daemon=True).start()
+
+    project = await db.get(System, seeded["project"].id)
+    project.preview_config = {
+        "frontend": {
+            "cmd": "pnpm dev",
+            "port": 5173,
+            "headers": {"X-Token": "db-front"},
+            "cookies": {"SID": "front-cookie"},
+        },
+        "backend": {"headers": {"X-Token": "db-back"}},
+    }
+    person = await db.get(Person, seeded["person"].id)
+    req = Requirement(
+        system_id=project.id,
+        code=f"REQ-FT-AUTH-{int(time.time() * 1000) % 100000}",
+        title="网关 DB 登录态",
+        status="claimed",
+        claimant_id=person.id,
+    )
+    db.add(req)
+    await db.flush()
+    thread = FineTuneThread(requirement_id=req.id, title="gw-auth", status="active", created_by=person.id)
+    db.add(thread)
+    await db.flush()
+    token = ft.sign_preview_token(person.id, thread.id, project.id, "frontend", web_origin="http://vega.test:8180")
+    preview = FineTunePreview(
+        thread_id=thread.id,
+        system_id=project.id,
+        kind="frontend",
+        public_port=18179,
+        internal_port=http_port,
+        token_hash=ft.preview_token_hash(token),
+        status="running",
+        last_active_at=ft.utcnow(),
+    )
+    db.add(preview)
+    await db.commit()
+
+    config = uvicorn.Config(
+        create_gateway_app(18179), host="127.0.0.1", port=0, log_level="warning", lifespan="off"
+    )
+    server = uvicorn.Server(config)
+    asyncio.create_task(server.serve())
+    for _ in range(100):
+        if server.started and server.servers:
+            break
+        await asyncio.sleep(0.05)
+    gw_port = server.servers[0].sockets[0].getsockname()[1]
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gw_port}") as c:
+            r = await c.get("/", headers={"Cookie": f"vega_preview={token}"})
+            assert r.status_code == 200 and "db-auth" in r.text
+        seen = Handler.seen[-1]
+        assert seen["x-token"] == "db-front"
+        assert "SID=front-cookie" in seen["cookie"]
+        assert "db-back" not in seen["x-token"]
+    finally:
+        server.should_exit = True
+        http_srv.shutdown()
+
+
+async def test_gateway_websocket_auth_headers_cookies():
+    """WebSocket 代理握手也带上配置的登录态：headers + 合并 Cookie，且不覆盖 Host/X-Forwarded-*。"""
+    import uvicorn
+    import websockets
+
+    seen: list[dict[str, str]] = []
+
+    async def echo(ws):
+        hdrs = getattr(getattr(ws, "request", None), "headers", None)
+        if hdrs is None:
+            hdrs = getattr(ws, "request_headers", {}) or {}
+        seen.append({k.lower(): v for k, v in dict(hdrs).items()})
+        try:
+            async for msg in ws:
+                await ws.send("echo:" + str(msg))
+        except Exception:
+            pass
+
+    ws_server = await websockets.serve(echo, "127.0.0.1", 0)
+    ws_port = ws_server.sockets[0].getsockname()[1]
+    token = ft.sign_preview_token(7, 3, 5, "frontend", web_origin="http://vega.test:8180")
+    target = PreviewTarget(
+        preview_id=1,
+        thread_id=3,
+        system_id=5,
+        kind="frontend",
+        internal_port=ws_port,
+        web_origin="http://vega.test:8180",
+        token=token,
+        runner_host="127.0.0.1",
+        auth_headers={"X-Token": "ws-tok", "Host": "evil.example", "X-Forwarded-Host": "evil.example"},
+        auth_cookies={"WS_SESSION": "cfg"},
+    )
+
+    async def fake_resolve(port: int, tok: str):
+        return target if tok == token else None
+
+    config = uvicorn.Config(
+        create_gateway_app(18180, resolve=fake_resolve),
+        host="127.0.0.1",
+        port=0,
+        log_level="warning",
+        lifespan="off",
+    )
+    server = uvicorn.Server(config)
+    asyncio.create_task(server.serve())
+    for _ in range(100):
+        if server.started and server.servers:
+            break
+        await asyncio.sleep(0.05)
+    gw_port = server.servers[0].sockets[0].getsockname()[1]
+    try:
+        async with websockets.connect(
+            f"ws://127.0.0.1:{gw_port}/hmr?__vega_token={token}",
+            additional_headers={"Cookie": "theme=light"},
+        ) as ws:
+            await ws.send("ping")
+            got = await asyncio.wait_for(ws.recv(), timeout=3)
+            assert got == "echo:ping"
+        hs = seen[-1]
+        assert hs["x-token"] == "ws-tok"
+        assert "WS_SESSION=cfg" in hs["cookie"] and "theme=light" in hs["cookie"]
+        assert hs["host"] == f"127.0.0.1:{ws_port}"
+        assert hs["x-forwarded-host"] != "evil.example"
+    finally:
+        server.should_exit = True
+        ws_server.close()
+        await ws_server.wait_closed()
+
+
+def test_preview_auth_config_parse_and_validate():
+    """登录态配置解析/校验：缺省为空、字符串与对象两种 cookies 写法、非法类型给出明确错误。"""
+    from vega.preview_runner import parse_preview_auth, preview_auth_for, validate_preview_config
+
+    assert parse_preview_auth(None) == ({}, {})
+    assert parse_preview_auth({"cmd": "pnpm dev", "port": 5173}) == ({}, {})
+    assert parse_preview_auth({"headers": None, "cookies": None}) == ({}, {})
+    assert parse_preview_auth({"headers": {"X-Token": "t"}, "cookies": {"SESSION": "s"}}) == (
+        {"X-Token": "t"},
+        {"SESSION": "s"},
+    )
+    assert parse_preview_auth({"cookies": "a=1; b=2"}) == ({}, {"a": "1", "b": "2"})
+
+    bad_sections = [
+        "not-an-object",
+        {"headers": ["X"]},
+        {"headers": {"Authorization": 123}},
+        {"headers": {"X-Test": "a\r\nb"}},
+        {"headers": {"Host": "evil"}},
+        {"headers": {"x-forwarded-host": "evil"}},
+        {"headers": {"X-Forwarded-Proto": "https"}},
+        {"headers": {"Cookie": "a=1"}},
+        {"headers": {"Bad Name": "x"}},
+        {"cookies": 123},
+        {"cookies": {"SESSION": 1}},
+        {"cookies": {"SESSION": "a;b"}},
+        {"cookies": {"SESSION": "a\r\nb"}},
+        {"cookies": "no-equals"},
+    ]
+    for sec in bad_sections:
+        with pytest.raises(ValueError):
+            parse_preview_auth(sec)
+
+    validate_preview_config(None)
+    validate_preview_config(
+        {"frontend": {"cmd": "pnpm dev", "headers": {"X-Token": "t"}, "cookies": "a=1"}}
+    )
+    with pytest.raises(ValueError, match="必须"):
+        validate_preview_config({"frontend": "bad"})
+    with pytest.raises(ValueError, match="Host"):
+        validate_preview_config({"backend": {"headers": {"Host": "evil"}}})
+
+    assert preview_auth_for({"frontend": {"headers": {"X-A": "1"}}}, "frontend")[0] == {"X-A": "1"}
+    assert preview_auth_for({"frontend": {"headers": {"X-A": "1"}}}, "backend") == ({}, {})
+    assert preview_auth_for(None, "frontend") == ({}, {})
+
+
+async def test_system_preview_config_auth_validation_api(admin_client, seeded):
+    """POST/PUT 系统时校验 preview_config 登录态字段，非法返回 400 且说明原因；合法可保存。"""
+    sid = seeded["project"].id
+    bad_cases = [
+        ({"frontend": {"headers": {"Host": "evil"}}}, "Host"),
+        ({"frontend": {"headers": {"Authorization": 123}}}, "字符串"),
+        ({"frontend": {"cookies": 42}}, "cookies"),
+        ({"frontend": "nope"}, "对象"),
+    ]
+    for cfg, needle in bad_cases:
+        r = await admin_client.put(f"/api/systems/{sid}", json={"preview_config": cfg})
+        assert r.status_code == 400, r.text
+        assert needle in r.json()["detail"]
+
+    good = {
+        "frontend": {
+            "cmd": "pnpm dev",
+            "port": 5173,
+            "health_path": "/",
+            "headers": {"Authorization": "Bearer tok", "X-Token": "t"},
+            "cookies": "SESSION=abc",
+        },
+        "backend": {"cmd": "uvicorn app.main:app --port 8000", "port": 8000, "cookies": {"SID": "b"}},
+    }
+    r = await admin_client.put(f"/api/systems/{sid}", json={"preview_config": good})
+    assert r.status_code == 200, r.text
+    assert r.json()["preview_config"] == good

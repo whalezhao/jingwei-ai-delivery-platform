@@ -1033,7 +1033,7 @@ export default function Systems() {
                   rows={5}
                   value={form.values.preview_config}
                   onChange={(v) => form.set("preview_config", v)}
-                  placeholder={'{\n  "frontend": {"cmd": "pnpm dev", "port": 5173, "health_path": "/"},\n  "backend": {"cmd": "uvicorn app.main:app --host 0.0.0.0 --port 8000", "port": 8000, "health_path": "/"},\n  "test_cmd": "pnpm test"\n}'}
+                  placeholder={'{\n  "frontend": {\n    "cmd": "pnpm dev",\n    "port": 5173,\n    "health_path": "/",\n    "headers": {"Authorization": "Bearer <token>", "X-Token": "<token>"},\n    "cookies": "SESSION=<value>; theme=dark"\n  },\n  "backend": {"cmd": "uvicorn app.main:app --host 0.0.0.0 --port 8000", "port": 8000, "health_path": "/"},\n  "test_cmd": "pnpm test"\n}'}
                 />
                 <p className="m-0 mt-1 text-[0.75rem] text-muted-foreground">
                   {t("systems.previewConfigHint")}

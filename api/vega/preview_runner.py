@@ -112,6 +112,96 @@ def _normalize_spec(raw: dict | None, source: str) -> dict | None:
     }
 
 
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+# 网关自己管理的请求头：配置里的 headers 不允许覆盖
+_AUTH_PROTECTED_HEADERS = {"host", "cookie", "content-length"}
+
+
+def _parse_cookie_string(raw: str, field: str = "cookies") -> dict[str, str]:
+    out: dict[str, str] = {}
+    for part in raw.split(";"):
+        seg = part.strip()
+        if not seg:
+            continue
+        if "=" not in seg:
+            raise ValueError(f"{field} 格式非法（应为 name=value; name2=value2）：{seg[:40]}")
+        name, val = seg.split("=", 1)
+        name, val = name.strip(), val.strip()
+        if not name or any(c in name for c in " \t\r\n"):
+            raise ValueError(f"{field} 含非法 cookie 名：{name[:40]!r}")
+        if "\r" in val or "\n" in val:
+            raise ValueError(f"{field} 的 {name} 不能包含换行")
+        out[name] = val
+    return out
+
+
+def parse_preview_auth(section: dict | None) -> tuple[dict[str, str], dict[str, str]]:
+    """解析 preview_config.frontend/backend 的登录态：headers（键值对象）与 cookies（Cookie 字符串或键值对象）。
+
+    未配置返回空 dict；非法类型/取值抛 ValueError（中文信息），保存校验与预览网关共用。
+    """
+    if section is None:
+        return {}, {}
+    if not isinstance(section, dict):
+        raise ValueError("frontend/backend 必须是 JSON 对象")
+    headers: dict[str, str] = {}
+    raw_headers = section.get("headers")
+    if raw_headers is not None:
+        if not isinstance(raw_headers, dict):
+            raise ValueError('headers 必须是字符串键值对象，如 {"Authorization": "Bearer ..."}')
+        for key, val in raw_headers.items():
+            if not isinstance(key, str) or not _HEADER_NAME_RE.match(key.strip()):
+                raise ValueError(f"headers 含非法 header 名：{key!r}")
+            name = key.strip()
+            lname = name.lower()
+            if lname in _AUTH_PROTECTED_HEADERS or lname.startswith("x-forwarded-"):
+                raise ValueError(f"headers 不能覆盖网关管理的请求头：{name}")
+            if not isinstance(val, str):
+                raise ValueError(f"headers.{name} 的值必须是字符串")
+            if "\r" in val or "\n" in val:
+                raise ValueError(f"headers.{name} 的值不能包含换行")
+            headers[name] = val
+    cookies: dict[str, str] = {}
+    raw_cookies = section.get("cookies")
+    if raw_cookies is not None:
+        if isinstance(raw_cookies, str):
+            cookies = _parse_cookie_string(raw_cookies)
+        elif isinstance(raw_cookies, dict):
+            for key, val in raw_cookies.items():
+                if not isinstance(key, str) or not key.strip() or any(c in key for c in "=; \t\r\n"):
+                    raise ValueError(f"cookies 含非法 cookie 名：{key!r}")
+                if not isinstance(val, str):
+                    raise ValueError(f"cookies.{key} 的值必须是字符串")
+                if any(c in val for c in ";\r\n"):
+                    raise ValueError(f"cookies.{key} 的值不能包含分号或换行")
+                cookies[key.strip()] = val
+        else:
+            raise ValueError("cookies 必须是原始 Cookie 字符串或字符串键值对象")
+    return headers, cookies
+
+
+def preview_auth_for(config, kind: str) -> tuple[dict[str, str], dict[str, str]]:
+    """从 preview_config 取某类预览（frontend/backend）的登录态配置；其它类型或无配置为空。"""
+    if not isinstance(config, dict) or kind not in ("frontend", "backend"):
+        return {}, {}
+    return parse_preview_auth(config.get(kind))
+
+
+def validate_preview_config(config) -> None:
+    """保存系统前校验 preview_config（headers/cookies 类型与取值）；非法抛 ValueError。"""
+    if config is None:
+        return
+    if not isinstance(config, dict):
+        raise ValueError("预览配置必须是 JSON 对象或留空")
+    for kind in ("frontend", "backend"):
+        section = config.get(kind)
+        if section is None:
+            continue
+        if not isinstance(section, dict):
+            raise ValueError(f"预览配置的 {kind} 必须是 JSON 对象")
+        parse_preview_auth(section)
+
+
 def _package_manager(wt: Path) -> tuple[str, str | None]:
     if (wt / "pnpm-lock.yaml").exists():
         return "pnpm", "pnpm-lock.yaml"

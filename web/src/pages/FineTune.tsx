@@ -1285,6 +1285,11 @@ export default function FineTune({
                 </div>
               )}
             </div>
+            {frontUrl && (
+              <div className="border-t border-border px-3 py-2 text-[0.6875rem] text-muted-foreground">
+                {t("fineTune.previewBlankHint")}
+              </div>
+            )}
             {canEdit && detail?.status === "active" && (
               <div className="flex flex-wrap items-center gap-2 border-t border-border px-3 py-2 text-xs">
                 <Server size={13} className="text-muted-foreground" />

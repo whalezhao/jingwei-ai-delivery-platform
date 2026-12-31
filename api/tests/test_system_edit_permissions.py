@@ -211,11 +211,14 @@ async def test_preview_config_env_masked_for_non_editors(admin_client, client, d
             "port": 5173,
             "health_path": "/",
             "env": {"API_KEY": "secret-front", "PUBLIC_FLAG": "1"},
+            "headers": {"Authorization": "Bearer sec-tok", "X-Token": "x"},
+            "cookies": "SESSION=raw-cookie",
         },
         "backend": {
             "cmd": "uvicorn app.main:app --port 8000",
             "port": 8000,
             "env": {"DB_PASSWORD": "pw"},
+            "cookies": {"SID": "back-cookie"},
         },
         "test_cmd": "pytest -q",
     }
@@ -238,8 +241,10 @@ async def test_preview_config_env_masked_for_non_editors(admin_client, client, d
         "PUBLIC_FLAG": "1",
     }
     assert row_owner["preview_config"]["backend"]["env"] == {"DB_PASSWORD": "pw"}
+    assert row_owner["preview_config"]["frontend"]["headers"]["Authorization"] == "Bearer sec-tok"
+    assert row_owner["preview_config"]["frontend"]["cookies"] == "SESSION=raw-cookie"
 
-    # 无编辑权限 → env 值遮盖、键名与其它字段保留
+    # 无编辑权限 → env/headers/cookies 值遮盖、键名与其它字段保留
     row_out = await _system_row(client, _auth(outsider_tok), group_id, sid)
     assert row_out["can_edit"] is False
     pc = row_out["preview_config"]
@@ -247,7 +252,10 @@ async def test_preview_config_env_masked_for_non_editors(admin_client, client, d
     assert all(v == "***" for v in pc["frontend"]["env"].values())
     assert pc["frontend"]["cmd"] == cfg["frontend"]["cmd"]
     assert pc["frontend"]["port"] == 5173
+    assert pc["frontend"]["headers"] == {"Authorization": "***", "X-Token": "***"}
+    assert pc["frontend"]["cookies"] == "***"
     assert pc["backend"]["env"] == {"DB_PASSWORD": "***"}
+    assert pc["backend"]["cookies"] == {"SID": "***"}
     assert pc["test_cmd"] == "pytest -q"
 
     # 遮盖是深拷贝，不改数据库/其他调用方的原值

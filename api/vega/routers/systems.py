@@ -31,6 +31,7 @@ from ..models import (
 )
 from ..numbering import gen_session_id
 from ..person_links import person_ids, set_persons
+from ..preview_runner import validate_preview_config
 from ..queue import enqueue
 from ..schemas import EgmJobIn, EgmReportOut, SystemIn, SystemOut, SystemUpd
 
@@ -55,7 +56,7 @@ async def can_edit_system(db: AsyncSession, me: Person, system_id: int) -> bool:
 
 
 def mask_preview_config(config, can_edit: bool):
-    """预览配置可能含业务密钥（env）：无编辑权限的调用方只返回键名，值遮盖为 ***。
+    """预览配置可能含业务密钥（env / headers / cookies）：无编辑权限的调用方只返回键名，值遮盖为 ***。
 
     返回深拷贝，不改动 ORM 上的原配置；有编辑权限（管理员/系统负责人等）仍拿到原值供编辑弹窗使用。
     """
@@ -68,8 +69,12 @@ def mask_preview_config(config, can_edit: bool):
     def _mask(node) -> None:
         if isinstance(node, dict):
             for key, val in node.items():
-                if key == "env" and isinstance(val, dict):
+                if key in ("env", "headers") and isinstance(val, dict):
                     node[key] = {str(k): "***" for k in val}
+                elif key == "cookies" and isinstance(val, dict):
+                    node[key] = {str(k): "***" for k in val}
+                elif key == "cookies" and isinstance(val, str):
+                    node[key] = "***"
                 else:
                     _mask(val)
         elif isinstance(node, list):
@@ -216,6 +221,10 @@ async def _validate_branch_config(
 async def create_project(
     body: SystemIn, db: AsyncSession = Depends(get_db), admin: Person = Depends(require_admin)
 ) -> SystemOut:
+    try:
+        validate_preview_config(body.preview_config)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
     dup = await db.scalar(
         select(System).where(
             System.group_id == body.group_id, System.gitlab_project_id == body.gitlab_project_id
@@ -341,6 +350,10 @@ async def update_project(
         if data.get(k) is not None:
             setattr(project, k, data[k])
     if "preview_config" in data:
+        try:
+            validate_preview_config(data["preview_config"])
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
         project.preview_config = data["preview_config"]
     await db.commit()
     if data.get("auto_deploy") is False:
