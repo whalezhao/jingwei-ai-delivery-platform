@@ -10,7 +10,7 @@
 | `api` | FastAPI，容器内 8000，不对外暴露 |
 | `web` | nginx 托管前端 + 反代 `/api` `/webhooks`，宿主机 `8180` |
 | `runner` | 可选（`--profile runner`），执行 claude 的节点；工具链全在镜像里 |
-| `preview-gateway` | 微调预览网关（与 `api` 同镜像，`python -m vega.preview_gateway`），宿主机发布 `18100-18199`（独立端口 = 独立 origin，仅内网）；反代到 `runner:<内部端口>` 并注入 `annotate.js` |
+| `preview-gateway` | 微调预览网关（与 `api` 同镜像，`python -m vega.preview_gateway`），宿主机发布 `18200-18299`（独立端口 = 独立 origin，仅内网）；反代到 `runner:<内部端口>` 并注入 `annotate.js` |
 | `qa-api` | 测试域 API，容器内 8000，宿主机 `8100`；与 vega 共库，只建 `qa_*` 表 |
 | `qa-worker` | 测试域执行器（Python + Node + Chromium），长任务，独立进程 |
 | `playground` | 可选（`--profile qa-playground`），单个调试台容器（5831/19030+），bridge 网络发布端口，8G/4 核上限 |
@@ -18,7 +18,7 @@
 
 ## 前置
 
-- Docker 24+ / Compose v2.20+（`depends_on.required`），宿主机 8180 与预览端口段 `18100-18199` 空闲。微调预览端口只应对内网开放（预览会暴露 devserver 页面；访问需签名 token），不要映射到公网。
+- Docker 24+ / Compose v2.20+（`depends_on.required`），宿主机 8180 与预览端口段 `18200-18299` 空闲。微调预览端口只应对内网开放（预览会暴露 devserver 页面；访问需签名 token），不要映射到公网。
 - 用 `remote.sh` 部署时目标机要有 `flock`（util-linux，发行版默认自带）和 `rsync`。
 - PostgreSQL 17（可选）：用外部实例时把连接串写进 `.env` 的 `VEGA_DATABASE_URL`；不想准备就 `--profile bundled-db` 起内置库。
 - api/runner 能访问 agent-memory（地址见 `.env` 的 `VEGA_AM_BASE_URL` / `VEGA_AM_HUB_BASE_URL`），runner 另需访问 GitLab 与 `VEGA_CRG_EMBEDDING_BASE_URL`。
@@ -26,7 +26,7 @@
 
 ## 远程部署脚本
 
-`deploy/remote.sh` 在任意能 ssh 到目标机的主机上运行：rsync 同步源码 → 目标机 `docker compose build` → `up -d --no-deps`（用外部数据库时不启动 db）→ 健康检查。默认构建并启动 `api` / `web` / `runner` / `preview-gateway` 四个服务（`preview-gateway` 承载微调预览 18100-18199 端口）。另有 `--check`（只读）与 `--rollback`（回到上一个镜像版本）。
+`deploy/remote.sh` 在任意能 ssh 到目标机的主机上运行：rsync 同步源码 → 目标机 `docker compose build` → `up -d --no-deps`（用外部数据库时不启动 db）→ 健康检查。默认构建并启动 `api` / `web` / `runner` / `preview-gateway` 四个服务（`preview-gateway` 承载微调预览 18200-18299 端口）。另有 `--check`（只读）与 `--rollback`（回到上一个镜像版本）。
 
 连接信息放本机 `~/.config/vega/remote.env`（不要提交），模板见 `deploy/remote.env.example`：
 
@@ -92,9 +92,9 @@ docker compose --profile runner up -d --build --no-deps runner
 
 ## 微调预览（preview-gateway）
 
-「人工微调」页签的前端/后端预览由 `preview-gateway` 以独立端口暴露（每活跃预览占一个端口 = 独立 origin，默认宿主机 `18100-18199`）。compose 用 `${VEGA_PREVIEW_PORTS:-18100-18199}` 控制宿主机端口映射（容器侧固定映射到 `18100-18199`）；网关/API 按 `VEGA_PREVIEW_PORT_START/END` 分配端口（默认 18100/18199）。若确实要改端口段，需同时修改 compose 的容器侧映射与 `VEGA_PREVIEW_PORT_START/END`。网关与 api/runner 同 compose 网络，反代到 `runner:<预览内部端口>`；容器内自动识别的预览会由 runner 分配空闲内部端口（并发上限 `VEGA_PREVIEW_MAX_CONCURRENT`，默认 3；空闲 `VEGA_PREVIEW_IDLE_MINUTES` 默认 15 分钟自动停），自定义 `preview_config` 仍按其 `port`。
+「人工微调」页签的前端/后端预览由 `preview-gateway` 以独立端口暴露（每活跃预览占一个端口 = 独立 origin，默认宿主机与容器侧均为 `18200-18299`）。compose 的宿主机与容器侧端口映射统一读 `VEGA_PREVIEW_PORT_START/END`（默认 18200/18299），网关/API 也按同一组变量分配端口。端口段冲突时在 `.env` 改 `VEGA_PREVIEW_PORT_START`/`VEGA_PREVIEW_PORT_END` 为空闲段即可（两侧同步生效，不要再单独配 `VEGA_PREVIEW_PORTS`）。网关与 api/runner 同 compose 网络，反代到 `runner:<预览内部端口>`；容器内自动识别的预览会由 runner 分配空闲内部端口（并发上限 `VEGA_PREVIEW_MAX_CONCURRENT`，默认 3；空闲 `VEGA_PREVIEW_IDLE_MINUTES` 默认 15 分钟自动停），自定义 `preview_config` 仍按其 `port`。
 
-- 浏览器访问微调预览需放行主机 `18100-18199`（只在内网/办公网开放；不要暴露公网）。
+- 浏览器访问微调预览需放行主机 `18200-18299`（只在内网/办公网开放；不要暴露公网）。
 - 经反向代理/域名访问时，在 `.env` 设置 `VEGA_PREVIEW_PUBLIC_HOST`（浏览器可达主机名）与 `VEGA_PREVIEW_WEB_ORIGIN`（Vega web origin，预览 `postMessage` 精确 targetOrigin，不用 `*`）；`VEGA_PREVIEW_RUNNER_HOST` 默认 `runner`。
 - 预览 token 由 API 用 `VEGA_SECRET_KEY` 签发，绑定 user+thread+system+kind，停止/完成微调即失效。
 

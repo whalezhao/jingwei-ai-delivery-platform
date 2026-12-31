@@ -121,7 +121,7 @@ services:
       start_period: 30s
     <<: *logging
 
-  # 微调预览网关：与 api 同镜像（python -m vega.preview_gateway），每活跃预览占 18100-18199 一个端口
+  # 微调预览网关：与 api 同镜像（python -m vega.preview_gateway），每活跃预览占 18200-18299 一个端口
   # （独立 origin）。与 runner/api 同网络，反代到 runner:<internal_port>；只在内网使用。
   preview-gateway:
     build:
@@ -140,7 +140,7 @@ services:
       VEGA_PREVIEW_WEB_ORIGIN: ${VEGA_PREVIEW_WEB_ORIGIN:-}
     command: ["python", "-m", "vega.preview_gateway"]
     ports:
-      - "${VEGA_PREVIEW_PORTS:-18100-18199}:18100-18199"
+      - "${VEGA_PREVIEW_PORT_START:-18200}-${VEGA_PREVIEW_PORT_END:-18299}:${VEGA_PREVIEW_PORT_START:-18200}-${VEGA_PREVIEW_PORT_END:-18299}"
     depends_on:
       db:
         condition: service_healthy

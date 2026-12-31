@@ -100,8 +100,8 @@ class Settings(BaseSettings):
 
     # ---- 微调预览（Fine-tune Preview）----
     # Preview Gateway 对外端口段：每活跃预览占一个独立端口 = 独立 origin
-    preview_port_start: int = 18100
-    preview_port_end: int = 18199
+    preview_port_start: int = 18200
+    preview_port_end: int = 18299
     # Gateway 进程内监听刷新间隔（秒）：轮询 DB 中 running 的预览并起停端口监听
     preview_gateway_poll_s: float = 2.0
     # API 访问 Gateway 的地址（容器网络用 http://preview-gateway:{port}；测试可指向本地）
