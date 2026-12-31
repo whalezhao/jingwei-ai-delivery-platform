@@ -25,6 +25,8 @@ import {
   CenterMorphModalContent,
 } from "../components/motion/center-morph-modal";
 import { Input } from "../components/motion/input";
+import Textarea from "../ui/Textarea";
+import { parsePreviewConfig } from "./fineTuneModel";
 import EgmReportsDrawer from "../components/EgmReportsDrawer";
 import { TableMenu, type TableMenuItem } from "../components/motion/table/table-menu";
 import {
@@ -58,6 +60,7 @@ interface System {
   auto_deploy: boolean;
   am_team_id: string | null;
   am_agent_id: string | null;
+  preview_config: Record<string, unknown> | null;
   can_edit: boolean;
 }
 
@@ -91,6 +94,7 @@ const empty = {
   auto_deploy: true,
   am_team_id: "",
   am_agent_id: "",
+  preview_config: "",
   run_egm_bootstrap: false,
 };
 
@@ -294,6 +298,7 @@ export default function Systems() {
           auto_deploy: p.auto_deploy ?? true,
           am_team_id: p.am_team_id ?? "",
           am_agent_id: p.am_agent_id ?? "",
+          preview_config: p.preview_config ? JSON.stringify(p.preview_config, null, 2) : "",
           run_egm_bootstrap: false,
         }
       : {
@@ -338,8 +343,14 @@ export default function Systems() {
       setSaveError(t("systems.deployIncomplete"));
       return;
     }
+    const previewParsed = parsePreviewConfig(form.values.preview_config);
+    if (!previewParsed.ok) {
+      setSaveError(t(`systems.${previewParsed.error}` as any));
+      return;
+    }
     const body = {
       ...form.values,
+      preview_config: previewParsed.value,
       dev_base_branch: form.values.dev_base_branch.trim(),
       audit_prefixes: prefixToDb(form.values.audit_prefixes),
       auto_approve_prefixes: prefixToDb(form.values.auto_approve_prefixes),
@@ -1016,6 +1027,18 @@ export default function Systems() {
                   />
                 </Field>
               )}
+              <div className="sm:col-span-2">
+                <Textarea
+                  label={t("systems.previewConfig")}
+                  rows={5}
+                  value={form.values.preview_config}
+                  onChange={(v) => form.set("preview_config", v)}
+                  placeholder={'{\n  "frontend": {"cmd": "pnpm dev", "port": 5173, "health_path": "/"},\n  "backend": {"cmd": "uvicorn app.main:app --host 0.0.0.0 --port 8000", "port": 8000, "health_path": "/"},\n  "test_cmd": "pnpm test"\n}'}
+                />
+                <p className="m-0 mt-1 text-[0.75rem] text-muted-foreground">
+                  {t("systems.previewConfigHint")}
+                </p>
+              </div>
               {!editing?.id ? (
                 <Field
                   label={t("systems.runBootstrap")}

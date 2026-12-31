@@ -1,0 +1,8 @@
+# Playwright 实测：预览 iframe 注入 annotate.js → 选中元素 → 写批注（自动附图）→ 添加到会话 → Vega 页面收到 postMessage 并上传截图附件生成标注芯片
+console.error: Failed to load resource: the server responded with a status of 404 (Not Found)   # /api/requirements/1/tests 本地无 QA 服务，与微调无关
+toolbar found in iframe shadow DOM
+annotation panel opened
+annotation queued
+postMessage sent
+chip=「新增按钮」 · 按钮文案改成「新增按钮」并移到标题右侧
+screenshot saved: screenshots/fine-tune-annotation-chip.png
