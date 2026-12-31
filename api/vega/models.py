@@ -816,7 +816,7 @@ class FineTunePreview(Base):
     thread_id: Mapped[int] = mapped_column(ForeignKey("fine_tune_thread.id"), index=True)
     system_id: Mapped[int] = mapped_column(ForeignKey("dev_system.id"), index=True)
     kind: Mapped[str] = mapped_column(String(16))  # frontend / backend
-    public_port: Mapped[int] = mapped_column(Integer, index=True)  # Gateway 对外端口 18100-18199
+    public_port: Mapped[int] = mapped_column(Integer, index=True)  # Gateway 对外端口 18200-18299（默认，可用 VEGA_PREVIEW_PORT_START/END 调整）
     internal_port: Mapped[int | None] = mapped_column(Integer)  # runner 容器内端口
     token_hash: Mapped[str | None] = mapped_column(String(64))
     # 签名 token 的 Fernet 密文（API 发 api-call 时复用；停止时清空即可失效）

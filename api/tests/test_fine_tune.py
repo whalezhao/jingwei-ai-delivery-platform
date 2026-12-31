@@ -683,7 +683,7 @@ async def test_preview_start_stop_and_api_call(admin_client, client, db, seeded,
     pv = r.json()
     assert pv["status"] == "starting"
     assert pv["url"] and "__vega_token=" in pv["url"]
-    assert 18100 <= pv["public_port"] <= 18199
+    assert 18200 <= pv["public_port"] <= 18299
     pid = pv["id"]
     preview_row = await db.get(FineTunePreview, pid)
     fk_pid = pv["id"]

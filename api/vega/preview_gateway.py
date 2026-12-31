@@ -2,7 +2,7 @@
 
 设计（方案 v3 第 7 节）：
 - compose 轻量服务 preview-gateway，与 api 同镜像（python -m vega.preview_gateway），
-  对外发布 18100-18199：每个活跃预览占一个端口 = 独立 origin；
+  对外发布 18200-18299（默认，可由 VEGA_PREVIEW_PORT_START/END 调整）：每个活跃预览占一个端口 = 独立 origin；
 - 每端口校验 HMAC 签名 token（绑定 user+thread+system+kind）→ 换 HttpOnly cookie 后跳转；
 - 反代 HTTP（流式/gzip 透传）+ WebSocket（HMR）；HTML 响应强制 identity 并注入
   /__vega/annotate.js 与预览配置，剥离 CSP / X-Frame-Options 放行脚本与 iframe；
