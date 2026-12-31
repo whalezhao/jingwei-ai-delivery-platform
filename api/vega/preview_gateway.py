@@ -31,7 +31,8 @@ from sqlalchemy import select
 
 from .config import get_settings
 from .fine_tune import preview_token_hash, verify_preview_token
-from .models import FineTunePreview, FineTuneThread
+from .models import FineTunePreview, FineTuneThread, System
+from .preview_runner import preview_auth_for
 from .db import sessionmaker
 
 log = logging.getLogger("vega.preview_gateway")
@@ -77,6 +78,8 @@ class PreviewTarget:
         web_origin: str,
         token: str,
         runner_host: str | None = None,
+        auth_headers: dict[str, str] | None = None,
+        auth_cookies: dict[str, str] | None = None,
     ) -> None:
         self.preview_id = preview_id
         self.thread_id = thread_id
@@ -86,6 +89,9 @@ class PreviewTarget:
         self.web_origin = web_origin
         self.token = token
         self.runner_host = runner_host or get_settings().preview_runner_host or "runner"
+        # 系统 preview_config 配置的登录态（仅发往上游，不会注入页面或回给浏览器）
+        self.auth_headers = dict(auth_headers or {})
+        self.auth_cookies = dict(auth_cookies or {})
 
     @property
     def upstream_http(self) -> str:
@@ -104,22 +110,35 @@ async def _db_resolve(public_port: int, token: str) -> PreviewTarget | None:
     if not payload:
         return None
     async with sessionmaker()() as db:
-        preview = await db.scalar(
-            select(FineTunePreview).where(
-                FineTunePreview.public_port == public_port,
-                FineTunePreview.thread_id == int(payload["t"]),
-                FineTunePreview.system_id == int(payload["s"]),
-                FineTunePreview.kind == str(payload["k"]),
-                FineTunePreview.status == "running",
+        # 一次性带出系统 preview_config（登录态 headers/cookies），避免每请求多查一次系统表
+        row = (
+            await db.execute(
+                select(FineTunePreview, System.preview_config)
+                .join(System, System.id == FineTunePreview.system_id)
+                .where(
+                    FineTunePreview.public_port == public_port,
+                    FineTunePreview.thread_id == int(payload["t"]),
+                    FineTunePreview.system_id == int(payload["s"]),
+                    FineTunePreview.kind == str(payload["k"]),
+                    FineTunePreview.status == "running",
+                )
             )
-        )
-        if not preview or not preview.internal_port:
+        ).first()
+        if not row:
+            return None
+        preview, preview_config = row
+        if not preview.internal_port:
             return None
         if not preview.token_hash or preview.token_hash != preview_token_hash(token):
             return None
         thread = await db.get(FineTuneThread, preview.thread_id)
         if not thread or thread.status != "active":
             return None
+        try:
+            auth_headers, auth_cookies = preview_auth_for(preview_config, preview.kind)
+        except ValueError:
+            log.warning("preview %s 的登录态配置非法，已忽略", preview.id)
+            auth_headers, auth_cookies = {}, {}
         web_origin = str(payload.get("o") or "") or get_settings().preview_web_origin
         return PreviewTarget(
             preview_id=preview.id,
@@ -129,6 +148,8 @@ async def _db_resolve(public_port: int, token: str) -> PreviewTarget | None:
             internal_port=int(preview.internal_port),
             web_origin=web_origin,
             token=token,
+            auth_headers=auth_headers,
+            auth_cookies=auth_cookies,
         )
 
 
@@ -175,6 +196,51 @@ def _is_document_request(path: str, headers) -> bool:
     return False
 
 
+def _strip_preview_cookie(raw: str) -> str:
+    """去掉预览网关自己的 cookie，保留应用自己的 cookie。"""
+    parts = [c.strip() for c in (raw or "").split(";") if c.strip()]
+    kept = [c for c in parts if not c.startswith(f"{COOKIE_NAME}=")]
+    return "; ".join(kept)
+
+
+def _merge_cookies(browser_cookie: str, configured: dict[str, str]) -> str:
+    """浏览器 Cookie 与配置 cookies 合并；同名以配置为准。"""
+    merged: dict[str, str] = {}
+    for part in (browser_cookie or "").split(";"):
+        seg = part.strip()
+        if "=" not in seg:
+            continue
+        name, val = seg.split("=", 1)
+        if name.strip():
+            merged[name.strip()] = val.strip()
+    merged.update(configured)
+    return "; ".join(f"{k}={v}" for k, v in merged.items())
+
+
+def _apply_target_auth(headers: dict[str, str], target: PreviewTarget) -> dict[str, str]:
+    """把 preview_config 配置的登录态合并进发往上游的请求头。
+
+    配置 headers 不得覆盖 Host / X-Forwarded-* / hop-by-hop / 预览 token 头；
+    cookies 与浏览器 Cookie 合并（同名以配置为准）。只在网关→上游方向生效。
+    """
+    out = dict(headers)
+    for k, v in target.auth_headers.items():
+        lk = k.lower()
+        if lk in _HOP_BY_HOP or lk in ("host", "cookie", TOKEN_HEADER, TOKEN_QUERY):
+            continue
+        if lk.startswith("x-forwarded-"):
+            continue
+        for existing in [ek for ek in out if ek.lower() == lk]:
+            out.pop(existing, None)
+        out[k] = v
+    if target.auth_cookies:
+        browser_cookie = next((v for k, v in out.items() if k.lower() == "cookie"), "")
+        for existing in [ek for ek in out if ek.lower() == "cookie"]:
+            out.pop(existing, None)
+        out["Cookie"] = _merge_cookies(browser_cookie, target.auth_cookies)
+    return out
+
+
 def _filter_request_headers(request_headers, *, identity: bool) -> dict[str, str]:
     out: dict[str, str] = {}
     for k, v in request_headers.items():
@@ -183,11 +249,10 @@ def _filter_request_headers(request_headers, *, identity: bool) -> dict[str, str
             continue
         if lk == "cookie":
             # 去掉预览网关自己的 cookie，保留应用自己的 cookie
-            parts = [c.strip() for c in v.split(";") if c.strip()]
-            kept = [c for c in parts if not c.startswith(f"{COOKIE_NAME}=")]
+            kept = _strip_preview_cookie(v)
             if not kept:
                 continue
-            out[k] = "; ".join(kept)
+            out[k] = kept
             continue
         if lk == "accept-encoding":
             if identity:
@@ -344,6 +409,8 @@ def _make_app(
         url = upstream_base + path + (f"?{qs}" if qs else "")
         is_doc = _is_document_request(path, request.headers)
         headers = _filter_request_headers(request.headers, identity=True)
+        # 合并系统 preview_config 配置的登录态（headers / cookies）
+        headers = _apply_target_auth(headers, target)
         # 上游 devserver（Vite/Next 等）按 localhost 处理 Host 检查；公开 Host 放 X-Forwarded-Host
         headers["Host"] = f"localhost:{target.internal_port}"
         if request.headers.get("host"):
@@ -431,6 +498,25 @@ def _make_app(
         ]
         origin_hdr = websocket.headers.get("origin")
         fwd_host = websocket.headers.get("host") or ""
+        # 合并系统 preview_config 配置的登录态；无配置时保持原行为（只带 X-Forwarded-Host）
+        ws_headers: dict[str, str] = {}
+        cfg_origin: str | None = None
+        if target.auth_headers or target.auth_cookies:
+            browser_cookie = _strip_preview_cookie(websocket.headers.get("cookie") or "")
+            base = {"Cookie": browser_cookie} if browser_cookie else {}
+            for k, v in _apply_target_auth(base, target).items():
+                lk = k.lower()
+                if lk == "origin":
+                    cfg_origin = v
+                    continue
+                if lk in ("host", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-for"):
+                    continue
+                if lk.startswith("sec-websocket-"):
+                    continue
+                ws_headers[k] = v
+        if fwd_host:
+            ws_headers["X-Forwarded-Host"] = fwd_host
+        eff_origin = cfg_origin if cfg_origin is not None else origin_hdr
         try:
             import websockets
 
@@ -438,14 +524,17 @@ def _make_app(
                 conn = websockets.connect(
                     url,
                     subprotocols=subs or None,
-                    origin=origin_hdr,
-                    additional_headers={"X-Forwarded-Host": fwd_host} if fwd_host else None,
+                    origin=eff_origin,
+                    additional_headers=ws_headers or None,
                 )
             except TypeError:  # 旧版 websockets 用 extra_headers，且不接受 origin kwarg
+                legacy_headers = dict(ws_headers)
+                if eff_origin:
+                    legacy_headers["Origin"] = eff_origin
                 conn = websockets.connect(
                     url,
                     subprotocols=subs or None,
-                    extra_headers={"X-Forwarded-Host": fwd_host} if fwd_host else None,
+                    extra_headers=legacy_headers or None,
                 )
         except Exception as e:  # noqa: BLE001
             log.warning("websocket proxy connect error: %s", e, exc_info=True)

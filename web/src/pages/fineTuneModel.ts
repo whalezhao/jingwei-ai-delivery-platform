@@ -80,7 +80,52 @@ export type PreviewConfigParse =
   | { ok: true; value: Record<string, unknown> | null }
   | { ok: false; error: string };
 
-/** 系统管理「预览配置」文本框校验：空串 = 未配置（返回 null）；非空必须是 JSON 对象。 */
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === "object" && !Array.isArray(v);
+
+const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const PROTECTED_HEADERS = new Set(["host", "cookie", "content-length"]);
+
+/** 校验 frontend/backend 的登录态写法：headers 为字符串键值对象，cookies 为 Cookie 字符串或字符串键值对象。 */
+export function validatePreviewAuth(section: unknown): string | null {
+  if (section === null || section === undefined) return null;
+  if (!isPlainObject(section)) return "previewConfigSectionMustBeObject";
+  const headers = section.headers;
+  if (headers !== undefined && headers !== null) {
+    if (!isPlainObject(headers)) return "previewConfigHeadersInvalid";
+    for (const [k, v] of Object.entries(headers)) {
+      if (!HEADER_NAME_RE.test(k.trim())) return "previewConfigHeadersInvalid";
+      const lk = k.trim().toLowerCase();
+      if (PROTECTED_HEADERS.has(lk) || lk.startsWith("x-forwarded-")) {
+        return "previewConfigHeaderNotAllowed";
+      }
+      if (typeof v !== "string" || /[\r\n]/.test(v)) return "previewConfigHeadersInvalid";
+    }
+  }
+  const cookies = section.cookies;
+  if (cookies !== undefined && cookies !== null) {
+    if (typeof cookies === "string") {
+      for (const part of cookies.split(";")) {
+        const seg = part.trim();
+        if (!seg) continue;
+        const idx = seg.indexOf("=");
+        if (idx <= 0 || /[\r\n]/.test(seg.slice(idx + 1))) {
+          return "previewConfigCookiesInvalid";
+        }
+      }
+    } else if (isPlainObject(cookies)) {
+      for (const [k, v] of Object.entries(cookies)) {
+        if (!k.trim() || /[=; \t\r\n]/.test(k)) return "previewConfigCookiesInvalid";
+        if (typeof v !== "string" || /[;\r\n]/.test(v)) return "previewConfigCookiesInvalid";
+      }
+    } else {
+      return "previewConfigCookiesInvalid";
+    }
+  }
+  return null;
+}
+
+/** 系统管理「预览配置」文本框校验：空串 = 未配置（返回 null）；非空必须是 JSON 对象，并校验登录态字段类型。 */
 export function parsePreviewConfig(text: string): PreviewConfigParse {
   const raw = (text || "").trim();
   if (!raw) return { ok: true, value: null };
@@ -89,6 +134,10 @@ export function parsePreviewConfig(text: string): PreviewConfigParse {
     if (parsed === null) return { ok: true, value: null };
     if (typeof parsed !== "object" || Array.isArray(parsed)) {
       return { ok: false, error: "previewConfigMustBeObject" };
+    }
+    for (const kind of ["frontend", "backend"]) {
+      const err = validatePreviewAuth((parsed as Record<string, unknown>)[kind]);
+      if (err) return { ok: false, error: err };
     }
     return { ok: true, value: parsed as Record<string, unknown> };
   } catch {
