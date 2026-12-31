@@ -81,6 +81,7 @@ def system_to_out(
         "auto_deploy": bool(p.auto_deploy) if p.auto_deploy is not None else True,
         "am_team_id": p.am_team_id,
         "am_agent_id": p.am_agent_id,
+        "preview_config": p.preview_config,
         "can_edit": can_edit,
     }
 
@@ -224,6 +225,7 @@ async def create_project(
         deploy_env_map=body.deploy_env_map,
         deploy_refs=body.deploy_refs,
         auto_deploy=body.auto_deploy,
+        preview_config=body.preview_config,
     )
     db.add(project)
     await db.flush()
@@ -312,6 +314,8 @@ async def update_project(
     ):
         if data.get(k) is not None:
             setattr(project, k, data[k])
+    if "preview_config" in data:
+        project.preview_config = data["preview_config"]
     await db.commit()
     if data.get("auto_deploy") is False:
         # 立刻补历史已合入任务的虚拟部署，让工作台卡片与需求终态尽快恢复（幂等）

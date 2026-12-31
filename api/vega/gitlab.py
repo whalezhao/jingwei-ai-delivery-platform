@@ -377,6 +377,43 @@ class GitlabClient:
         r.raise_for_status()
         return r.json()
 
+    async def update_mr(
+        self,
+        client: httpx.AsyncClient,
+        project_id: int,
+        mr_iid: int,
+        *,
+        title: str | None = None,
+        labels: str | None = None,
+        target_branch: str | None = None,
+        description: str | None = None,
+    ) -> dict:
+        """更新已有 MR 的标题/标签/目标分支（微调期间设 Draft、打 vega-fine-tune 标签）。"""
+        payload: dict = {}
+        if title is not None:
+            payload["title"] = title
+        if labels is not None:
+            payload["labels"] = labels
+        if target_branch is not None:
+            payload["target_branch"] = target_branch
+        if description is not None:
+            payload["description"] = description
+        if not payload:
+            r = await self._get(
+                client,
+                f"{self.api}/projects/{project_id}/merge_requests/{mr_iid}",
+                headers=self._headers(),
+            )
+            r.raise_for_status()
+            return r.json()
+        r = await client.put(
+            f"{self.api}/projects/{project_id}/merge_requests/{mr_iid}",
+            json=payload,
+            headers=self._headers(),
+        )
+        r.raise_for_status()
+        return r.json()
+
     async def _user_id(self, client: httpx.AsyncClient, username: str) -> int | None:
         if username in self._user_id_cache:
             return self._user_id_cache[username]

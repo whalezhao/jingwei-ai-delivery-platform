@@ -98,6 +98,27 @@ class Settings(BaseSettings):
     api_url: str = "http://127.0.0.1:8181"
     runner_token: str = ""  # 由管理员在界面创建节点后发放
 
+    # ---- 微调预览（Fine-tune Preview）----
+    # Preview Gateway 对外端口段：每活跃预览占一个独立端口 = 独立 origin
+    preview_port_start: int = 18100
+    preview_port_end: int = 18199
+    # Gateway 进程内监听刷新间隔（秒）：轮询 DB 中 running 的预览并起停端口监听
+    preview_gateway_poll_s: float = 2.0
+    # API 访问 Gateway 的地址（容器网络用 http://preview-gateway:{port}；测试可指向本地）
+    preview_gateway_host: str = "preview-gateway"
+    # Gateway 反代到 runner 的容器主机名（compose 服务名 runner；测试可用 127.0.0.1）
+    preview_runner_host: str = "runner"
+    # 浏览器访问预览用主机名（空 = 取 API 请求的 Host / 前端主动传）
+    preview_public_host: str = ""
+    # 预览页面 postMessage 的 Vega web origin（空 = 取请求 Origin / 默认本机 8180）
+    preview_web_origin: str = ""
+    # 预览 token 有效期（秒）
+    preview_token_ttl_s: int = 12 * 3600
+    # 预览空闲自动停止（分钟）
+    preview_idle_minutes: int = 15
+    # 每 runner 并发预览进程上限（默认 3）
+    preview_max_concurrent: int = 3
+
 
 @lru_cache
 def get_settings() -> Settings:

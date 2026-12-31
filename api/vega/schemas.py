@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
@@ -260,6 +260,8 @@ class SystemIn(BaseModel):
     deploy_env_map: list[dict] | None = None
     deploy_refs: list[str] | None = None
     auto_deploy: bool = True
+    # 微调预览配置 JSON（frontend/backend/test_cmd）；空 = 仓库 .vega/preview.json / 自动识别
+    preview_config: dict | None = None
     # 建项目时一次性动作：立刻投 EGM bootstrap（不落库，所以不需要迁移）
     run_egm_bootstrap: bool = False
 
@@ -281,6 +283,7 @@ class SystemUpd(BaseModel):
     auto_deploy: bool | None = None
     am_team_id: str | None = None
     am_agent_id: str | None = None
+    preview_config: dict | None = None
 
 
 class SystemOut(BaseModel):
@@ -305,6 +308,7 @@ class SystemOut(BaseModel):
     auto_deploy: bool = True
     am_team_id: str | None = None
     am_agent_id: str | None = None
+    preview_config: dict | None = None
     # 当前登录人是否可编辑该系统（管理员 / 系统负责人 / 技术负责人 / 测试负责人）
     can_edit: bool = False
 
@@ -572,3 +576,57 @@ class ScanOut(BaseModel):
     projects_added: int = 0
     webhooks_added: int = 0
     error: str | None = None
+
+
+class FineTuneAnnotation(BaseModel):
+    """页面元素/接口标注（结构见方案第 7 节；字段宽松，未知字段保留）。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    kind: str | None = None  # element / api
+    route: str | None = None
+    url: str | None = None
+    selector: str | None = None
+    xpath: str | None = None
+    tag: str | None = None
+    text: str | None = None
+    outer_html: str | None = None
+    rect: dict | None = None
+    viewport: dict | None = None
+    screenshot: str | None = None
+    note: str | None = None
+    # 接口标注
+    method: str | None = None
+    path: str | None = None
+    request_body: Any = None
+    expected: str | None = None
+    actual: str | None = None
+    status: int | None = None
+    log_excerpt: str | None = None
+
+
+class FineTuneThreadIn(BaseModel):
+    title: str | None = None
+    system_ids: list[int] | None = None
+
+
+class FineTuneMessageIn(BaseModel):
+    content: str = Field(min_length=1)
+    annotations: list[FineTuneAnnotation] = Field(default_factory=list)
+    attachment_ids: list[int] = Field(default_factory=list)
+    system_ids: list[int] = Field(default_factory=list)
+
+
+class FineTunePreviewIn(BaseModel):
+    kind: Literal["frontend", "backend"] = "frontend"
+    system_id: int | None = None
+
+
+class FineTuneApiCallIn(BaseModel):
+    system_id: int | None = None
+    method: str = "GET"
+    path: str = "/"
+    query: dict | str | None = None
+    headers: dict[str, str] | None = None
+    body: Any = None
+    timeout_s: float = 30.0

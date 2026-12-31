@@ -58,6 +58,8 @@ async def try_autoflow(
     if not _prefix_ok(project.auto_approve_prefixes, review.changed_files or []):
         return
 
+    from .fine_tune import FINE_TUNE_LABEL, has_active_fine_tune
+
     row = (
         await db.execute(
             select(DevTask, Requirement)
@@ -68,8 +70,17 @@ async def try_autoflow(
             )
         )
     ).first()
+    if row and await has_active_fine_tune(db, row[1].id):
+        log.info("autoflow skip !%s: requirement %s has active fine-tune", review.mr_iid, row[1].id)
+        return
     mr = await gl.mr_detail(client, project.gitlab_project_id, review.mr_iid)
+    labels = mr.get("labels") or []
+    if isinstance(labels, str):
+        labels = [x.strip() for x in labels.split(",") if x.strip()]
     if mr.get("state") != "opened" or mr.get("draft") or mr.get("work_in_progress"):
+        return
+    if FINE_TUNE_LABEL in labels or str(mr.get("title") or "").lower().startswith("draft:"):
+        log.info("autoflow skip !%s: fine-tune draft/label", review.mr_iid)
         return
     target_branch = mr.get("target_branch") or project.default_branch
     sha = mr.get("sha") or ""

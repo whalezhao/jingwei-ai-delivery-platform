@@ -2480,6 +2480,9 @@ async def plan_stream(
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
                     continue
+                # 微调线程事件走自己的 SSE 与 fine_tune_event，不混进方案对话流
+                if evt.get("fine_tune"):
+                    continue
                 # 带 mode 且与订阅模式不符的直播帧丢弃；老事件不带 mode 时照旧透传
                 if mode and evt.get("mode") and evt["mode"] != mode:
                     continue

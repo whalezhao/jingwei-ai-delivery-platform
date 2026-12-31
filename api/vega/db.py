@@ -58,6 +58,7 @@ async def init_db() -> None:
         await conn.run_sync(_migrate_system_dev_base_branch)
         await conn.run_sync(_migrate_dev_task_retry)
         await conn.run_sync(_migrate_auto_deploy)
+        await conn.run_sync(_migrate_fine_tune)
 
 
 def _migrate_multi_repo(conn) -> None:
@@ -173,6 +174,16 @@ def _migrate_auto_deploy(conn) -> None:
         conn.execute(
             text("ALTER TABLE deploy_event ADD COLUMN is_virtual BOOLEAN NOT NULL DEFAULT FALSE")
         )
+
+
+def _migrate_fine_tune(conn) -> None:
+    """微调功能：dev_system.preview_config 列（deploy/migrations/2026-12-31-fine-tune.sql）：
+    幂等补列，SQLite/PG 通用。fine_tune_* 新表由 create_all 建，旧库启动时也会补齐。"""
+    from sqlalchemy import inspect, text
+
+    columns = {c["name"] for c in inspect(conn).get_columns("dev_system")}
+    if "preview_config" not in columns:
+        conn.execute(text("ALTER TABLE dev_system ADD COLUMN preview_config JSON"))
 
 
 async def backup_sqlite_db(keep: int = 7) -> str | None:
