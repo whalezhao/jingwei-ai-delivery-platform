@@ -16,7 +16,6 @@ import {
   Plus,
   RefreshCw,
   Send,
-  Server,
   Square,
   X,
   XCircle,
@@ -29,14 +28,7 @@ import { toast } from "../ui/toast";
 import { fmtTime } from "../lib/time";
 import {
   annotationChipLabel,
-  apiAnnotationSummary,
   formatTestSummary,
-  openApiEndpoints,
-  parseHeaderLines,
-  parseQueryInput,
-  truncateText,
-  validateAnnotation,
-  validateApiPath,
   type FineTuneAnnotation,
 } from "./fineTuneModel";
 
@@ -217,30 +209,12 @@ export default function FineTune({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const previewOriginsRef = useRef<Record<string, string>>({});
 
-  // api debug
-  const [apiMethod, setApiMethod] = useState("GET");
-  const [apiPath, setApiPath] = useState("/");
-  const [apiQuery, setApiQuery] = useState("");
-  const [apiHeaders, setApiHeaders] = useState("");
-  const [apiBody, setApiBody] = useState("");
-  const [apiBusy, setApiBusy] = useState(false);
-  const [apiResp, setApiResp] = useState<any>(null);
-  const [apiErr, setApiErr] = useState("");
-  const [apiExpected, setApiExpected] = useState("");
-  const [apiNote, setApiNote] = useState("");
-  const [openApiList, setOpenApiList] = useState<{ method: string; path: string }[]>([]);
-  const [openApiBusy, setOpenApiBusy] = useState(false);
-
   const canEdit = canWrite;
   const running = !!detail?.turns?.some((x) => x.role === "user" && x.status === "running");
   const branches = detail?.branches || [];
   const activePreview = useMemo(() => {
     const sys = activeSystemId ?? branches[0]?.system_id;
     return detail?.previews?.find((p) => p.system_id === sys && p.kind === "frontend") || null;
-  }, [detail, activeSystemId, branches]);
-  const backendPreview = useMemo(() => {
-    const sys = activeSystemId ?? branches[0]?.system_id;
-    return detail?.previews?.find((p) => p.system_id === sys && p.kind === "backend") || null;
   }, [detail, activeSystemId, branches]);
 
   const reloadOverview = useCallback(async () => {
@@ -557,7 +531,7 @@ export default function FineTune({
     }
   };
 
-  const startPreview = async (kind: "frontend" | "backend") => {
+  const startPreview = async (kind: "frontend") => {
     if (!detail || !canEdit) return;
     const sys = activeSystemId ?? branches[0]?.system_id;
     if (!sys) return;
@@ -581,7 +555,7 @@ export default function FineTune({
     }
   };
 
-  const stopPreview = async (kind: "frontend" | "backend") => {
+  const stopPreview = async (kind: "frontend") => {
     if (!detail || !canEdit) return;
     const sys = activeSystemId ?? branches[0]?.system_id;
     if (!sys) return;
@@ -603,137 +577,6 @@ export default function FineTune({
     } finally {
       setPreviewBusy(null);
     }
-  };
-
-  const callApi = async (opts?: { silent?: boolean }): Promise<any> => {
-    if (!detail) return null;
-    const pathErr = validateApiPath(apiPath);
-    if (pathErr) {
-      setApiErr(t(`fineTune.${pathErr}` as any));
-      return null;
-    }
-    const { headers, error: hErr } = parseHeaderLines(apiHeaders);
-    if (hErr) {
-      setApiErr(t("fineTune.invalidHeaderLine"));
-      return null;
-    }
-    const { value: query, error: qErr } = parseQueryInput(apiQuery);
-    if (qErr) {
-      setApiErr(t(`fineTune.${qErr}` as any));
-      return null;
-    }
-    let body: any = null;
-    if (apiBody.trim()) {
-      try {
-        body = JSON.parse(apiBody);
-      } catch {
-        body = apiBody;
-      }
-    }
-    setApiBusy(true);
-    setApiErr("");
-    try {
-      const res = await api<any>(
-        `/api/requirements/${reqId}/fine-tune/threads/${detail.id}/preview/api-call`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            system_id: activeSystemId ?? branches[0]?.system_id,
-            method: apiMethod,
-            path: apiPath,
-            query,
-            headers,
-            body,
-          }),
-          timeoutMs: 60_000,
-        },
-      );
-      setApiResp(res);
-      return res;
-    } catch (e: any) {
-      if (!opts?.silent) setApiErr(e?.message || t("fineTune.apiCallFailed"));
-      setApiResp(null);
-      return null;
-    } finally {
-      setApiBusy(false);
-    }
-  };
-
-  const pullOpenApi = async () => {
-    if (openApiBusy) return;
-    const prevPath = apiPath;
-    const prevMethod = apiMethod;
-    setApiPath("/openapi.json");
-    setApiMethod("GET");
-    setOpenApiBusy(true);
-    // 直接请求（不走 callApi 状态，避免覆盖路径输入）
-    try {
-      const r = await api<any>(
-        `/api/requirements/${reqId}/fine-tune/threads/${detail!.id}/preview/api-call`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            system_id: activeSystemId ?? branches[0]?.system_id,
-            method: "GET",
-            path: "/openapi.json",
-            headers: {},
-            body: null,
-          }),
-          timeoutMs: 30_000,
-        },
-      );
-      if (r?.status >= 200 && r?.status < 300) {
-        const doc = JSON.parse(r.body || "{}");
-        const list = openApiEndpoints(doc);
-        setOpenApiList(list);
-        toast.success(t("fineTune.openApiLoaded", { n: list.length }));
-      } else {
-        toast.warning(t("fineTune.openApiNotFound"));
-      }
-    } catch (e: any) {
-      toast.warning(e?.message || t("fineTune.openApiNotFound"));
-    } finally {
-      setApiPath(prevPath);
-      setApiMethod(prevMethod);
-      setOpenApiBusy(false);
-    }
-  };
-
-  const addApiAnnotation = () => {
-    const pathErr = validateApiPath(apiPath);
-    if (pathErr) {
-      toast.error(t(`fineTune.${pathErr}` as any));
-      return;
-    }
-    let requestBody: any = null;
-    if (apiBody.trim()) {
-      try {
-        requestBody = JSON.parse(apiBody);
-      } catch {
-        requestBody = apiBody;
-      }
-    }
-    const expected = apiExpected.trim();
-    const actual = apiResp ? truncateText(String(apiResp.body || ""), 500).text : "";
-    const note = (apiNote || expected).trim();
-    const ann: FineTuneAnnotation = {
-      kind: "api",
-      method: apiMethod,
-      path: apiPath,
-      request_body: requestBody,
-      expected: expected || undefined,
-      actual: actual || undefined,
-      status: apiResp?.status ?? null,
-      note: note || undefined,
-    };
-    const err = validateAnnotation(ann);
-    if (err) {
-      toast.error(t(`fineTune.${err}` as any));
-      return;
-    }
-    setAnnotations((cur) => [...cur, ann]);
-    setApiNote("");
-    toast.success(t("fineTune.apiAnnotationAdded"));
   };
 
   const retryTurn = (turn: TurnInfo) => {
@@ -1178,7 +1021,7 @@ export default function FineTune({
           )}
         </div>
 
-        {/* 右侧：预览 + 接口调试 */}
+        {/* 右侧：前端预览 */}
         <div className="flex w-full shrink-0 flex-col gap-3 lg:w-[380px] xl:w-[440px]">
           <div className="overflow-hidden rounded-xl border border-border bg-card">
             <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
@@ -1290,204 +1133,6 @@ export default function FineTune({
                 {t("fineTune.previewBlankHint")}
               </div>
             )}
-            {canEdit && detail?.status === "active" && (
-              <div className="flex flex-wrap items-center gap-2 border-t border-border px-3 py-2 text-xs">
-                <Server size={13} className="text-muted-foreground" />
-                <span className="font-medium">{t("fineTune.backendPreview")}</span>
-                {backendPreview && (
-                  <Badge tone={PREVIEW_TONE[backendPreview.status] || "neutral"}>{backendPreview.status}</Badge>
-                )}
-                {backendPreview?.status === "running" ? (
-                  <Button size="sm" variant="outline" className="rounded-lg" onClick={() => void stopPreview("backend")}>
-                    <Square size={12} />
-                    {t("fineTune.stopPreview")}
-                  </Button>
-                ) : (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="rounded-lg"
-                    data-testid="start-backend-preview"
-                    disabled={previewBusy === "backend" || !sysId}
-                    onClick={() => void startPreview("backend")}
-                  >
-                    {previewBusy === "backend" ? (
-                      <LoaderCircle size={12} className="animate-spin" />
-                    ) : (
-                      <Play size={12} />
-                    )}
-                    {t("fineTune.startBackend")}
-                  </Button>
-                )}
-                {backendPreview?.status === "failed" && (
-                  <span className="text-danger" data-testid="backend-preview-failed">
-                    {backendPreview.error || t("fineTune.previewFailed")}
-                  </span>
-                )}
-                {backendPreview?.log_tail && backendPreview.status === "failed" && (
-                  <pre className="mt-1 max-h-24 w-full overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-[0.6875rem]">
-                    {backendPreview.log_tail}
-                  </pre>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* 接口调试 */}
-          <div className="rounded-xl border border-border bg-card p-3" data-testid="fine-tune-api-debug">
-            <div className="mb-2 flex items-center gap-2">
-              <span className="flex items-center gap-1.5 text-sm font-semibold">
-                <Code2 size={15} className="text-primary" />
-                {t("fineTune.apiDebug")}
-              </span>
-              <span className="text-[0.6875rem] text-muted-foreground">
-                {t("fineTune.apiDebugHint")}
-              </span>
-              <Button
-                size="sm"
-                variant="outline"
-                className="ml-auto rounded-lg"
-                disabled={!canEdit || openApiBusy || backendPreview?.status !== "running"}
-                onClick={() => void pullOpenApi()}
-              >
-                {openApiBusy ? <LoaderCircle size={12} className="animate-spin" /> : <RefreshCw size={12} />}
-                {t("fineTune.pullOpenApi")}
-              </Button>
-            </div>
-            {openApiList.length > 0 && (
-              <div className="mb-2">
-                <select
-                  aria-label={t("fineTune.selectEndpoint")}
-                  className="w-full rounded-lg border border-border bg-card px-2 py-1 text-xs"
-                  value={`${apiMethod} ${apiPath}`}
-                  onChange={(e) => {
-                    const [m, ...rest] = e.target.value.split(" ");
-                    setApiMethod(m);
-                    setApiPath(rest.join(" "));
-                  }}
-                >
-                  <option value={`${apiMethod} ${apiPath}`}>{t("fineTune.selectEndpoint")}</option>
-                  {openApiList.map((ep) => (
-                    <option key={`${ep.method} ${ep.path}`} value={`${ep.method} ${ep.path}`}>
-                      {ep.method} {ep.path}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-            <div className="flex gap-1.5">
-              <select
-                aria-label={t("fineTune.method")}
-                className="rounded-lg border border-border bg-card px-2 py-1 text-xs"
-                value={apiMethod}
-                onChange={(e) => setApiMethod(e.target.value)}
-              >
-                {["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-              <input
-                aria-label={t("fineTune.path")}
-                className="min-w-0 flex-1 rounded-lg border border-border bg-card px-2 py-1 text-xs"
-                value={apiPath}
-                placeholder="/api/report/summary"
-                onChange={(e) => setApiPath(e.target.value)}
-              />
-              <Button
-                size="sm"
-                className="rounded-lg"
-                data-testid="fine-tune-api-send"
-                disabled={!canEdit || apiBusy}
-                onClick={() => void callApi()}
-              >
-                {apiBusy ? <LoaderCircle size={12} className="animate-spin" /> : <Play size={12} />}
-                {t("fineTune.sendRequest")}
-              </Button>
-            </div>
-            <div className="mt-2 grid grid-cols-1 gap-2">
-              <input
-                aria-label={t("fineTune.query")}
-                className="rounded-lg border border-border bg-card px-2 py-1 text-xs"
-                value={apiQuery}
-                placeholder="month=2026-12 或 JSON"
-                onChange={(e) => setApiQuery(e.target.value)}
-              />
-              <textarea
-                aria-label={t("fineTune.headers")}
-                className="rounded-lg border border-border bg-card px-2 py-1 font-mono text-xs"
-                rows={2}
-                value={apiHeaders}
-                placeholder={"X-Request-Id: 1\nContent-Type: application/json"}
-                onChange={(e) => setApiHeaders(e.target.value)}
-              />
-              <textarea
-                aria-label={t("fineTune.body")}
-                className="rounded-lg border border-border bg-card px-2 py-1 font-mono text-xs"
-                rows={2}
-                value={apiBody}
-                placeholder='{"a": 1}'
-                onChange={(e) => setApiBody(e.target.value)}
-              />
-            </div>
-            {apiErr && (
-              <div className="mt-2 rounded-lg bg-danger/10 px-2 py-1 text-xs text-danger" role="alert">
-                {apiErr}
-              </div>
-            )}
-            {apiResp && (
-              <div className="mt-2 rounded-lg border border-border bg-muted/30 p-2 text-xs">
-                <div className="mb-1 flex items-center gap-2">
-                  <Badge tone={apiResp.status < 400 ? "success" : "danger"}>HTTP {apiResp.status}</Badge>
-                  <span className="text-muted-foreground">{apiResp.elapsed_ms}ms</span>
-                  {apiResp.truncated && <Badge tone="warning">{t("fineTune.responseTruncated")}</Badge>}
-                </div>
-                <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-all rounded bg-card p-2 text-[0.6875rem]">
-                  {apiResp.body}
-                </pre>
-                {canEdit && (
-                  <div className="mt-2 grid grid-cols-1 gap-1.5">
-                    <input
-                      aria-label={t("fineTune.expected")}
-                      className="rounded-lg border border-border bg-card px-2 py-1 text-xs"
-                      value={apiExpected}
-                      placeholder={t("fineTune.expectedPlaceholder")}
-                      onChange={(e) => setApiExpected(e.target.value)}
-                    />
-                    <input
-                      aria-label={t("fineTune.note")}
-                      className="rounded-lg border border-border bg-card px-2 py-1 text-xs"
-                      value={apiNote}
-                      placeholder={t("fineTune.apiNotePlaceholder")}
-                      onChange={(e) => setApiNote(e.target.value)}
-                    />
-                    <div className="flex items-center gap-2">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="rounded-lg"
-                        data-testid="add-api-annotation"
-                        onClick={addApiAnnotation}
-                      >
-                        <Plus size={12} />
-                        {t("fineTune.addApiAnnotation")}
-                      </Button>
-                      {apiResp?.body && (
-                        <span className="truncate text-muted-foreground">
-                          {apiAnnotationSummary({
-                            status: apiResp.status,
-                            expected: apiExpected,
-                            actual: String(apiResp.body).slice(0, 80),
-                          })}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-            {!canEdit && <div className="mt-2 text-[0.6875rem] text-muted-foreground">{t("fineTune.readOnly")}</div>}
           </div>
         </div>
       </div>

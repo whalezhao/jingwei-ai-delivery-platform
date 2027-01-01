@@ -1645,7 +1645,7 @@ class Runner:
                         "--git-dir", git_dir, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False
                     ).strip()
                 if not present:
-                    raise RuntimeError(f"微调分支 {branch} 在远端不存在，无法续跑")
+                    raise RuntimeError(f"人工调整分支 {branch} 在远端不存在，无法续跑")
                 start_ref = ref
                 expected_sha = present
             else:
@@ -1687,7 +1687,7 @@ class Runner:
                 if expected_sha and actual != expected_sha:
                     _git("--git-dir", git_dir, "worktree", "remove", "--force", str(wt), check=False)
                     raise RuntimeError(
-                        f"微调 worktree 基线 preflight 失败：期望 {expected_sha}，实际 {actual}"
+                        f"人工调整 worktree 基线 preflight 失败：期望 {expected_sha}，实际 {actual}"
                     )
             elif existing:
                 # 干净且已有分支：确保检出到分支最新提交
@@ -1765,7 +1765,7 @@ class Runner:
             _git(
                 "-c", "user.name=经纬AI研发交付平台 Agent",
                 "-c", "user.email=vega@runner.local",
-                "commit", "-m", f"fix({req_code}): 微调本轮改动", cwd=str(wt), stderr_tail=2000,
+                "commit", "-m", f"fix({req_code}): 人工调整本轮改动", cwd=str(wt), stderr_tail=2000,
             )
         commits_ahead = _git(
             "rev-list", "--count", f"{start_sha}..HEAD", cwd=str(wt), check=False
@@ -1840,7 +1840,7 @@ class Runner:
             await self._result(
                 task_id,
                 "done",
-                data={"status": "failed", "error": f"准备微调 worktree 失败：{e}", "log_tail": ""},
+                data={"status": "failed", "error": f"准备人工调整 worktree 失败：{e}", "log_tail": ""},
             )
             return
         data = await self.previews.start(

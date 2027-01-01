@@ -21,7 +21,7 @@ import logging
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote, urlencode
+from urllib.parse import quote
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -62,14 +62,13 @@ FINE_TUNE_LABEL = "vega-fine-tune"
 DRAFT_PREFIX = "Draft: "
 HEARTBEAT_OFFLINE_S = 90
 GITLAB_TIMEOUT_S = 8.0
-MAX_PREVIEW_BODY = 64 * 1024
 
 # 复用开发任务的 Git 门禁与 AM 规则文案（不另起一套规则）
 _GIT_RULES = """## Git 门禁（必须遵守）
 - 只在当前分支上提交，不要切换/创建其他分支，不要 push（推送与 MR 由平台执行）
 - 提交信息按 Angular 规范：<type>(<scope>): <subject>；主题用中文、命令式、句尾无句号
 - 提交前先看仓库的 commitlint / .gitlab-ci.yml / .git/hooks 里的提交信息规则；仓库要求带 ID 时用 `ft` 或需求编号兜底
-- 这是「微调」：只改与本轮批注/说明直接相关的文件，保持最小改动，不要重构无关代码
+- 这是「人工调整」：只改与本轮批注/说明直接相关的文件，保持最小改动，不要重构无关代码
 """
 
 _AM_RULES = """## 团队知识与技能（agent-memory）
@@ -435,7 +434,7 @@ async def _next_branch_name(
                 n += 1
                 continue
         return name
-    raise FineTuneError(f"无法分配微调分支名（fine-tune/{req.code}/fN 已用尽）", 500)
+    raise FineTuneError(f"无法分配人工调整分支名（fine-tune/{req.code}/fN 已用尽）", 500)
 
 
 def _branch_seq(branch: str | None) -> int:
@@ -640,7 +639,7 @@ async def plan_thread_branch(
             if state == "opened":
                 source = (detail or {}).get("source_branch") or task.branch or ""
                 if not source:
-                    raise FineTuneError("原开发 MR 缺少源分支，无法继续微调", 409)
+                    raise FineTuneError("原开发 MR 缺少源分支，无法继续人工调整", 409)
                 row = FineTuneBranch(
                     thread_id=thread.id,
                     system_id=project.id,
@@ -837,14 +836,14 @@ def build_fine_tune_prompt(
         else "（无）"
     )
     base_line = f"，起点提交 {branch.base_sha}" if branch.base_sha else ""
-    return f"""你正在进行「人工微调」：在上一轮 AI 开发/微调的结果上做小幅定向修改。
+    return f"""你正在进行「人工调整」：在上一轮 AI 开发/人工调整的结果上做小幅定向修改。
 
-## 微调定位
+## 人工调整定位
 - 需求：{req.code}《{req.title}》（不新建需求、不改需求状态）
 - 系统：{project.name}（{project.path}）
 - 当前分支：{branch.branch}（目标分支 {branch.base_branch}{base_line}）
-- 策略：{"继续原开发/微调分支并更新原 MR" if branch.strategy == "reuse_open" else "在 fine-tune 新分支上提交并开新的 Draft MR"}
-- 工作区：已为你准备好微调 worktree，跨轮保留；请直接在当前目录修改，不要切换/创建分支，不要 push。
+- 策略：{"继续原开发/人工调整分支并更新原 MR" if branch.strategy == "reuse_open" else "在 fine-tune 新分支上提交并开新的 Draft MR"}
+- 工作区：已为你准备好人工调整 worktree，跨轮保留；请直接在当前目录修改，不要切换/创建分支，不要 push。
 
 {_GIT_RULES}
 {_AM_RULES}
@@ -861,7 +860,7 @@ def build_fine_tune_prompt(
 {history}
 
 ## 要求
-1. 这是微调不是重做：只改与上述说明/标注直接相关的文件，保持最小改动，不要重构无关代码。
+1. 这是人工调整不是重做：只改与上述说明/标注直接相关的文件，保持最小改动，不要重构无关代码。
 2. 元素标注请结合 route/selector/text/outer_html 定位源码组件；接口标注请核对后端实现与期望差异，并补充/更新相关测试。
 3. 改完请运行相关测试/构建（或 preview_config.test_cmd），确认通过。
 4. 完成后 git commit 提交所有改动（遵守上面的 Git 门禁）；不要 push，平台会推送并更新/创建 Draft MR。
@@ -971,7 +970,7 @@ async def create_thread(
         raise FineTuneError("所选系统没有可用开发结果")
     thread = FineTuneThread(
         requirement_id=req.id,
-        title=(title or f"{req.title} 微调").strip()[:256] or "微调",
+        title=(title or f"{req.title} 人工调整").strip()[:256] or "人工调整",
         status="active",
         created_by=me.id,
     )
@@ -1125,7 +1124,7 @@ async def send_message(
     system_ids: list[int],
 ) -> dict:
     if thread.status != "active":
-        raise FineTuneError("微调线程已结束，不能再发送消息", 409)
+        raise FineTuneError("人工调整线程已结束，不能再发送消息", 409)
     running = await db.scalar(
         select(FineTuneTurn.id)
         .where(
@@ -1147,7 +1146,7 @@ async def send_message(
     ids = list(dict.fromkeys(system_ids)) if system_ids else list(branch_by_system.keys())
     missing = [sid for sid in ids if sid not in branch_by_system]
     if missing or not ids:
-        raise FineTuneError("所选系统不在该微调线程内")
+        raise FineTuneError("所选系统不在该人工调整线程内")
     if len(ids) > 1 and not system_ids:
         # 默认本轮只动主/首个系统，避免无谓多仓改动；显式 system_ids 才多仓
         ids = [ids[0]]
@@ -1207,11 +1206,11 @@ async def send_message(
         group = await db.get(DevGroup, project.group_id)
         branch = await refresh_branch_for_turn(db, thread, req, project, group, branch)
         node = await _pick_runner(
-            db, branch, offline_msg="微调所在 Runner 节点已离线，无法继续执行"
+            db, branch, offline_msg="人工调整所在 Runner 节点已离线，无法继续执行"
         )
         gl = _gitlab_client(group)
         if gl is None or not group.gitlab_base_url:
-            raise FineTuneError("研发组未配置 GitLab，无法派发微调", 400)
+            raise FineTuneError("研发组未配置 GitLab，无法派发人工调整", 400)
 
         previous_jobs = await db.scalar(
             select(func.count(FineTuneJob.id)).where(
@@ -1341,7 +1340,7 @@ async def cancel_active_turn(
         thread_id=thread.id,
         seq=max_seq + 1,
         role="assistant",
-        content="已取消当前微调回合。",
+        content="已取消当前人工调整回合。",
         status="done",
     )
     db.add(msg)
@@ -1438,10 +1437,10 @@ async def start_preview(
     public_host: str,
     web_origin: str,
 ) -> dict:
-    if kind not in ("frontend", "backend"):
-        raise FineTuneError("预览类型只能是 frontend 或 backend")
+    if kind != "frontend":
+        raise FineTuneError("预览类型仅支持 frontend")
     if thread.status != "active":
-        raise FineTuneError("微调线程已结束，不能启动预览", 409)
+        raise FineTuneError("人工调整线程已结束，不能启动预览", 409)
     branches = (
         await db.scalars(
             select(FineTuneBranch).where(FineTuneBranch.thread_id == thread.id).order_by(FineTuneBranch.id)
@@ -1457,7 +1456,7 @@ async def start_preview(
     group = await db.get(DevGroup, project.group_id)
     if not group or not group.gitlab_base_url or not group.gitlab_token_enc:
         raise FineTuneError("研发组未配置 GitLab，无法启动预览")
-    node = await _pick_runner(db, branch, offline_msg="微调所在 Runner 节点已离线，无法启动预览")
+    node = await _pick_runner(db, branch, offline_msg="人工调整所在 Runner 节点已离线，无法启动预览")
 
     # 并发上限（每 runner）
     max_conc = get_settings().preview_max_concurrent
@@ -1615,6 +1614,8 @@ async def stop_preview(
 async def stop_preview_by_kind(
     db: AsyncSession, req: Requirement, thread: FineTuneThread, kind: str, system_id: int | None = None
 ) -> list[dict]:
+    if kind != "frontend":
+        raise FineTuneError("预览类型仅支持 frontend")
     stmt = select(FineTunePreview).where(
         FineTunePreview.thread_id == thread.id, FineTunePreview.kind == kind
     )
@@ -1678,137 +1679,6 @@ async def touch_preview(db: AsyncSession, preview_id: int) -> None:
     if p:
         p.last_active_at = utcnow()
         await db.commit()
-
-
-# ---------------------------------------------------------------------------
-# 接口调试（经 Preview Gateway 调后端预览）
-# ---------------------------------------------------------------------------
-
-_HOP_BY_HOP = {
-    "connection",
-    "keep-alive",
-    "proxy-authenticate",
-    "proxy-authorization",
-    "te",
-    "trailers",
-    "transfer-encoding",
-    "upgrade",
-    "host",
-    "content-length",
-}
-_PLATFORM_HEADERS = {
-    "x-vega-preview-token",
-    "x-vega-token",
-    "x-forwarded-host",
-    "x-forwarded-proto",
-    "x-real-ip",
-}
-
-
-async def api_call_preview(
-    db: AsyncSession,
-    req: Requirement,
-    thread: FineTuneThread,
-    me: Person,
-    *,
-    system_id: int | None,
-    method: str,
-    path: str,
-    query: dict | str | None,
-    headers: dict[str, str] | None,
-    body,
-    timeout_s: float = 30.0,
-) -> dict:
-    """从微调线程的后端预览发真实请求：经 Gateway（带签名 token）转发到 runner 内网端口。"""
-    stmt = select(FineTunePreview).where(
-        FineTunePreview.thread_id == thread.id,
-        FineTunePreview.kind == "backend",
-        FineTunePreview.status == "running",
-    )
-    if system_id:
-        stmt = stmt.where(FineTunePreview.system_id == system_id)
-    preview = await db.scalar(stmt.order_by(FineTunePreview.id.desc()).limit(1))
-    if not preview or not preview.token_enc or not preview.public_port:
-        raise FineTuneError("后端预览尚未启动（请先在预览面板启动后端服务）", 400)
-    if not path.startswith("/"):
-        raise FineTuneError("接口路径必须以 / 开头")
-    if "://" in path or path.startswith("//"):
-        raise FineTuneError("接口路径只允许相对路径")
-    m = (method or "GET").upper()
-    if not m.isalpha() or len(m) > 12:
-        raise FineTuneError("method 不合法")
-    token = decrypt(get_settings().secret_key, preview.token_enc)
-    if not token:
-        raise FineTuneError("预览 token 已失效，请重新启动后端预览", 400)
-
-    clean_headers: dict[str, str] = {}
-    for k, v in (headers or {}).items():
-        lk = str(k).strip().lower()
-        if not lk or lk in _HOP_BY_HOP or lk in _PLATFORM_HEADERS:
-            continue
-        if lk in ("cookie", "authorization"):
-            # 不把平台凭据/Cookie 带给被调服务；业务鉴权头由用户显式填写其它字段
-            continue
-        clean_headers[str(k)] = str(v)
-    clean_headers["X-Vega-Preview-Token"] = token
-    clean_headers["Accept-Encoding"] = "identity"
-
-    path_part = path
-    if query:
-        if isinstance(query, str):
-            qs = query.lstrip("?")
-        else:
-            qs = urlencode(query, doseq=True)
-        if qs:
-            path_part = f"{path}{'&' if '?' in path else '?'}{qs}"
-    host = get_settings().preview_gateway_host or "preview-gateway"
-    url = f"http://{host}:{preview.public_port}{path_part}"
-
-    import httpx
-
-    data = None
-    content: bytes | None = None
-    if body is not None:
-        if isinstance(body, (dict, list)):
-            content = json.dumps(body, ensure_ascii=False).encode("utf-8")
-            clean_headers.setdefault("Content-Type", "application/json")
-        elif isinstance(body, str):
-            content = body.encode("utf-8")
-        elif isinstance(body, bytes):
-            content = body
-        else:
-            content = json.dumps(body).encode("utf-8")
-        data = content
-    started = time.monotonic()
-    try:
-        async with httpx.AsyncClient(timeout=max(1.0, min(float(timeout_s), 120.0))) as client:
-            r = await client.request(
-                m,
-                url,
-                headers=clean_headers,
-                content=data,
-                params=None,
-            )
-    except httpx.TimeoutException:
-        raise FineTuneError("接口请求超时", 504)
-    except httpx.HTTPError as e:
-        raise FineTuneError(f"接口请求失败：{e}", 502)
-    elapsed_ms = int((time.monotonic() - started) * 1000)
-    raw = r.content or b""
-    truncated = len(raw) > MAX_PREVIEW_BODY
-    body_text = raw[:MAX_PREVIEW_BODY].decode(r.encoding or "utf-8", errors="replace")
-    preview.last_active_at = utcnow()
-    await db.commit()
-    return {
-        "status": r.status_code,
-        "elapsed_ms": elapsed_ms,
-        "headers": {k: v for k, v in r.headers.items() if k.lower() not in _HOP_BY_HOP},
-        "content_type": r.headers.get("content-type"),
-        "body": body_text,
-        "truncated": truncated,
-        "size": len(raw),
-        "url": path_part,
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -1916,7 +1786,7 @@ async def build_assistant_summary(
             await db.scalars(select(System).where(System.id.in_([j.system_id for j in jobs] or [0])))
         ).all()
     }
-    parts = ["### 微调回合结果"]
+    parts = ["### 人工调整回合结果"]
     for j in jobs:
         name = names.get(j.system_id, f"系统 {j.system_id}")
         if j.status == "done":
@@ -1972,7 +1842,7 @@ async def finish_fine_tune_job(
     )
     if not req or not project or not group or not branch or not thread:
         job.status = "failed"
-        job.error = "关联的微调线程/分支不存在"
+        job.error = "关联的人工调整线程/分支不存在"
         await db.commit()
         return
 
@@ -2083,7 +1953,7 @@ async def finish_fine_tune_job(
             )
             creator = await db.get(Person, thread.created_by)
             try:
-                brief = f"🔧 微调回合完成：需求 {req.code}《{req.title}》"
+                brief = f"🔧 人工调整回合完成：需求 {req.code}《{req.title}》"
                 if turn.status == "failed":
                     brief += f"（部分失败：{(turn.error or '')[:160]}）"
                 else:
@@ -2116,7 +1986,7 @@ async def finalize_job_mr(
     commit_sha = data.get("commit_sha") or ""
     creator = await db.get(Person, thread.created_by)
     reviewers = await _reviewers_for(db, group, project, creator)
-    title_base = f"[微调] {req.code}：{req.title}"
+    title_base = f"[人工调整] {req.code}：{req.title}"
     try:
         async with client_ctx() as client:
             mr: dict | None = None
@@ -2137,10 +2007,10 @@ async def finalize_job_mr(
                     target=target,
                     title=_draft_title(title_base),
                     description=(
-                        f"人工微调（线程 #{thread.id}，回合 #{job.turn_id}）基于需求 {req.code}《{req.title}》的上一轮结果增量修改。\n\n"
+                        f"人工调整（线程 #{thread.id}，回合 #{job.turn_id}）基于需求 {req.code}《{req.title}》的上一轮结果增量修改。\n\n"
                         f"- 分支：`{source}` → `{target}`\n"
                         f"- 提交：`{commit_sha}`\n"
-                        "- 微调进行中，MR 保持 Draft 并带 `vega-fine-tune` 标签；点「完成微调」后交回现有 MR 流程。\n\n"
+                        "- 人工调整进行中，MR 保持 Draft 并带 `vega-fine-tune` 标签；点「完成人工调整」后交回现有 MR 流程。\n\n"
                         "🤖 Generated with 经纬AI研发交付平台"
                     ),
                     assignee_usernames=reviewers,

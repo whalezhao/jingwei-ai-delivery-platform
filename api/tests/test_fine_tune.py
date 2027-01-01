@@ -15,7 +15,6 @@ from pathlib import Path
 
 import httpx
 import pytest
-import respx
 from sqlalchemy import inspect, select
 
 from conftest import TMP, login_as
@@ -672,7 +671,7 @@ async def test_runner_fine_tune_turn_and_payload(admin_client, client, db, seede
         assert task2.payload["session_id"] == first_session_id
 
 
-async def test_preview_start_stop_and_api_call(admin_client, client, db, seeded, monkeypatch):
+async def test_preview_start_stop(admin_client, client, db, seeded, monkeypatch):
     mr = _GitlabMock().install(monkeypatch)
     mr.set_mr(81, target_branch="master", sha="s81")
     req = await _make_req(client, db, seeded, "预览测试")
@@ -680,6 +679,7 @@ async def test_preview_start_stop_and_api_call(admin_client, client, db, seeded,
     await _add_dev_task(db, req, seeded["project"], seeded["person"], branch="feature/dev", mr_iid=81)
     r = await client.post(f"/api/requirements/{req_id}/fine-tune/threads", json={})
     tid = r.json()["id"]
+    assert r.json()["title"] == "预览测试 人工调整"
 
     r = await client.post(
         f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/start", json={"kind": "frontend"}
@@ -691,11 +691,10 @@ async def test_preview_start_stop_and_api_call(admin_client, client, db, seeded,
     assert 18200 <= pv["public_port"] <= 18299
     pid = pv["id"]
     preview_row = await db.get(FineTunePreview, pid)
-    fk_pid = pv["id"]
     start_task_id = preview_row.runner_task_id
     assert start_task_id
 
-    # 非认领人不能启动/停止/api-call
+    # 非认领人不能启动/停止
     token_other, _ = await login_as(client, db, "other-ft-preview")
     client.headers["Authorization"] = f"Bearer {token_other}"
     assert (
@@ -705,6 +704,21 @@ async def test_preview_start_stop_and_api_call(admin_client, client, db, seeded,
     ).status_code == 403
     token_owner, _ = await login_as(client, db, seeded["person"].gitlab_username)
     client.headers["Authorization"] = f"Bearer {token_owner}"
+
+    # 仅允许前端预览：backend 请求被明确拒绝，接口调试入口已移除
+    r = await client.post(
+        f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/start", json={"kind": "backend"}
+    )
+    assert r.status_code == 422, r.text
+    r = await client.post(
+        f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/stop", json={"kind": "backend"}
+    )
+    assert r.status_code == 422, r.text
+    r = await client.post(
+        f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/api-call",
+        json={"method": "GET", "path": "/x"},
+    )
+    assert r.status_code == 404
 
     # 模拟 runner 上报 preview_start 成功
     node_token = (await admin_client.post("/api/runner-nodes", json={"name": f"node-pv-{tid}"})).json()["token"]
@@ -740,57 +754,6 @@ async def test_preview_start_stop_and_api_call(admin_client, client, db, seeded,
     assert preview_row.internal_port == 5173
     assert preview_row.token_enc
 
-    # 启动后端预览
-    r = await client.post(
-        f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/start", json={"kind": "backend"}
-    )
-    assert r.status_code == 200, r.text
-    backend_pv = r.json()
-    backend_task_id = (await db.get(FineTunePreview, backend_pv["id"])).runner_task_id
-    btask = await db.get(RunnerTask, backend_task_id)
-    btask.runner_id = node_id
-    btask.status = "running"
-    await db.commit()
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=__import__("vega.main", fromlist=["app"]).app),
-        base_url="http://api.test",
-        headers={"Authorization": f"Bearer {node_token}"},
-    ) as rc:
-        await rc.post(
-            f"/api/runner/tasks/{backend_task_id}/result",
-            json={"status": "done", "data": {"status": "running", "internal_port": 8000, "command": "uvicorn"}},
-        )
-    db.expire_all()
-    backend_row = await db.get(FineTunePreview, backend_pv["id"])
-    assert backend_row.status == "running"
-
-    # 接口调试：经 Gateway（用 respx mock Gateway 请求）
-    gateway_url = f"http://preview-gateway:{backend_row.public_port}/api/report/summary"
-    with respx.mock(assert_all_called=False) as mock:
-        route = mock.post(gateway_url).mock(
-            return_value=httpx.Response(200, json={"totalAmount": 12}, headers={"content-type": "application/json"})
-        )
-        r = await client.post(
-            f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/api-call",
-            json={
-                "method": "POST",
-                "path": "/api/report/summary",
-                "query": {"month": "2026-12"},
-                "headers": {"Authorization": "Bearer secret-platform", "X-Custom": "1"},
-                "body": {"a": 1},
-            },
-        )
-        assert r.status_code == 200, r.text
-        res = r.json()
-        assert res["status"] == 200
-        assert json.loads(res["body"]) == {"totalAmount": 12}
-        assert res["truncated"] is False
-        assert route.called
-        sent = route.calls[0].request
-        assert "authorization" not in {k.lower() for k in sent.headers}
-        assert "x-vega-preview-token" in {k.lower() for k in sent.headers}
-        assert "month=2026-12" in str(sent.url)
-
     # 停止预览：失效 token、状态 stopped
     r = await client.post(
         f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/stop", json={"kind": "frontend"}
@@ -800,16 +763,6 @@ async def test_preview_start_stop_and_api_call(admin_client, client, db, seeded,
     preview_row = await db.get(FineTunePreview, pid)
     assert preview_row.status == "stopped"
     assert preview_row.token_hash is None and preview_row.token_enc is None
-    # 停止后端预览后 api-call 明确 400
-    r = await client.post(
-        f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/stop", json={"kind": "backend"}
-    )
-    assert r.status_code == 200, r.text
-    r = await client.post(
-        f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/api-call",
-        json={"method": "GET", "path": "/x"},
-    )
-    assert r.status_code == 400
 
 
 async def test_gateway_auth_inject_and_proxy(monkeypatch):

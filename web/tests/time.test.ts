@@ -14,8 +14,14 @@ test("parseTime treats naive datetime as UTC and keeps offsets", () => {
 
 test("fmtTime renders local time and title carries full ISO", () => {
   const local = new Date("2026-12-23T02:00:00Z");
-  const expected = `${String(local.getMonth() + 1).padStart(2, "0")}-${String(local.getDate()).padStart(2, "0")} ${String(local.getHours()).padStart(2, "0")}:${String(local.getMinutes()).padStart(2, "0")}`;
+  const md = `${String(local.getMonth() + 1).padStart(2, "0")}-${String(local.getDate()).padStart(2, "0")} ${String(local.getHours()).padStart(2, "0")}:${String(local.getMinutes()).padStart(2, "0")}`;
+  const expected =
+    local.getFullYear() === new Date().getFullYear() ? md : `${local.getFullYear()}-${md}`;
   assert.equal(fmtTime("2026-12-23 02:00:00"), expected);
+  // 同年不带年份、跨年带年份，不依赖运行时的当前年份
+  const now = new Date().getFullYear();
+  assert.equal(fmtTime(new Date(now, 11, 23, 10, 0, 0).getTime()), "12-23 10:00");
+  assert.equal(fmtTime(new Date(now - 1, 11, 23, 10, 0, 0).getTime()), `${now - 1}-12-23 10:00`);
   assert.equal(timeTitle("2026-12-23 02:00:00"), "2026-12-23T02:00:00.000Z");
   assert.equal(fmtTime("not-a-date"), "—");
   assert.equal(timeTitle("not-a-date"), undefined);

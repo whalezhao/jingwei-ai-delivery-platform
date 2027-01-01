@@ -618,15 +618,5 @@ class FineTuneMessageIn(BaseModel):
 
 
 class FineTunePreviewIn(BaseModel):
-    kind: Literal["frontend", "backend"] = "frontend"
+    kind: Literal["frontend"] = "frontend"
     system_id: int | None = None
-
-
-class FineTuneApiCallIn(BaseModel):
-    system_id: int | None = None
-    method: str = "GET"
-    path: str = "/"
-    query: dict | str | None = None
-    headers: dict[str, str] | None = None
-    body: Any = None
-    timeout_s: float = 30.0

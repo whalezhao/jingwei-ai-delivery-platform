@@ -24,7 +24,7 @@ vega-api 建表依赖 SQLAlchemy `create_all`，它只创建缺失的表，**不
 | `2026-12-21-bug-feedback.sql` | `requirement.parent_requirement_id`、`bug_round`、`iteration_branches`（Bug 反馈链）；api 启动时 `init_db` 幂等补列 |
 | `2026-12-22-dev-task-retry.sql` | `dev_task.retry_count`；api 启动时 `init_db` 幂等补列 |
 | `2026-12-23-system-auto-deploy.sql` | `dev_system.auto_deploy`、`deploy_event.is_virtual`；api 启动时 `init_db` 幂等补列 |
-| `2026-12-31-fine-tune.sql` | 人工微调 P0+P1：新建 `fine_tune_thread` / `fine_tune_turn` / `fine_tune_job` / `fine_tune_branch` / `fine_tune_attachment` / `fine_tune_preview` / `fine_tune_event`，`dev_system.preview_config JSON`；`create_all` 建新表 + `init_db` 幂等补 `preview_config` [2026-12-31-fine-tune.sql:CREATE TABLE fine_tune_thread] |
+| `2026-12-31-fine-tune.sql` | 人工调整 P0+P1：新建 `fine_tune_thread` / `fine_tune_turn` / `fine_tune_job` / `fine_tune_branch` / `fine_tune_attachment` / `fine_tune_preview` / `fine_tune_event`，`dev_system.preview_config JSON`；`create_all` 建新表 + `init_db` 幂等补 `preview_config` [2026-12-31-fine-tune.sql:CREATE TABLE fine_tune_thread] |
 
 ## Invariants
 
