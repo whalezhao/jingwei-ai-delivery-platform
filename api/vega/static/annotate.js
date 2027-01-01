@@ -382,7 +382,7 @@
     toolbarCountEl = h("span", { style: { fontSize: "12px", color: "#6b7280" } });
     pendingListEl = h("div", { style: { maxHeight: "120px", overflow: "auto", border: "1px solid #e5e7eb", borderRadius: "6px" } });
     var toolbar = h("div", { class: "vega-toolbar" }, [
-      h("div", { style: { fontWeight: "600", fontSize: "12px", color: "#374151" }, text: "经纬微调批注 · " + (CFG.kind === "backend" ? "后端" : "前端") }),
+      h("div", { style: { fontWeight: "600", fontSize: "12px", color: "#374151" }, text: "经纬人工调整批注 · 前端" }),
       h("div", { class: "row" }, [selectBtn, sendBtn]),
       toolbarCountEl,
       pendingListEl,

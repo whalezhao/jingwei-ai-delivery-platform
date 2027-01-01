@@ -25,7 +25,7 @@
 # - runner 在 compose profile 里，命令必须带 --profile runner。
 # - 目标机上的项目目录不要求是 git 仓库：源码由本脚本 rsync 过去，镜像在目标机上 build。
 # - 不 sudo、不写密码、只操作本项目的 api/runner/web/preview-gateway 四个服务
-#   （preview-gateway 与 api 同镜像，承载微调预览 18200-18299 端口；默认部署自动构建并启动）。
+#   （preview-gateway 与 api 同镜像，承载人工调整预览 18200-18299 端口；默认部署自动构建并启动）。
 # - 构建时把本机 HEAD（短 sha，可用 DEPLOY_GIT_SHA 覆盖）作为 GIT_SHA 注入
 #   api/web/runner/preview-gateway 镜像（环境变量 VEGA_BUILD_SHA）；up 后逐个容器校验，
 #   不一致立即失败退出，不留半新半旧部署（旧部署尚无 preview-gateway 时按可选服务跳过校验）。

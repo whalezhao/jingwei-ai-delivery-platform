@@ -1,4 +1,4 @@
-"""人工微调（Fine-tune）HTTP API：线程/多轮对话/SSE/完成/取消/预览/接口调试/附件。"""
+"""人工调整（Fine-tune）HTTP API：线程/多轮对话/SSE/完成/取消/前端预览/附件。"""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from ..models import (
     System,
     utcnow,
 )
-from ..schemas import FineTuneApiCallIn, FineTuneMessageIn, FineTunePreviewIn, FineTuneThreadIn
+from ..schemas import FineTuneMessageIn, FineTunePreviewIn, FineTuneThreadIn
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/requirements/{req_id}/fine-tune", tags=["fine-tune"])
@@ -53,13 +53,13 @@ def _can_write(req: Requirement, me: Person) -> bool:
 
 def _require_write(req: Requirement, me: Person) -> None:
     if not _can_write(req, me):
-        raise HTTPException(403, "只有需求认领人或管理员可以操作微调")
+        raise HTTPException(403, "只有需求认领人或管理员可以操作人工调整")
 
 
 async def _get_thread(db: AsyncSession, req_id: int, thread_id: int) -> FineTuneThread:
     thread = await db.get(FineTuneThread, thread_id)
     if not thread or thread.requirement_id != req_id:
-        raise HTTPException(404, "微调线程不存在")
+        raise HTTPException(404, "人工调整线程不存在")
     return thread
 
 
@@ -281,7 +281,7 @@ async def download_fine_tune_attachment(
 
 
 # ---------------------------------------------------------------------------
-# 预览与接口调试
+# 前端预览
 # ---------------------------------------------------------------------------
 
 
@@ -341,40 +341,14 @@ async def stop_fine_tune_preview(
     req = await _get_req(db, req_id)
     _require_write(req, me)
     thread = await _get_thread(db, req_id, thread_id)
-    previews = await ft.stop_preview_by_kind(
-        db, req, thread, body.kind, system_id=body.system_id
-    )
-    await db.commit()
-    return {"previews": previews}
-
-
-@router.post("/threads/{thread_id}/preview/api-call")
-async def fine_tune_preview_api_call(
-    req_id: int,
-    thread_id: int,
-    body: FineTuneApiCallIn,
-    db: AsyncSession = Depends(get_db),
-    me: Person = Depends(current_person),
-) -> dict:
-    req = await _get_req(db, req_id)
-    _require_write(req, me)
-    thread = await _get_thread(db, req_id, thread_id)
     try:
-        return await ft.api_call_preview(
-            db,
-            req,
-            thread,
-            me,
-            system_id=body.system_id,
-            method=body.method,
-            path=body.path,
-            query=body.query,
-            headers=body.headers,
-            body=body.body,
-            timeout_s=body.timeout_s,
+        previews = await ft.stop_preview_by_kind(
+            db, req, thread, body.kind, system_id=body.system_id
         )
     except FineTuneError as e:
         raise _ft_error(e) from e
+    await db.commit()
+    return {"previews": previews}
 
 
 # ---------------------------------------------------------------------------

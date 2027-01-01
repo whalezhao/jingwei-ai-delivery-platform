@@ -1,4 +1,4 @@
-/** 微调页纯逻辑：标注芯片文案、预览配置校验、接口调试头解析与测试摘要格式化（node --test 覆盖）。 */
+/** 人工调整页纯逻辑：标注芯片文案、预览配置校验与测试摘要格式化（node --test 覆盖）。 */
 
 export type FineTuneAnnotation = {
   kind?: string;
@@ -42,38 +42,6 @@ export function annotationChipLabel(a: FineTuneAnnotation): string {
   const what = a.text ? `「${a.text.slice(0, 18)}」` : a.tag || a.selector || "元素";
   const note = (a.note || "").trim();
   return note ? `${what} · ${note.slice(0, 24)}` : what;
-}
-
-/** 标注是否可发送：至少要有说明（元素/接口标注都以 note 交代人类意图）。 */
-export function validateAnnotation(a: FineTuneAnnotation): string | null {
-  if (!(a.note || "").trim()) return "annotationNoteRequired";
-  if ((a.kind === "api" || a.method || a.path) && !(a.path || "").trim()) return "apiPathRequired";
-  return null;
-}
-
-/** 接口调试路径校验：只允许站内相对路径，禁止绝对 URL 与协议相对地址。 */
-export function validateApiPath(path: string): string | null {
-  const p = (path || "").trim();
-  if (!p) return "apiPathRequired";
-  if (!p.startsWith("/")) return "apiPathMustStartSlash";
-  if (p.startsWith("//") || p.includes("://")) return "apiPathMustBeRelative";
-  return null;
-}
-
-/** 把 "Key: Value" 多行文本解析成 headers 对象（忽略空行与 # 注释）。 */
-export function parseHeaderLines(text: string): { headers: Record<string, string>; error: string | null } {
-  const out: Record<string, string> = {};
-  for (const raw of (text || "").split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line || line.startsWith("#")) continue;
-    const idx = line.indexOf(":");
-    if (idx <= 0) return { headers: out, error: `invalidHeaderLine:${line.slice(0, 40)}` };
-    const key = line.slice(0, idx).trim();
-    const val = line.slice(idx + 1).trim();
-    if (!key) return { headers: out, error: `invalidHeaderLine:${line.slice(0, 40)}` };
-    out[key] = val;
-  }
-  return { headers: out, error: null };
 }
 
 export type PreviewConfigParse =
@@ -152,52 +120,4 @@ export function formatTestSummary(ts: TestSummary | null | undefined): string {
   if (ts.ok === true) return `✓ ${cmd || "test"}${ts.elapsed_s ? ` (${ts.elapsed_s}s)` : ""}`;
   if (ts.ok === false) return `✗ ${cmd || "test"} (exit ${ts.exit_code ?? "?"})`;
   return cmd ? `· ${cmd}` : "";
-}
-
-/** 响应体展示截断：超过 max 字符截断并标记。 */
-export function truncateText(text: string, max = 64 * 1024): { text: string; truncated: boolean } {
-  if ((text || "").length <= max) return { text: text || "", truncated: false };
-  return { text: `${(text || "").slice(0, max)}\n…（已截断）`, truncated: true };
-}
-
-/** 把 form 里的 query 文本（a=1&b=2 或 JSON 对象）转成 dict/string 传给后端。 */
-export function parseQueryInput(text: string): { value: Record<string, string> | string | null; error: string | null } {
-  const raw = (text || "").trim();
-  if (!raw) return { value: null, error: null };
-  if (raw.startsWith("{")) {
-    try {
-      const obj = JSON.parse(raw);
-      if (obj && typeof obj === "object" && !Array.isArray(obj)) {
-        return { value: obj as Record<string, string>, error: null };
-      }
-    } catch {
-      return { value: null, error: "invalidQueryJson" };
-    }
-    return { value: null, error: "invalidQueryJson" };
-  }
-  return { value: raw.replace(/^\?/, ""), error: null };
-}
-
-/** 接口标注的期望 vs 实际摘要。 */
-export function apiAnnotationSummary(a: FineTuneAnnotation): string {
-  const parts: string[] = [];
-  if (a.status != null) parts.push(`HTTP ${a.status}`);
-  if (a.expected) parts.push(`期望：${a.expected.slice(0, 60)}`);
-  if (a.actual) parts.push(`实际：${a.actual.slice(0, 60)}`);
-  return parts.join(" · ");
-}
-
-/** 从 OpenAPI paths 生成可选接口列表。 */
-export function openApiEndpoints(doc: unknown): { method: string; path: string }[] {
-  const paths = (doc as { paths?: Record<string, unknown> } | null)?.paths;
-  if (!paths || typeof paths !== "object") return [];
-  const out: { method: string; path: string }[] = [];
-  for (const [path, methods] of Object.entries(paths)) {
-    if (!methods || typeof methods !== "object") continue;
-    for (const m of Object.keys(methods as Record<string, unknown>)) {
-      const method = m.toUpperCase();
-      if (["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method)) out.push({ method, path });
-    }
-  }
-  return out.sort((a, b) => a.path.localeCompare(b.path) || a.method.localeCompare(b.method));
 }
