@@ -172,3 +172,95 @@ export function resolveActiveSystem(systemIds: number[], stored: unknown): numbe
 export function shouldShowPreviewFrame(status: string | null | undefined, url: string): boolean {
   return status === "running" && !!url;
 }
+
+export type PreviewPresetGroup = "responsive" | "desktop" | "tablet" | "mobile";
+export type PreviewPreset = {
+  id: string;
+  group: PreviewPresetGroup;
+  width: number;
+  height: number;
+};
+
+/** 预览分辨率预设：responsive 铺满容器；其余为固定视口尺寸（宽×高），用于设备视口模拟。 */
+export const PREVIEW_PRESETS: PreviewPreset[] = [
+  { id: "responsive", group: "responsive", width: 0, height: 0 },
+  { id: "desktop-1440", group: "desktop", width: 1440, height: 900 },
+  { id: "desktop-1280", group: "desktop", width: 1280, height: 800 },
+  { id: "tablet-820", group: "tablet", width: 820, height: 1180 },
+  { id: "tablet-768", group: "tablet", width: 768, height: 1024 },
+  { id: "mobile-390", group: "mobile", width: 390, height: 844 },
+  { id: "mobile-375", group: "mobile", width: 375, height: 812 },
+];
+
+export const PREVIEW_PRESET_GROUPS: PreviewPresetGroup[] = [
+  "responsive",
+  "desktop",
+  "tablet",
+  "mobile",
+];
+
+/** 持久化的预设 id 不存在/非法时回退到响应式。 */
+export function resolvePreviewPreset(stored: unknown): PreviewPreset {
+  const id = typeof stored === "string" ? stored : "";
+  return PREVIEW_PRESETS.find((p) => p.id === id) || PREVIEW_PRESETS[0];
+}
+
+export function presetsInGroup(group: PreviewPresetGroup): PreviewPreset[] {
+  return PREVIEW_PRESETS.filter((p) => p.group === group);
+}
+
+export function defaultPresetForGroup(group: PreviewPresetGroup): PreviewPreset {
+  return presetsInGroup(group)[0] || PREVIEW_PRESETS[0];
+}
+
+/** 固定尺寸等比缩小到容器内（不放大），响应式/容器未就绪时返回 1。 */
+export function computePreviewScale(
+  containerW: number,
+  containerH: number,
+  width: number,
+  height: number,
+  padding = 16,
+): number {
+  if (!width || !height || containerW <= 0 || containerH <= 0) return 1;
+  const availW = Math.max(1, containerW - padding * 2);
+  const availH = Math.max(1, containerH - padding * 2);
+  return Math.min(1, availW / width, availH / height);
+}
+
+export const SPLIT_MIN_PCT = 25;
+export const SPLIT_MAX_PCT = 75;
+export const SPLIT_DEFAULT_PCT = 58;
+
+/** 左右分栏里左侧（预览）百分比，限制在 25%–75% 防止拖没。 */
+export function clampSplitPct(value: number): number {
+  if (!Number.isFinite(value)) return SPLIT_DEFAULT_PCT;
+  return Math.min(SPLIT_MAX_PCT, Math.max(SPLIT_MIN_PCT, value));
+}
+
+export function parseStoredSplit(raw: unknown): number {
+  if (raw === null || raw === undefined || raw === "") return SPLIT_DEFAULT_PCT;
+  const n = typeof raw === "number" ? raw : Number(raw);
+  return Number.isFinite(n) ? clampSplitPct(n) : SPLIT_DEFAULT_PCT;
+}
+
+export type AnnotationGroup = {
+  route: string;
+  items: { annotation: FineTuneAnnotation; index: number }[];
+};
+
+/** 草稿批注按所属页面 route 分组（保留原始下标以便单条删除）。 */
+export function groupAnnotationsByRoute(annotations: FineTuneAnnotation[]): AnnotationGroup[] {
+  const groups: AnnotationGroup[] = [];
+  const byRoute = new Map<string, AnnotationGroup>();
+  annotations.forEach((annotation, index) => {
+    const route = annotationRoute(annotation);
+    let g = byRoute.get(route);
+    if (!g) {
+      g = { route, items: [] };
+      byRoute.set(route, g);
+      groups.push(g);
+    }
+    g.items.push({ annotation, index });
+  });
+  return groups;
+}
