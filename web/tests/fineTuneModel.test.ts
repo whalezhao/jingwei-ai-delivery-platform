@@ -3,11 +3,22 @@ import assert from "node:assert/strict";
 import {
   annotationChipLabel,
   annotationRoute,
+  clampSplitPct,
+  computePreviewScale,
+  defaultPresetForGroup,
   formatTestSummary,
+  groupAnnotationsByRoute,
   normalizeRouteInput,
   parsePreviewConfig,
+  parseStoredSplit,
+  PREVIEW_PRESET_GROUPS,
+  presetsInGroup,
   resolveActiveSystem,
+  resolvePreviewPreset,
   shouldShowPreviewFrame,
+  SPLIT_DEFAULT_PCT,
+  SPLIT_MAX_PCT,
+  SPLIT_MIN_PCT,
 } from "../src/pages/fineTuneModel.ts";
 
 test("annotationChipLabel distinguishes element and api annotations", () => {
@@ -134,4 +145,79 @@ test("shouldShowPreviewFrame only renders iframe when preview is running with ur
   assert.equal(shouldShowPreviewFrame("failed", "http://127.0.0.1:18200/?x=1"), false);
   assert.equal(shouldShowPreviewFrame("running", ""), false);
   assert.equal(shouldShowPreviewFrame(null, "http://x"), false);
+});
+
+test("preview presets expose responsive plus explicit device sizes", () => {
+  assert.deepEqual(PREVIEW_PRESET_GROUPS, ["responsive", "desktop", "tablet", "mobile"]);
+  assert.deepEqual(
+    presetsInGroup("desktop").map((p) => [p.width, p.height]),
+    [
+      [1440, 900],
+      [1280, 800],
+    ],
+  );
+  assert.deepEqual(
+    presetsInGroup("tablet").map((p) => [p.width, p.height]),
+    [
+      [820, 1180],
+      [768, 1024],
+    ],
+  );
+  assert.deepEqual(
+    presetsInGroup("mobile").map((p) => [p.width, p.height]),
+    [
+      [390, 844],
+      [375, 812],
+    ],
+  );
+  assert.equal(presetsInGroup("responsive")[0].id, "responsive");
+  assert.equal(resolvePreviewPreset("mobile-390").width, 390);
+  assert.equal(resolvePreviewPreset("bogus").id, "responsive");
+  assert.equal(resolvePreviewPreset(null).id, "responsive");
+  assert.equal(resolvePreviewPreset(42).id, "responsive");
+  assert.equal(defaultPresetForGroup("tablet").id, "tablet-820");
+});
+
+test("computePreviewScale fits fixed sizes into the container without upscaling", () => {
+  // 容器 800x600，padding 16 → 可用 768x568；1440x900 按宽缩 0.5333
+  assert.equal(computePreviewScale(800, 600, 1440, 900), 768 / 1440);
+  // 手机 390x844 在 800x600 容器里按高缩
+  assert.ok(Math.abs(computePreviewScale(800, 600, 390, 844) - 568 / 844) < 1e-9);
+  // 容器比预设大时不放大
+  assert.equal(computePreviewScale(4000, 3000, 390, 844), 1);
+  // 响应式/未测量容器
+  assert.equal(computePreviewScale(800, 600, 0, 0), 1);
+  assert.equal(computePreviewScale(0, 0, 390, 844), 1);
+});
+
+test("split ratio clamps and falls back to default", () => {
+  assert.equal(clampSplitPct(58), 58);
+  assert.equal(clampSplitPct(5), SPLIT_MIN_PCT);
+  assert.equal(clampSplitPct(99), SPLIT_MAX_PCT);
+  assert.equal(clampSplitPct(Number.NaN), SPLIT_DEFAULT_PCT);
+  assert.equal(parseStoredSplit("42"), 42);
+  assert.equal(parseStoredSplit("10"), SPLIT_MIN_PCT);
+  assert.equal(parseStoredSplit("90"), SPLIT_MAX_PCT);
+  assert.equal(parseStoredSplit(null), SPLIT_DEFAULT_PCT);
+  assert.equal(parseStoredSplit(""), SPLIT_DEFAULT_PCT);
+  assert.equal(parseStoredSplit("abc"), SPLIT_DEFAULT_PCT);
+});
+
+test("groupAnnotationsByRoute groups draft annotations preserving original index", () => {
+  const list = [
+    { kind: "element", route: "#/a", text: "A1" },
+    { kind: "page", route: "#/b" },
+    { kind: "element", url: "http://127.0.0.1:18100/#/a", text: "A2" },
+    { kind: "api", method: "get", path: "/api/x" },
+  ];
+  const groups = groupAnnotationsByRoute(list);
+  assert.deepEqual(
+    groups.map((g) => [g.route, g.items.map((it) => it.index)]),
+    [
+      ["#/a", [0, 2]],
+      ["#/b", [1]],
+      ["", [3]],
+    ],
+  );
+  assert.deepEqual(groupAnnotationsByRoute([]), []);
 });

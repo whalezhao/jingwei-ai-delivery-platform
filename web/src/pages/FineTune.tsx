@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { useTranslation } from "react-i18next";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -9,8 +18,11 @@ import {
   Code2,
   FileText,
   Flag,
+  GripVertical,
   Image as ImageIcon,
   LoaderCircle,
+  Maximize2,
+  Minimize2,
   Monitor,
   Paperclip,
   Play,
@@ -27,15 +39,38 @@ import { Button } from "../components/motion/button/index";
 import { confirm } from "../ui/confirm";
 import { toast } from "../ui/toast";
 import { fmtTime } from "../lib/time";
+import { lockBodyScroll } from "../lib/scrollLock";
 import {
   annotationChipLabel,
   annotationRoute,
+  clampSplitPct,
+  computePreviewScale,
+  defaultPresetForGroup,
   formatTestSummary,
+  groupAnnotationsByRoute,
   normalizeRouteInput,
+  parseStoredSplit,
+  PREVIEW_PRESET_GROUPS,
+  presetsInGroup,
   resolveActiveSystem,
+  resolvePreviewPreset,
   shouldShowPreviewFrame,
+  SPLIT_DEFAULT_PCT,
+  SPLIT_MAX_PCT,
+  SPLIT_MIN_PCT,
   type FineTuneAnnotation,
+  type PreviewPresetGroup,
 } from "./fineTuneModel";
+
+const SPLIT_STORAGE_KEY = "vf_split_pct";
+const PRESET_STORAGE_KEY = "vf_preview_preset";
+
+const PRESET_GROUP_LABEL: Record<PreviewPresetGroup, string> = {
+  responsive: "fineTune.presetResponsive",
+  desktop: "fineTune.presetDesktop",
+  tablet: "fineTune.presetTablet",
+  mobile: "fineTune.presetMobile",
+};
 
 interface BranchInfo {
   id: number;
@@ -221,6 +256,26 @@ export default function FineTune({
   const pendingNavRef = useRef<string | null>(null);
   const [annThreadId, setAnnThreadId] = useState<number | null>(null);
 
+  // 全屏弹框（默认最大化）与左预览/右对话分栏
+  const [modalOpen, setModalOpen] = useState(true);
+  const [splitPct, setSplitPct] = useState(() => {
+    try {
+      return parseStoredSplit(window.localStorage.getItem(SPLIT_STORAGE_KEY));
+    } catch {
+      return SPLIT_DEFAULT_PCT;
+    }
+  });
+  const [previewPresetId, setPreviewPresetId] = useState(() => {
+    try {
+      return resolvePreviewPreset(window.localStorage.getItem(PRESET_STORAGE_KEY)).id;
+    } catch {
+      return "responsive";
+    }
+  });
+  const splitRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [stageSize, setStageSize] = useState({ w: 0, h: 0 });
+
   const canEdit = canWrite;
   const running = !!detail?.turns?.some((x) => x.role === "user" && x.status === "running");
   const branches = detail?.branches || [];
@@ -229,6 +284,47 @@ export default function FineTune({
     const sys = activeSystemId ?? branches[0]?.system_id;
     return detail?.previews?.find((p) => p.system_id === sys && p.kind === "frontend") || null;
   }, [detail, activeSystemId, branches]);
+
+  // 弹框打开时锁背景滚动、ESC 还原为普通视图
+  useEffect(() => {
+    if (!modalOpen) return;
+    const release = lockBodyScroll();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) setModalOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      release();
+    };
+  }, [modalOpen]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SPLIT_STORAGE_KEY, String(Math.round(splitPct)));
+    } catch {
+      // localStorage 不可用时仅保留本次会话内的比例
+    }
+  }, [splitPct]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PRESET_STORAGE_KEY, previewPresetId);
+    } catch {
+      // localStorage 不可用时仅保留本次会话内的分辨率
+    }
+  }, [previewPresetId]);
+
+  // 预览舞台尺寸变化时重算固定分辨率缩放比例
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const apply = () => setStageSize({ w: el.clientWidth, h: el.clientHeight });
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [loading, loadErr, detail?.id]);
 
   const reloadOverview = useCallback(async () => {
     try {
@@ -602,7 +698,11 @@ export default function FineTune({
     }
   };
 
-  const send = async (override?: { content?: string; annotations?: FineTuneAnnotation[] }) => {
+  const send = async (override?: {
+    content?: string;
+    annotations?: FineTuneAnnotation[];
+    clearAnnotations?: boolean;
+  }) => {
     if (!detail || !canEdit || running || sending) return;
     const content = (override?.content ?? input).trim();
     const anns = override?.annotations ?? annotations;
@@ -631,6 +731,8 @@ export default function FineTune({
         setInput("");
         setAnnotations([]);
         setFiles([]);
+      } else if (override.clearAnnotations) {
+        setAnnotations([]);
       }
       await loadDetail(detail.id);
     } catch (e: any) {
@@ -768,6 +870,14 @@ export default function FineTune({
   const showPreviewFrame = shouldShowPreviewFrame(activePreview?.status, frontUrl) && previewFrameReady;
   const previewOpening = activePreview?.status === "running" && !!frontUrl && !previewFrameReady;
   const previewConfigHint = t("fineTune.configHint");
+  const previewPreset = resolvePreviewPreset(previewPresetId);
+  const fixedPreset = previewPreset.group !== "responsive";
+  const previewScale = fixedPreset
+    ? computePreviewScale(stageSize.w, stageSize.h, previewPreset.width, previewPreset.height)
+    : 1;
+  const scaledW = Math.round(previewPreset.width * previewScale);
+  const scaledH = Math.round(previewPreset.height * previewScale);
+  const annotationGroups = groupAnnotationsByRoute(annotations);
 
   const postToPreview = (payload: Record<string, unknown>): boolean => {
     const frame = iframeRef.current;
@@ -806,12 +916,74 @@ export default function FineTune({
     );
   };
 
+  const sendAllAnnotations = () => {
+    if (!annotations.length) return;
+    void send({ content: t("fineTune.annotationOnlyContent"), annotations, clearAnnotations: true });
+  };
+
+  const selectPresetGroup = (group: PreviewPresetGroup) => {
+    if (group === "responsive") {
+      setPreviewPresetId("responsive");
+      return;
+    }
+    const cur = resolvePreviewPreset(previewPresetId);
+    setPreviewPresetId(cur.group === group ? cur.id : defaultPresetForGroup(group).id);
+  };
+
+  const startSplitDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const rect = splitRef.current?.getBoundingClientRect();
+    if (!rect || !rect.width) return;
+    const moveTo = (clientX: number) => {
+      const pct = ((clientX - rect.left) / rect.width) * 100;
+      setSplitPct(clampSplitPct(pct));
+    };
+    moveTo(e.clientX);
+    const onMove = (ev: PointerEvent) => moveTo(ev.clientX);
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+  };
+
+  const onSplitKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      setSplitPct((v) => clampSplitPct(v - 2));
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      setSplitPct((v) => clampSplitPct(v + 2));
+    }
+  };
+
   return (
     <div className="rc-main-body" data-testid="fine-tune-page">
-      <div className="flex min-h-[72vh] w-full min-w-0 flex-1 flex-col gap-3 lg:flex-row">
-        {/* 左侧：微调对话 */}
-        <div className="flex min-h-[560px] min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card">
-          <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-3">
+      <div
+        className={
+          modalOpen
+            ? "fixed inset-0 z-[80] flex flex-col bg-background/90 p-2 backdrop-blur-sm sm:p-3"
+            : "relative flex w-full min-w-0 flex-1 flex-col"
+        }
+        data-testid={modalOpen ? "fine-tune-modal" : "fine-tune-inline"}
+      >
+        <div
+          role={modalOpen ? "dialog" : undefined}
+          aria-modal={modalOpen ? true : undefined}
+          aria-label={t("fineTune.title")}
+          className={
+            modalOpen
+              ? "flex h-full min-h-0 w-full flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl"
+              : "flex h-[72vh] min-h-[560px] w-full min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card"
+          }
+        >
+          <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2.5">
             <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
               <Flag size={15} className="text-primary" />
               {t("fineTune.title")}
@@ -845,6 +1017,7 @@ export default function FineTune({
                 {detail.status === "active" ? t("fineTune.active") : t("fineTune.finished")}
               </Badge>
             )}
+            {activeSystemName && <Badge tone="neutral">{activeSystemName}</Badge>}
             <div className="ml-auto flex items-center gap-2">
               {canEdit && overview?.can_start && (
                 <Button
@@ -870,8 +1043,56 @@ export default function FineTune({
                   {t("fineTune.finish")}
                 </Button>
               )}
+              {modalOpen ? (
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="rounded-lg"
+                    data-testid="fine-tune-restore"
+                    title={t("fineTune.restoreNormal")}
+                    onClick={() => setModalOpen(false)}
+                  >
+                    <Minimize2 size={14} />
+                    <span className="hidden sm:inline">{t("fineTune.restoreNormal")}</span>
+                  </Button>
+                  <button
+                    type="button"
+                    data-testid="fine-tune-modal-close"
+                    aria-label={t("fineTune.closeModal")}
+                    title={t("fineTune.closeModal")}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border text-muted-foreground hover:border-primary/50 hover:text-foreground"
+                    onClick={() => setModalOpen(false)}
+                  >
+                    <X size={15} />
+                  </button>
+                </>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="rounded-lg"
+                  data-testid="fine-tune-modal-open"
+                  onClick={() => setModalOpen(true)}
+                >
+                  <Maximize2 size={14} />
+                  {t("fineTune.openModal")}
+                </Button>
+              )}
             </div>
           </div>
+
+          <div
+            ref={splitRef}
+            style={{ "--split": `${splitPct}%` } as CSSProperties}
+            className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row-reverse lg:overflow-hidden"
+            data-testid="fine-tune-split"
+          >
+            {/* 右侧（DOM 第一个，lg 下 flex-row-reverse 排到右边）：微调对话 */}
+            <section
+              className="flex min-h-[360px] min-w-0 flex-1 flex-col lg:min-h-0"
+              data-testid="fine-tune-chat-pane"
+            >
 
           {!canEdit && (
             <div className="border-b border-border bg-muted/40 px-4 py-2 text-xs text-muted-foreground">
@@ -944,7 +1165,7 @@ export default function FineTune({
                 )}
               </div>
 
-              <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4" data-testid="fine-tune-messages">
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4" data-testid="fine-tune-messages">
                 {detail.turns.length === 0 && (
                   <div className="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
                     {t("fineTune.emptyConversation")}
@@ -1135,40 +1356,97 @@ export default function FineTune({
                   </div>
                 )}
                 {annotations.length > 0 && (
-                  <div className="mb-2 flex flex-wrap gap-1.5" data-testid="annotation-chips">
-                    {annotations.map((a, i) => {
-                      const route = annotationRoute(a);
-                      return (
-                        <span
-                          key={i}
-                          className="inline-flex max-w-full items-center gap-1 rounded-full border border-primary/40 bg-primary/5 px-2 py-0.5 text-[0.6875rem] text-primary"
+                  <div
+                    className="mb-2 rounded-lg border border-primary/25 bg-primary/[0.04] p-2"
+                    data-testid="annotation-chips"
+                  >
+                    <div className="mb-1.5 flex flex-wrap items-center gap-2 text-[0.6875rem] text-muted-foreground">
+                      <span data-testid="pending-annotations-count">
+                        {t("fineTune.pendingAnnotations", { n: annotations.length })}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="clear-annotations"
+                        className="rounded-full border border-border px-2 py-0.5 hover:border-primary/50 disabled:opacity-50"
+                        disabled={running || sending}
+                        onClick={() => setAnnotations([])}
+                      >
+                        {t("fineTune.clearAll")}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="send-all-annotations"
+                        className="ml-auto rounded-full border border-primary/50 bg-primary/10 px-2 py-0.5 text-primary hover:bg-primary/15 disabled:opacity-50"
+                        disabled={running || sending || !canEdit || detail.status !== "active"}
+                        onClick={sendAllAnnotations}
+                      >
+                        {t("fineTune.sendAllAnnotations")}
+                      </button>
+                    </div>
+                    <div className="space-y-1.5">
+                      {annotationGroups.map((g) => (
+                        <div
+                          key={g.route || "__none__"}
+                          data-testid="annotation-route-group"
+                          data-route={g.route}
                         >
-                          {a.kind === "api" ? <Code2 size={11} /> : <Monitor size={11} />}
-                          {route ? (
-                            <button
-                              type="button"
-                              data-testid="draft-annotation-chip"
-                              className="truncate hover:underline"
-                              title={a.note || route}
-                              onClick={() => navigatePreview(route)}
-                            >
-                              {annotationChipLabel(a)}
-                            </button>
-                          ) : (
-                            <span className="truncate" title={a.note || ""}>
-                              {annotationChipLabel(a)}
+                          <div className="mb-1 flex items-center gap-1 text-[0.6875rem] text-primary">
+                            <Monitor size={11} />
+                            {g.route ? (
+                              <button
+                                type="button"
+                                className="mono truncate hover:underline"
+                                title={g.route}
+                                onClick={() => navigatePreview(g.route)}
+                              >
+                                {g.route}
+                              </button>
+                            ) : (
+                              <span className="text-muted-foreground">{t("fineTune.unknownPage")}</span>
+                            )}
+                            <span className="text-muted-foreground">
+                              {t("fineTune.pageAnnotationCount", { n: g.items.length })}
                             </span>
-                          )}
-                          <button
-                            type="button"
-                            aria-label={t("common.delete")}
-                            onClick={() => setAnnotations((cur) => cur.filter((_, j) => j !== i))}
-                          >
-                            <X size={11} />
-                          </button>
-                        </span>
-                      );
-                    })}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {g.items.map(({ annotation: a, index: i }) => {
+                              const route = annotationRoute(a);
+                              return (
+                                <span
+                                  key={i}
+                                  className="inline-flex max-w-full items-center gap-1 rounded-full border border-primary/40 bg-primary/5 px-2 py-0.5 text-[0.6875rem] text-primary"
+                                >
+                                  {a.kind === "api" ? <Code2 size={11} /> : <Monitor size={11} />}
+                                  {route ? (
+                                    <button
+                                      type="button"
+                                      data-testid="draft-annotation-chip"
+                                      className="truncate hover:underline"
+                                      title={a.note || route}
+                                      onClick={() => navigatePreview(route)}
+                                    >
+                                      {annotationChipLabel(a)}
+                                    </button>
+                                  ) : (
+                                    <span className="truncate" title={a.note || ""}>
+                                      {annotationChipLabel(a)}
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    data-testid="draft-annotation-remove"
+                                    aria-label={t("fineTune.removeAnnotation")}
+                                    onClick={() => setAnnotations((cur) => cur.filter((_, j) => j !== i))}
+                                  >
+                                    <X size={11} />
+                                  </button>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
                 {files.length > 0 && (
@@ -1290,11 +1568,32 @@ export default function FineTune({
               </div>
             </>
           )}
-        </div>
+            </section>
 
-        {/* 右侧：前端预览 */}
-        <div className="flex w-full shrink-0 flex-col gap-3 lg:w-[380px] xl:w-[440px]">
-          <div className="overflow-hidden rounded-xl border border-border bg-card">
+            {/* 分栏拖动手柄（百分比宽度持久化）；可交互 window splitter 是 ARIA separator 的标准用法 */}
+            {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={t("fineTune.splitHandle")}
+              aria-valuemin={SPLIT_MIN_PCT}
+              aria-valuemax={SPLIT_MAX_PCT}
+              aria-valuenow={Math.round(splitPct)}
+              tabIndex={0}
+              data-testid="split-handle"
+              title={t("fineTune.splitHandle")}
+              onPointerDown={startSplitDrag}
+              onKeyDown={onSplitKeyDown}
+              className="hidden w-2 shrink-0 cursor-col-resize items-center justify-center border-x border-border/60 bg-muted/40 hover:bg-primary/20 focus-visible:bg-primary/20 focus-visible:outline-none lg:flex"
+            >
+              <GripVertical size={12} className="text-muted-foreground" />
+            </div>
+
+            {/* 左侧（DOM 第二个，lg 下 flex-row-reverse 排到左边）：前端预览 */}
+            <section
+              className="flex min-h-[360px] min-w-0 flex-1 flex-col lg:min-h-0 lg:flex-none lg:basis-[var(--split)]"
+              data-testid="fine-tune-preview-pane"
+            >
             <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
               <span className="flex items-center gap-1.5 text-sm font-semibold">
                 <Monitor size={15} className="text-primary" />
@@ -1387,6 +1686,58 @@ export default function FineTune({
                 )}
               </div>
             </div>
+            <div
+              className="flex flex-wrap items-center gap-1.5 border-b border-border px-3 py-1.5 text-[0.6875rem] text-muted-foreground"
+              data-testid="preview-resolution-bar"
+            >
+              <span>{t("fineTune.resolution")}</span>
+              <div className="flex flex-wrap items-center gap-1">
+                {PREVIEW_PRESET_GROUPS.map((group) => {
+                  const on = previewPreset.group === group;
+                  return (
+                    <button
+                      key={group}
+                      type="button"
+                      data-testid={`preview-preset-${group}`}
+                      aria-pressed={on}
+                      className={`rounded-md border px-1.5 py-0.5 text-[0.6875rem] transition-colors ${
+                        on
+                          ? "border-primary bg-primary/10 text-primary"
+                          : "border-border bg-card text-muted-foreground hover:border-primary/50"
+                      }`}
+                      onClick={() => selectPresetGroup(group)}
+                    >
+                      {t(PRESET_GROUP_LABEL[group] as any)}
+                    </button>
+                  );
+                })}
+              </div>
+              {fixedPreset ? (
+                <>
+                  <select
+                    aria-label={t("fineTune.resolution")}
+                    data-testid="preview-preset-size"
+                    className="rounded-md border border-border bg-card px-1.5 py-0.5 text-[0.6875rem] text-foreground"
+                    value={previewPreset.id}
+                    onChange={(e) => setPreviewPresetId(e.target.value)}
+                  >
+                    {presetsInGroup(previewPreset.group).map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.width}×{p.height}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="mono" data-testid="preview-viewport-label">
+                    {previewPreset.width}×{previewPreset.height}
+                    {previewScale < 1
+                      ? ` · ${t("fineTune.fitScale", { p: Math.round(previewScale * 100) })}`
+                      : ""}
+                  </span>
+                </>
+              ) : (
+                <span data-testid="preview-viewport-label">{t("fineTune.responsiveFill")}</span>
+              )}
+            </div>
             {showPreviewFrame && (
               <div
                 className="flex flex-wrap items-center gap-1.5 border-b border-border px-3 py-1.5"
@@ -1434,37 +1785,62 @@ export default function FineTune({
                 </button>
               </div>
             )}
-            <div className="relative bg-muted/20" style={{ minHeight: 320 }}>
+            <div
+              ref={stageRef}
+              className="relative flex min-h-[320px] flex-1 items-center justify-center overflow-hidden bg-muted/20 p-2"
+              data-testid="preview-stage"
+            >
               {showPreviewFrame ? (
-                <iframe
-                  key={`${frontKey}-${iframeNonce}`}
-                  ref={iframeRef}
-                  src={frontUrl}
-                  title={t("fineTune.previewTitle")}
-                  data-testid="fine-tune-preview-iframe"
-                  className="h-[420px] w-full border-0 bg-white"
-                  sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
-                  onLoad={() => {
-                    postToPreview({ type: "route-request" });
-                    const pending = pendingNavRef.current;
-                    if (pending) {
-                      pendingNavRef.current = null;
-                      postToPreview({ type: "navigate", route: pending });
-                      setCurrentRoute(pending);
-                      setRouteInput(pending);
+                <div
+                  data-testid="preview-canvas"
+                  data-preset={previewPreset.id}
+                  className="relative shrink-0 overflow-hidden rounded-lg border border-border bg-white shadow-sm"
+                  style={
+                    fixedPreset
+                      ? { width: scaledW, height: scaledH }
+                      : { width: "100%", height: "100%" }
+                  }
+                >
+                  <iframe
+                    key={`${frontKey}-${iframeNonce}`}
+                    ref={iframeRef}
+                    src={frontUrl}
+                    title={t("fineTune.previewTitle")}
+                    data-testid="fine-tune-preview-iframe"
+                    className="absolute left-0 top-0 border-0 bg-white"
+                    style={
+                      fixedPreset
+                        ? {
+                            width: previewPreset.width,
+                            height: previewPreset.height,
+                            transform: `scale(${previewScale})`,
+                            transformOrigin: "top left",
+                          }
+                        : { width: "100%", height: "100%" }
                     }
-                  }}
-                />
+                    sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
+                    onLoad={() => {
+                      postToPreview({ type: "route-request" });
+                      const pending = pendingNavRef.current;
+                      if (pending) {
+                        pendingNavRef.current = null;
+                        postToPreview({ type: "navigate", route: pending });
+                        setCurrentRoute(pending);
+                        setRouteInput(pending);
+                      }
+                    }}
+                  />
+                </div>
               ) : previewOpening ? (
                 <div
-                  className="flex h-[320px] flex-col items-center justify-center gap-2 text-xs text-muted-foreground"
+                  className="flex h-full w-full flex-col items-center justify-center gap-2 text-xs text-muted-foreground"
                   data-testid="preview-opening"
                 >
                   <LoaderCircle size={18} className="animate-spin" />
                   <div>{t("fineTune.previewOpening")}</div>
                 </div>
               ) : activePreview?.status === "failed" ? (
-                <div className="p-4 text-xs text-danger" data-testid="preview-failed">
+                <div className="h-full w-full overflow-auto p-4 text-xs text-danger" data-testid="preview-failed">
                   <div className="mb-1 flex items-center gap-1.5 font-medium">
                     <XCircle size={14} />
                     {t("fineTune.previewFailed")}
@@ -1486,7 +1862,7 @@ export default function FineTune({
                 </div>
               ) : activePreview?.status === "starting" ? (
                 <div
-                  className="flex h-[320px] flex-col items-center justify-center gap-2 p-4 text-xs text-muted-foreground"
+                  className="flex h-full w-full flex-col items-center justify-center gap-2 p-4 text-xs text-muted-foreground"
                   data-testid="preview-starting"
                 >
                   <LoaderCircle size={18} className="animate-spin" />
@@ -1524,7 +1900,7 @@ export default function FineTune({
                   )}
                 </div>
               ) : (
-                <div className="flex h-[320px] flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
+                <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
                   <Monitor size={24} />
                   {previewable ? (
                     <>
@@ -1542,6 +1918,7 @@ export default function FineTune({
                 {t("fineTune.previewBlankHint")}
               </div>
             )}
+            </section>
           </div>
         </div>
       </div>

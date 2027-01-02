@@ -1,0 +1,7 @@
+$ vite --host 127.0.0.1 --port 5175
+
+  VITE v6.4.6  ready in 101 ms
+
+  ➜  Local:   http://127.0.0.1:5175/
+/bin/sh: line 1: 11848 Killed: 9               vite --host 127.0.0.1 --port 5175
+[ELIFECYCLE] Command failed with exit code 137.

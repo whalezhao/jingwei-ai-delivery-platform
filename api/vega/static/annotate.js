@@ -23,7 +23,56 @@
   var toolbarCountEl = null;
   var pendingListEl = null;
   var sendBtn = null;
+  var clearBtn = null;
+  var toolbarEl = null;
+  var collapsed = false;
+  var collapseTouched = false;
   var STORE_KEY = "vega-annotate-pending:" + String(CFG.thread_id || "") + ":" + String(CFG.system_id || "");
+  var COLLAPSE_KEY = "vega-annotate-collapsed";
+
+  // 小视口（手机/平板预设）默认收起工具条，避免遮挡页面操作
+  function loadCollapseState() {
+    try {
+      var raw = window.sessionStorage.getItem(COLLAPSE_KEY);
+      if (raw === "1") {
+        collapseTouched = true;
+        return true;
+      }
+      if (raw === "0") {
+        collapseTouched = true;
+        return false;
+      }
+    } catch (e) {
+      /* sessionStorage 不可用时按视口宽度判断 */
+    }
+    return window.innerWidth < 600;
+  }
+
+  function setCollapsed(on) {
+    collapsed = !!on;
+    collapseTouched = true;
+    try {
+      window.sessionStorage.setItem(COLLAPSE_KEY, collapsed ? "1" : "0");
+    } catch (e) {
+      /* ignore */
+    }
+    refreshToolbar();
+  }
+
+  // 切换预览分辨率（iframe 不重载）时按宽度自动收起/展开，用户手动切换后不再覆盖
+  function onViewportResize() {
+    if (collapseTouched) return;
+    var next = window.innerWidth < 600;
+    if (next !== collapsed) {
+      collapsed = next;
+      refreshToolbar();
+    }
+  }
+
+  function pendingSummary(a) {
+    var what = a.text ? "「" + String(a.text).slice(0, 24) + "」" : (a.selector || a.tag || "元素");
+    return what + (a.note ? " · " + a.note : "");
+  }
 
   // hash 路由的页面在 #/xxx；history 路由在 pathname + search
   function currentRoute() {
@@ -210,22 +259,35 @@
       btn.style.background = selecting ? "#2563eb" : "#111827";
       btn.style.color = "#fff";
     }
+    if (toolbarEl) toolbarEl.className = collapsed ? "vega-toolbar collapsed" : "vega-toolbar";
+    var toggle = shadow.querySelector("[data-vega-toggle]");
+    if (toggle) toggle.textContent = collapsed ? "展开" : "收起";
     if (toolbarCountEl) {
       toolbarCountEl.textContent = pending.length ? "待发送 " + pending.length + " 条" : "";
     }
-    if (sendBtn) sendBtn.disabled = pending.length === 0;
+    if (sendBtn) {
+      sendBtn.disabled = pending.length === 0;
+      sendBtn.textContent = pending.length ? "批量添加到会话 (" + pending.length + ")" : "批量添加到会话";
+    }
+    if (clearBtn) clearBtn.disabled = pending.length === 0;
     if (pendingListEl) {
       pendingListEl.innerHTML = "";
       pending.forEach(function (a, i) {
-        var chip = h("div", {
-          style: {
-            display: "flex", alignItems: "center", gap: "6px", padding: "3px 6px",
-            borderBottom: "1px solid #e5e7eb", fontSize: "12px", color: "#111827",
-          },
-        }, [
-          h("span", { style: { flex: "1", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, text: (a.route ? a.route + " · " : "") + (a.selector || a.tag || "元素") + (a.note ? " · " + a.note : "") }),
+        var summary = pendingSummary(a);
+        var children = [];
+        if (typeof a.screenshot_data === "string" && a.screenshot_data.indexOf("data:image/") === 0) {
+          children.push(h("img", { class: "vega-pending-thumb", src: a.screenshot_data, alt: "" }));
+        }
+        children.push(
+          h("div", { class: "vega-pending-text" }, [
+            h("div", { class: "vega-pending-route", title: a.route || "", text: a.route || "未指定页面" }),
+            h("div", { class: "vega-pending-summary", title: summary, text: summary }),
+          ]),
+        );
+        children.push(
           h("button", {
-            style: { border: "none", background: "transparent", color: "#dc2626", cursor: "pointer", fontSize: "12px" },
+            class: "vega-pending-del",
+            "data-vega-del": "1",
             text: "删除",
             onclick: function (e) {
               e.stopPropagation();
@@ -234,8 +296,8 @@
               refreshToolbar();
             },
           }),
-        ]);
-        pendingListEl.appendChild(chip);
+        );
+        pendingListEl.appendChild(h("div", { class: "vega-pending-item", "data-vega-pending-item": "1" }, children));
       });
     }
   }
@@ -471,10 +533,29 @@
 
     var style = document.createElement("style");
     style.textContent = [
-      ".vega-toolbar{position:fixed;right:16px;bottom:16px;pointer-events:auto;background:#fff;border:1px solid #e5e7eb;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.16);padding:8px;display:flex;flex-direction:column;gap:6px;width:260px;font-size:13px;color:#111827;}",
-      ".vega-toolbar .row{display:flex;align-items:center;gap:6px;}",
+      ".vega-toolbar{position:fixed;right:12px;bottom:12px;pointer-events:auto;background:#fff;border:1px solid #e5e7eb;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.16);padding:8px;display:flex;flex-direction:column;gap:6px;width:min(300px,calc(100vw - 24px));max-height:calc(100vh - 24px);box-sizing:border-box;font-size:13px;color:#111827;}",
+      ".vega-toolbar.collapsed{width:auto;max-width:calc(100vw - 24px);padding:6px 10px;}",
+      ".vega-toolbar.collapsed .vega-tb-body{display:none;}",
+      ".vega-toolbar .vega-head{display:flex;align-items:center;gap:6px;cursor:pointer;user-select:none;}",
+      ".vega-toolbar .vega-head-title{font-weight:600;font-size:12px;color:#374151;white-space:nowrap;}",
+      ".vega-toolbar .vega-head-count{font-size:12px;color:#6b7280;white-space:nowrap;}",
+      ".vega-toolbar .vega-head-toggle{margin-left:auto;border:1px solid #d1d5db;background:#f9fafb;color:#374151;border-radius:6px;padding:2px 6px;font-size:11px;cursor:pointer;flex:0 0 auto;}",
+      ".vega-toolbar .vega-tb-body{display:flex;flex-direction:column;gap:6px;min-height:0;overflow:hidden;}",
+      ".vega-toolbar .row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}",
       ".vega-toolbar button{font-family:inherit;}",
-      ".vega-panel{position:fixed;pointer-events:auto;display:none;width:320px;background:#fff;border:1px solid #d1d5db;border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.18);padding:10px;z-index:2147483647;}",
+      ".vega-toolbar button:disabled{opacity:.55;cursor:not-allowed;}",
+      ".vega-toolbar .vega-pending-head{display:flex;align-items:center;justify-content:flex-end;}",
+      ".vega-toolbar .vega-clear{border:1px solid #e5e7eb;background:#fff;color:#374151;border-radius:6px;padding:2px 8px;font-size:12px;cursor:pointer;}",
+      ".vega-toolbar .vega-pending-list{max-height:min(180px,30vh);overflow:auto;border:1px solid #e5e7eb;border-radius:6px;}",
+      ".vega-toolbar .vega-pending-list:empty{display:none;}",
+      ".vega-pending-item{display:flex;align-items:flex-start;gap:6px;padding:4px 6px;border-bottom:1px solid #e5e7eb;font-size:12px;color:#111827;}",
+      ".vega-pending-item:last-child{border-bottom:none;}",
+      ".vega-pending-thumb{width:32px;height:32px;object-fit:cover;border-radius:4px;border:1px solid #e5e7eb;flex:0 0 auto;background:#f3f4f6;}",
+      ".vega-pending-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;}",
+      ".vega-pending-route{font-size:11px;color:#6b7280;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+      ".vega-pending-summary{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+      ".vega-pending-del{border:none;background:transparent;color:#dc2626;cursor:pointer;font-size:12px;flex:0 0 auto;padding:0 2px;}",
+      ".vega-panel{position:fixed;pointer-events:auto;display:none;width:min(320px,calc(100vw - 16px));box-sizing:border-box;background:#fff;border:1px solid #d1d5db;border-radius:10px;box-shadow:0 10px 30px rgba(0,0,0,.18);padding:10px;z-index:2147483647;}",
       ".vega-hover{position:fixed;pointer-events:none;display:none;border:2px solid #2563eb;background:rgba(37,99,235,.08);border-radius:2px;z-index:2147483646;}",
     ].join("");
     shadow.appendChild(style);
@@ -495,7 +576,8 @@
       },
     });
     sendBtn = h("button", {
-      text: "添加到会话",
+      "data-vega-send": "1",
+      text: "批量添加到会话",
       disabled: "disabled",
       style: {
         background: "#10b981", color: "#fff", border: "none", borderRadius: "6px",
@@ -506,15 +588,48 @@
         sendToVega();
       },
     });
-    toolbarCountEl = h("span", { style: { fontSize: "12px", color: "#6b7280" } });
-    pendingListEl = h("div", { style: { maxHeight: "120px", overflow: "auto", border: "1px solid #e5e7eb", borderRadius: "6px" } });
-    var toolbar = h("div", { class: "vega-toolbar" }, [
-      h("div", { style: { fontWeight: "600", fontSize: "12px", color: "#374151" }, text: "经纬人工调整批注 · 前端" }),
-      h("div", { class: "row" }, [selectBtn, sendBtn]),
+    clearBtn = h("button", {
+      class: "vega-clear",
+      "data-vega-clear": "1",
+      text: "清空",
+      onclick: function (e) {
+        e.stopPropagation();
+        if (!pending.length) return;
+        pending = [];
+        savePending();
+        refreshToolbar();
+      },
+    });
+    toolbarCountEl = h("span", { class: "vega-head-count" });
+    var toggleBtn = h("button", {
+      class: "vega-head-toggle",
+      "data-vega-toggle": "1",
+      text: "收起",
+      onclick: function (e) {
+        e.stopPropagation();
+        setCollapsed(!collapsed);
+      },
+    });
+    var head = h("div", {
+      class: "vega-head",
+      onclick: function () {
+        setCollapsed(!collapsed);
+      },
+    }, [
+      h("span", { class: "vega-head-title", text: "批注" }),
       toolbarCountEl,
-      pendingListEl,
+      toggleBtn,
     ]);
-    shadow.appendChild(toolbar);
+    pendingListEl = h("div", { class: "vega-pending-list" });
+    toolbarEl = h("div", { class: "vega-toolbar" }, [
+      head,
+      h("div", { class: "vega-tb-body" }, [
+        h("div", { class: "row" }, [selectBtn, sendBtn]),
+        h("div", { class: "vega-pending-head" }, [clearBtn]),
+        pendingListEl,
+      ]),
+    ]);
+    shadow.appendChild(toolbarEl);
 
     panelEl = h("div", { class: "vega-panel" });
     shadow.appendChild(panelEl);
@@ -522,6 +637,7 @@
   }
 
   function boot() {
+    collapsed = loadCollapseState();
     loadPending();
     buildUi();
     listenForParent();
@@ -535,6 +651,15 @@
         setSelecting(false);
       }
     }, true);
+    window.addEventListener("resize", function () {
+      onViewportResize();
+      if (panelEl && panelEl.style.display === "block") {
+        panelEl.style.display = "none";
+        currentEl = null;
+        hovered = null;
+        drawBox(null);
+      }
+    });
   }
 
   if (document.readyState === "loading") {
