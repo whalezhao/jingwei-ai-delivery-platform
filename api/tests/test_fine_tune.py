@@ -366,6 +366,57 @@ async def test_multi_repo_jobs_split_and_finish(admin_client, client, db, seeded
     assert not await ft.has_active_fine_tune(db, req_id)
 
 
+async def test_annotations_carry_page_route_and_url_into_prompt_and_turn(
+    admin_client, client, db, seeded, monkeypatch
+):
+    mr = _GitlabMock().install(monkeypatch)
+    mr.set_mr(61, target_branch="master", sha="sha61")
+    req = await _make_req(client, db, seeded, "批注页面上下文")
+    req_id = req.id
+    await _add_dev_task(db, req, seeded["project"], seeded["person"], branch="feature/dev", mr_iid=61)
+    r = await client.post(f"/api/requirements/{req_id}/fine-tune/threads", json={})
+    assert r.status_code == 200, r.text
+    tid = r.json()["id"]
+    annotations = [
+        {
+            "kind": "element",
+            "route": "#/operation-log",
+            "url": "http://127.0.0.1:18100/#/operation-log",
+            "selector": "button.filter",
+            "text": "筛选",
+            "note": "按钮位置不对",
+        },
+        {
+            "kind": "page",
+            "route": "#/list",
+            "url": "http://127.0.0.1:18100/#/list",
+            "note": "列表页整体间距",
+        },
+    ]
+    r = await client.post(
+        f"/api/requirements/{req_id}/fine-tune/threads/{tid}/messages",
+        json={"content": "批量看这两个页面", "annotations": annotations},
+    )
+    assert r.status_code == 200, r.text
+    turn_id = r.json()["turn_id"]
+    tasks = (await db.scalars(select(RunnerTask).where(RunnerTask.type == "fine_tune_turn"))).all()
+    mine = [t for t in tasks if t.payload.get("turn_id") == turn_id]
+    assert len(mine) == 1
+    prompt = mine[0].payload["prompt"]
+    assert "#/operation-log" in prompt
+    assert "http://127.0.0.1:18100/#/operation-log" in prompt
+    assert "类型: 页面引用" in prompt
+    assert "#/list" in prompt
+
+    detail_r = await client.get(f"/api/requirements/{req_id}/fine-tune/threads/{tid}")
+    assert detail_r.status_code == 200
+    user_turn = next(t for t in detail_r.json()["turns"] if t["id"] == turn_id)
+    assert user_turn["annotations"][0]["route"] == "#/operation-log"
+    assert user_turn["annotations"][0]["url"] == "http://127.0.0.1:18100/#/operation-log"
+    assert user_turn["annotations"][1]["kind"] == "page"
+    assert user_turn["annotations"][1]["route"] == "#/list"
+
+
 async def test_midway_merge_switches_to_next_fine_tune_branch(admin_client, client, db, seeded, monkeypatch):
     mr = _GitlabMock().install(monkeypatch)
     req = await _make_req(client, db, seeded, "中途合并")

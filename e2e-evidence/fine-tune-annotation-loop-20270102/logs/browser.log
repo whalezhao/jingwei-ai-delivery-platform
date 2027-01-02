@@ -1,0 +1,306 @@
+[06:33:39] console.error: Failed to load resource: net::ERR_CONNECTION_REFUSED
+[06:33:44] console.error: Failed to load resource: net::ERR_CONNECTION_REFUSED
+[06:33:49] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:47:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:135:30)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/src/locales/index.ts:22:24)
+    at render (http://127.0.0.1:18100/micro/audit-center/src/main.ts:49:5)
+[06:33:49] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:48:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:135:30)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/src/locales/index.ts:22:24)
+    at render (http://127.0.0.1:18100/micro/audit-center/src/main.ts:49:5)
+[06:33:49] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:47:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:135:30)
+    at changeElementPlusLang (http://127.0.0.1:18100/micro/audit-center/src/locales/ElementPlusCisdi.ts:11:24)
+    at render (http://127.0.0.1:18100/micro/audit-center/src/main.ts:50:5)
+[06:33:49] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:48:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:135:30)
+    at changeElementPlusLang (http://127.0.0.1:18100/micro/audit-center/src/locales/ElementPlusCisdi.ts:11:24)
+    at render (http://127.0.0.1:18100/micro/audit-center/src/main.ts:50:5)
+[06:33:49] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2594:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2606:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2687:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2796:26
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2753:61
+    at new Promise (<anonymous>)
+    at __async (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2737:10)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2789:10)
+[06:33:49] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2594:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2607:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2687:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2796:26
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2753:61
+    at new Promise (<anonymous>)
+    at __async (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2737:10)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2789:10)
+[06:33:49] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:47:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:135:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:95:25
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:21:25
+    at new Promise (<anonymous>)
+    at i (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:7:22)
+    at Y (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:88:10)
+[06:33:49] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:48:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:135:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:95:25
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:21:25
+    at new Promise (<anonymous>)
+    at i (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:7:22)
+    at Y (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:88:10)
+[06:33:49] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=71b6caeb:2594:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=71b6caeb:2606:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=71b6caeb:2687:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:139:26
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:24:61
+    at new Promise (<anonymous>)
+    at __async (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:8:10)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:132:10)
+[06:33:49] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=71b6caeb:2594:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=71b6caeb:2607:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=71b6caeb:2687:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:139:26
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:24:61
+    at new Promise (<anonymous>)
+    at __async (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:8:10)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:132:10)
+[06:33:49] preview loaded, current route=#/operation-log
+[06:33:51] picked element idx=0 text="业务应用编码/名称" note="页面1批注A"
+[06:33:52] picked element idx=1 text="操作模块" note="页面1批注B"
+[06:33:52] same-page batch selection kept active; toolbar="经纬人工调整批注 · 前端\n取消选择\n添加到会话\n待发送 2 条\n#/operation-log · #app > div.curd-page-standard.operation-log-page > div.curd-page-wrap"
+[06:33:52] navigated to second page: "报表管理 新建报表 报表名称 负责人 月度审计报表 张三 季度审计报表 李四"
+[06:33:52] picked element idx=0 text="报表管理" note="页面2批注C"
+[06:33:52] back button switched preview to #/operation-log, pending still 3
+[06:33:53] console.error: Failed to load resource: net::ERR_CONNECTION_REFUSED
+[06:33:55] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:47:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:135:30)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/src/locales/index.ts:22:24)
+    at render (http://127.0.0.1:18100/micro/audit-center/src/main.ts:49:5)
+[06:33:55] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:48:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:135:30)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/src/locales/index.ts:22:24)
+    at render (http://127.0.0.1:18100/micro/audit-center/src/main.ts:49:5)
+[06:33:55] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:47:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:135:30)
+    at changeElementPlusLang (http://127.0.0.1:18100/micro/audit-center/src/locales/ElementPlusCisdi.ts:11:24)
+    at render (http://127.0.0.1:18100/micro/audit-center/src/main.ts:50:5)
+[06:33:55] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:48:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:135:30)
+    at changeElementPlusLang (http://127.0.0.1:18100/micro/audit-center/src/locales/ElementPlusCisdi.ts:11:24)
+    at render (http://127.0.0.1:18100/micro/audit-center/src/main.ts:50:5)
+[06:33:55] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2594:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2606:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2687:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2796:26
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2753:61
+    at new Promise (<anonymous>)
+    at __async (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2737:10)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2789:10)
+[06:33:55] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2594:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2607:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2687:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2796:26
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2753:61
+    at new Promise (<anonymous>)
+    at __async (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2737:10)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2789:10)
+[06:33:55] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:47:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:135:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:95:25
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:21:25
+    at new Promise (<anonymous>)
+    at i (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:7:22)
+    at Y (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:88:10)
+[06:33:55] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:48:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:135:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:95:25
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:21:25
+    at new Promise (<anonymous>)
+    at i (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:7:22)
+    at Y (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:88:10)
+[06:33:55] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=71b6caeb:2594:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=71b6caeb:2606:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=71b6caeb:2687:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:139:26
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:24:61
+    at new Promise (<anonymous>)
+    at __async (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:8:10)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:132:10)
+[06:33:55] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=71b6caeb:2594:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=71b6caeb:2607:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=71b6caeb:2687:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:139:26
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:24:61
+    at new Promise (<anonymous>)
+    at __async (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:8:10)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:132:10)
+[06:33:55] pending annotations survived parent reload via iframe sessionStorage
+[06:33:57] picked element idx=0 text="业务应用编码/名称" note="临时批注"
+[06:33:57] pending list delete works (4 -> 3)
+[06:33:57] console.error: Cannot update a component (`%s`) while rendering a different component (`%s`). To locate the bad setState() call inside `%s`, follow the stack trace as described in https://react.dev/link/setstate-in-render GrokBall GrokBall GrokBall
+[06:33:58] draft chips: "页面 #/operation-log\n#/operation-log · 「业务应用编码/名称」 · 页面1批注A\n#/operation-log · 「操作模块」 · 页面1批注B\n#/report · 「报表管理」 · 页面2批注C"
+[06:33:58] console.error: Failed to load resource: net::ERR_CONNECTION_REFUSED
+[06:33:59] parent draft annotations survived reload via sessionStorage
+[06:34:01] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:47:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:135:30)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/src/locales/index.ts:22:24)
+    at render (http://127.0.0.1:18100/micro/audit-center/src/main.ts:49:5)
+[06:34:01] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:48:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:135:30)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/src/locales/index.ts:22:24)
+    at render (http://127.0.0.1:18100/micro/audit-center/src/main.ts:49:5)
+[06:34:01] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:47:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:135:30)
+    at changeElementPlusLang (http://127.0.0.1:18100/micro/audit-center/src/locales/ElementPlusCisdi.ts:11:24)
+    at render (http://127.0.0.1:18100/micro/audit-center/src/main.ts:50:5)
+[06:34:01] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:48:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:135:30)
+    at changeElementPlusLang (http://127.0.0.1:18100/micro/audit-center/src/locales/ElementPlusCisdi.ts:11:24)
+    at render (http://127.0.0.1:18100/micro/audit-center/src/main.ts:50:5)
+[06:34:01] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2594:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2606:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2687:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2796:26
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2753:61
+    at new Promise (<anonymous>)
+    at __async (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2737:10)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2789:10)
+[06:34:01] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2594:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2607:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2687:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2796:26
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2753:61
+    at new Promise (<anonymous>)
+    at __async (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2737:10)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=71b6caeb:2789:10)
+[06:34:01] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:47:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:135:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:95:25
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:21:25
+    at new Promise (<anonymous>)
+    at i (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:7:22)
+    at Y (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:88:10)
+[06:34:01] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:48:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=71b6caeb:135:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:95:25
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:21:25
+    at new Promise (<anonymous>)
+    at i (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:7:22)
+    at Y (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=71b6caeb:88:10)
+[06:34:01] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=71b6caeb:2594:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=71b6caeb:2606:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=71b6caeb:2687:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:139:26
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:24:61
+    at new Promise (<anonymous>)
+    at __async (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:8:10)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:132:10)
+[06:34:01] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=71b6caeb:2594:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=71b6caeb:2607:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=71b6caeb:2687:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:139:26
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:24:61
+    at new Promise (<anonymous>)
+    at __async (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:8:10)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=71b6caeb:132:10)
+[06:34:01] composer current page: "当前页面\n#/operation-log\n引用当前页面"
+[06:34:02] sent turn chips: ["页面 #/operation-log","#/operation-log · 「业务应用编码/名称」 · 页面1批注A","#/operation-log · 「操作模块」 · 页面1批注B","#/report · 「报表管理」 · 页面2批注C"]
+[06:34:04] clicking #/report turn chip navigated preview to second page
+[06:34:04] clicking page reference chip navigated preview back to #/operation-log
+[06:34:04] API turn annotations routes=["#/operation-log","#/operation-log","#/operation-log","#/report"] kinds=["page","element","element","element"]
+[06:34:04] captured prompt has routes/url/page-reference (3664 chars)
+[06:34:04] BROWSER E2E PASSED
