@@ -619,4 +619,5 @@ class FineTuneMessageIn(BaseModel):
 
 class FineTunePreviewIn(BaseModel):
     kind: Literal["frontend"] = "frontend"
-    system_id: int | None = None
+    # 预览按所选系统隔离：必须显式传 system_id，不再静默回退到 branches[0]
+    system_id: int

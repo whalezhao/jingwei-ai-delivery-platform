@@ -24,6 +24,7 @@ import signal
 import socket
 import subprocess
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -215,11 +216,13 @@ def _package_manager(wt: Path) -> tuple[str, str | None]:
 
 
 def _install_command(pm: str) -> str:
+    # --ignore-scripts：跳过仓库根的 prepare（如 pre-commit install/autoupdate，容器里会卡在外部网络）；
+    # pnpm 10 默认也跳过依赖构建脚本，这里不会改变依赖安装结果
     if pm == "pnpm":
-        return "pnpm install --prefer-offline"
+        return "pnpm install --prefer-offline --ignore-scripts --reporter=append-only"
     if pm == "yarn":
-        return "yarn install --prefer-offline"
-    return "npm install --prefer-offline --no-audit --no-fund"
+        return "yarn install --prefer-offline --ignore-scripts --non-interactive"
+    return "npm install --prefer-offline --no-audit --no-fund --ignore-scripts"
 
 
 def _run_script_command(pm: str, script: str) -> str:
@@ -494,6 +497,11 @@ def build_preview_env(spec: PreviewSpec, tag: str) -> dict[str, str]:
     env["BROWSER"] = "none"
     env["CI"] = "1"
     env[PREVIEW_ENV_MARKER] = tag
+    # 禁止 pnpm 按 packageManager 字段自动下载指定版本（内网源不可达时会卡在下载 pnpm 本身）
+    env["npm_config_manage_package_manager_versions"] = "false"
+    # 每个请求短超时 + 少重试：内网源不可达时快速失败并给出可读错误，不干等到安装超时
+    env.setdefault("npm_config_fetch_timeout", "20000")
+    env.setdefault("npm_config_fetch_retries", "1")
     # Vite 6 host 检查：Gateway 以容器内 service 名反代时默认 Host（runner）会被 403；
     # 把反代主机加入白名单（用户可在 preview_config.env 覆盖）。
     runner_host = (get_settings().preview_runner_host or "").strip()
@@ -704,12 +712,17 @@ def run_install_cmd(
     env: dict[str, str],
     log_path: Path,
     timeout_s: float | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> dict:
-    """执行依赖安装，stdout/stderr 追加写入预览日志；不抛异常。"""
+    """执行依赖安装，stdout/stderr 追加写入预览日志；不抛异常。
+
+    cancel_check 每 0.2s 轮询一次：用户取消预览/停止时杀进程组并返回 cancelled=True。
+    """
     if timeout_s is None:
-        timeout_s = INSTALL_TIMEOUT_S
+        timeout_s = float(get_settings().preview_install_timeout_s)
     started = time.monotonic()
     timed_out = False
+    cancelled = False
     exit_code = -1
     spawn_error: str | None = None
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -732,20 +745,35 @@ def run_install_cmd(
             logf.write(f"\n[preview] {spawn_error}\n".encode("utf-8", errors="replace"))
             logf.flush()
         else:
-            try:
-                exit_code = proc.wait(timeout=max(0.1, timeout_s))
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                kill_process_group(proc)
-                exit_code = proc.returncode if proc.returncode is not None else -1
-                logf.write(
-                    f"\n[preview] 依赖安装超时（{timeout_s:.0f}s）\n".encode("utf-8", errors="replace")
-                )
-                logf.flush()
+            deadline = time.monotonic() + max(0.1, timeout_s)
+            while True:
+                code = proc.poll()
+                if code is not None:
+                    exit_code = code
+                    break
+                if cancel_check is not None and cancel_check():
+                    cancelled = True
+                    kill_process_group(proc)
+                    exit_code = proc.returncode if proc.returncode is not None else -1
+                    logf.write("\n[preview] 用户取消依赖安装\n".encode("utf-8", errors="replace"))
+                    logf.flush()
+                    break
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    kill_process_group(proc)
+                    exit_code = proc.returncode if proc.returncode is not None else -1
+                    logf.write(
+                        f"\n[preview] 依赖安装超时（{timeout_s:.0f}s）\n".encode("utf-8", errors="replace")
+                    )
+                    logf.flush()
+                    break
+                time.sleep(0.2)
     elapsed = round(time.monotonic() - started, 1)
     error = None
     if spawn_error:
         error = spawn_error
+    elif cancelled:
+        error = "依赖安装已取消"
     elif timed_out:
         error = f"依赖安装超时（{timeout_s:.0f}s）：{cmd}"
     elif exit_code != 0:
@@ -755,6 +783,7 @@ def run_install_cmd(
         "ok": error is None,
         "exit_code": exit_code,
         "timed_out": timed_out,
+        "cancelled": cancelled,
         "elapsed_s": elapsed,
         "error": error,
     }
@@ -770,6 +799,8 @@ class PreviewManager:
         # 同 worktree 安装串行化 + 成功安装指纹标记，避免并发/重复安装
         self._install_locks: dict[str, asyncio.Lock] = {}
         self._install_markers: dict[str, str] = {}
+        # 用户在 starting 阶段停止：通知安装线程杀子进程并尽快退出
+        self._cancelled: set[str] = set()
 
     def _previews_dir(self) -> Path:
         d = self.workdir / "previews"
@@ -789,6 +820,7 @@ class PreviewManager:
         worktree: Path,
         log_path: Path,
         tag: str,
+        progress: Callable[[str, dict], Awaitable[None]] | None = None,
     ) -> tuple[dict | None, bool]:
         """启动前按需安装依赖；返回 (失败结果 | None, 本次是否实际执行了安装)。"""
         cmd = spec.install_cmd
@@ -810,10 +842,44 @@ class PreviewManager:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             # 清空旧日志，安装输出与后续 devserver 输出写入同一文件
             log_path.write_bytes(b"")
+            if progress is not None:
+                await progress("install", {"command": cmd, "log_tail": ""})
             env = build_preview_env(spec, tag)
-            result = await asyncio.to_thread(
-                run_install_cmd, cmd, cwd, env, log_path, INSTALL_TIMEOUT_S
+            install_task = asyncio.create_task(
+                asyncio.to_thread(
+                    run_install_cmd,
+                    cmd,
+                    cwd,
+                    env,
+                    log_path,
+                    float(get_settings().preview_install_timeout_s),
+                    lambda: tag in self._cancelled,
+                )
             )
+            install_task.add_done_callback(
+                lambda t: None if t.cancelled() else t.exception()
+            )
+            try:
+                while not install_task.done():
+                    # 每 2s 上报一次日志尾部，UI 能看到安装进展；同时续约任务租约
+                    await asyncio.wait({install_task}, timeout=2.0)
+                    if not install_task.done() and progress is not None:
+                        await progress("install", {"command": cmd, "log_tail": tail_file(log_path)})
+                result = install_task.result()
+            except asyncio.CancelledError:
+                # 启动任务被取消：通知安装线程杀掉进程组后退出
+                self._cancelled.add(tag)
+                raise
+            if result.get("cancelled"):
+                return (
+                    {
+                        "status": "stopped",
+                        "error": "预览启动已取消",
+                        "command": cmd,
+                        "log_tail": tail_file(log_path),
+                    },
+                    True,
+                )
             if not result.get("ok"):
                 return (
                     {
@@ -837,8 +903,19 @@ class PreviewManager:
         kind: str,
         worktree: Path,
         system_preview_config: dict | None,
+        on_progress: Callable[[str, dict], Awaitable[None]] | None = None,
     ) -> dict:
         tag = f"ft-{thread_id}-{system_id}-{kind}"
+
+        async def progress(phase: str, extra: dict) -> None:
+            if on_progress is None:
+                return
+            with contextlib.suppress(Exception):
+                await on_progress(phase, extra)
+
+        if tag in self._cancelled:
+            # 上次停止留下的取消标记：新一次启动从头开始，不继承旧标记
+            self._cancelled.discard(tag)
         try:
             prelim = resolve_preview_spec(worktree, kind, system_preview_config)
         except Exception as e:  # noqa: BLE001
@@ -870,9 +947,18 @@ class PreviewManager:
                 worktree=worktree,
                 log_path=log_path,
                 tag=tag,
+                progress=progress,
             )
             if failure is not None:
+                self._cancelled.discard(tag)
                 return failure
+            if tag in self._cancelled:
+                self._cancelled.discard(tag)
+                return {
+                    "status": "stopped",
+                    "error": "预览启动已取消",
+                    "log_tail": tail_file(log_path),
+                }
         async with self._lock:
             self._prune_dead()
             if tag in self.running:
@@ -943,8 +1029,10 @@ class PreviewManager:
                 }
             rp = RunningPreview(tag=tag, popen=proc, port=spec.port, cmd=spec.cmd, log_path=log_path)
             self.running[tag] = rp
+        await progress("start", {"command": spec.cmd, "log_tail": tail_file(log_path)})
         # 健康检查在锁外等待，避免阻塞其他预览起停
         ok, err = await asyncio.to_thread(self._wait_healthy, rp, spec)
+        self._cancelled.discard(tag)
         if not ok:
             kill_process_group(rp.popen)
             self.running.pop(tag, None)
@@ -991,6 +1079,8 @@ class PreviewManager:
 
     async def stop(self, *, thread_id: int, system_id: int, kind: str) -> dict:
         tag = f"ft-{thread_id}-{system_id}-{kind}"
+        # 标记取消：安装线程轮询到后立即杀子进程（starting 阶段停止不必等 300s 超时）
+        self._cancelled.add(tag)
         async with self._lock:
             rp = self.running.pop(tag, None)
         if rp is not None:

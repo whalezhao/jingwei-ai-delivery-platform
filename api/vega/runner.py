@@ -1834,6 +1834,10 @@ class Runner:
         )
 
     async def _exec_preview_start(self, task_id: int, payload: dict) -> None:
+        async def on_progress(phase: str, extra: dict) -> None:
+            await self._emit(task_id, {"kind": "preview_progress", "phase": phase, **extra})
+
+        await on_progress("prepare", {"command": "准备人工调整 worktree（拉取/检出分支）"})
         try:
             wt, _repo_dir, _git_dir = await self._prepare_fine_tune_worktree(payload)
         except Exception as e:  # noqa: BLE001 worktree 准备失败也按预览失败回传清晰原因
@@ -1849,6 +1853,7 @@ class Runner:
             kind=str(payload["kind"]),
             worktree=wt,
             system_preview_config=payload.get("preview_config") or {},
+            on_progress=on_progress,
         )
         await self._result(task_id, "done", data=data)
 

@@ -676,17 +676,27 @@ async def test_preview_start_stop(admin_client, client, db, seeded, monkeypatch)
     mr.set_mr(81, target_branch="master", sha="s81")
     req = await _make_req(client, db, seeded, "预览测试")
     req_id = req.id
+    project_id = seeded["project"].id
     await _add_dev_task(db, req, seeded["project"], seeded["person"], branch="feature/dev", mr_iid=81)
     r = await client.post(f"/api/requirements/{req_id}/fine-tune/threads", json={})
     tid = r.json()["id"]
     assert r.json()["title"] == "预览测试 人工调整"
 
+    # 缺少 system_id 直接 422，不再静默回退 branches[0]
+    assert (
+        await client.post(
+            f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/start", json={"kind": "frontend"}
+        )
+    ).status_code == 422
+
     r = await client.post(
-        f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/start", json={"kind": "frontend"}
+        f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/start",
+        json={"kind": "frontend", "system_id": project_id},
     )
     assert r.status_code == 200, r.text
     pv = r.json()
     assert pv["status"] == "starting"
+    assert pv["system_id"] == project_id
     assert pv["url"] and "__vega_token=" in pv["url"]
     assert 18200 <= pv["public_port"] <= 18299
     pid = pv["id"]
@@ -699,7 +709,8 @@ async def test_preview_start_stop(admin_client, client, db, seeded, monkeypatch)
     client.headers["Authorization"] = f"Bearer {token_other}"
     assert (
         await client.post(
-            f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/start", json={"kind": "frontend"}
+            f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/start",
+            json={"kind": "frontend", "system_id": project_id},
         )
     ).status_code == 403
     token_owner, _ = await login_as(client, db, seeded["person"].gitlab_username)
@@ -707,11 +718,13 @@ async def test_preview_start_stop(admin_client, client, db, seeded, monkeypatch)
 
     # 仅允许前端预览：backend 请求被明确拒绝，接口调试入口已移除
     r = await client.post(
-        f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/start", json={"kind": "backend"}
+        f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/start",
+        json={"kind": "backend", "system_id": project_id},
     )
     assert r.status_code == 422, r.text
     r = await client.post(
-        f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/stop", json={"kind": "backend"}
+        f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/stop",
+        json={"kind": "backend", "system_id": project_id},
     )
     assert r.status_code == 422, r.text
     r = await client.post(
@@ -756,7 +769,8 @@ async def test_preview_start_stop(admin_client, client, db, seeded, monkeypatch)
 
     # 停止预览：失效 token、状态 stopped
     r = await client.post(
-        f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/stop", json={"kind": "frontend"}
+        f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview/stop",
+        json={"kind": "frontend", "system_id": project_id},
     )
     assert r.status_code == 200, r.text
     db.expire_all()
@@ -872,6 +886,18 @@ async def test_gateway_auth_inject_and_proxy(monkeypatch):
 
         # 错误 token 不会出现在上游请求头
         assert all("vega_preview" not in (v or "") for h in Handler.seen for k, v in h["headers"].items() if k.lower() == "cookie")
+
+        # query 原样透传（只摘 token）：无值参数不能被重写成 `lang.css=`，否则 Vite SFC 样式请求会被当 CSS 原文返回
+        r = await c.get(
+            "/api/vite.css?tab=1&vue&type=style&lang.css",
+            headers={"Cookie": f"vega_preview={token}"},
+        )
+        assert r.status_code == 200
+        assert Handler.seen[-1]["path"] == "/api/vite.css?tab=1&vue&type=style&lang.css"
+        from vega.preview_gateway import _strip_token_query
+
+        assert _strip_token_query("tab=1&vue&type=style&lang.css&__vega_token=x") == "tab=1&vue&type=style&lang.css"
+        assert _strip_token_query("__vega_token=x&a=1") == "a=1"
 
     srv.shutdown()
 
@@ -1659,3 +1685,194 @@ async def test_system_preview_config_auth_validation_api(admin_client, seeded):
     r = await admin_client.put(f"/api/systems/{sid}", json={"preview_config": good})
     assert r.status_code == 200, r.text
     assert r.json()["preview_config"] == good
+
+
+async def test_preview_multi_system_selection_and_capability(admin_client, client, db, seeded, monkeypatch):
+    """多系统线程：branches 标明系统名与可预览性；start 必须显式传 system_id 且拒绝后端系统。"""
+    mr = _GitlabMock().install(monkeypatch)
+    mr.set_mr(82, target_branch="master", source_branch="feature/fe", sha="s82")
+    mr.set_mr(83, target_branch="master", source_branch="feature/be", sha="s83")
+    req = await _make_req(client, db, seeded, "多系统预览")
+    req_id = req.id
+    fe = seeded["project"]
+    be = System(
+        group_id=seeded["group"].id,
+        gitlab_project_id=fe.gitlab_project_id + 900,
+        path="team/backend",
+        name="backend-sys",
+        code_prefix="TEST",
+        default_branch="master",
+        preview_config={"backend": {"cmd": "uvicorn app:app", "port": 8000}},
+    )
+    db.add(be)
+    await db.flush()
+    db.add(RequirementSystem(requirement_id=req_id, system_id=be.id))
+    await db.commit()
+    await _add_dev_task(db, req, fe, seeded["person"], branch="feature/fe", mr_iid=82)
+    await _add_dev_task(db, req, be, seeded["person"], branch="feature/be", mr_iid=83)
+
+    r = await client.post(
+        f"/api/requirements/{req_id}/fine-tune/threads",
+        json={"system_ids": [fe.id, be.id]},
+    )
+    assert r.status_code == 200, r.text
+    tid = r.json()["id"]
+
+    detail_r = await client.get(f"/api/requirements/{req_id}/fine-tune/threads/{tid}")
+    assert detail_r.status_code == 200, detail_r.text
+    by_sys = {b["system_id"]: b for b in detail_r.json()["branches"]}
+    assert set(by_sys) == {fe.id, be.id}
+    assert by_sys[fe.id]["system_name"] == fe.name
+    assert by_sys[fe.id]["previewable"] is True
+    assert by_sys[be.id]["system_name"] == be.name
+    assert by_sys[be.id]["previewable"] is False
+    assert "preview_config.frontend" in (by_sys[be.id]["preview_unavailable_reason"] or "")
+
+    base = f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview"
+    # 不属于线程的 system_id 明确 400
+    r = await client.post(f"{base}/start", json={"kind": "frontend", "system_id": 999999})
+    assert r.status_code == 400, r.text
+    # 只配了 backend 的系统不允许启动前端预览，给出清晰原因
+    r = await client.post(f"{base}/start", json={"kind": "frontend", "system_id": be.id})
+    assert r.status_code == 409, r.text
+    assert "frontend" in r.json()["detail"]
+
+    # 选前端系统启动：preview 与 runner task 都带所选 system_id
+    r = await client.post(f"{base}/start", json={"kind": "frontend", "system_id": fe.id})
+    assert r.status_code == 200, r.text
+    pv = r.json()
+    assert pv["system_id"] == fe.id
+    preview_row = await db.get(FineTunePreview, pv["id"])
+    task = await db.get(RunnerTask, preview_row.runner_task_id)
+    assert task.payload["system_id"] == fe.id
+
+    # 停止另一个系统不会误停当前系统
+    r = await client.post(f"{base}/stop", json={"kind": "frontend", "system_id": be.id})
+    assert r.status_code == 200, r.text
+    await db.refresh(preview_row)
+    assert preview_row.status == "starting"
+
+    r = await client.post(f"{base}/stop", json={"kind": "frontend", "system_id": fe.id})
+    assert r.status_code == 200, r.text
+    await db.refresh(preview_row)
+    assert preview_row.status == "stopped"
+
+
+async def test_preview_progress_failure_and_timeout_error_persisted(admin_client, client, db, seeded, monkeypatch):
+    """启动进度事件落库/推送；失败错误与 starting 超时都落 failed + 可读 error，且不被旧结果覆盖。"""
+    from datetime import timedelta
+
+    from vega.models import RunnerNode, utcnow
+
+    mr = _GitlabMock().install(monkeypatch)
+    mr.set_mr(84, target_branch="master", sha="s84")
+    req = await _make_req(client, db, seeded, "预览失败与超时")
+    req_id = req.id
+    project_id = seeded["project"].id
+    await _add_dev_task(db, req, seeded["project"], seeded["person"], branch="feature/dev", mr_iid=84)
+    r = await client.post(f"/api/requirements/{req_id}/fine-tune/threads", json={})
+    tid = r.json()["id"]
+    base = f"/api/requirements/{req_id}/fine-tune/threads/{tid}/preview"
+
+    node_token = (await admin_client.post("/api/runner-nodes", json={"name": f"node-pv-prog-{tid}"})).json()["token"]
+    node = await db.scalar(select(RunnerNode).where(RunnerNode.name == f"node-pv-prog-{tid}"))
+    node_id = node.id
+
+    async def claim(task_id: int) -> None:
+        t = await db.get(RunnerTask, task_id)
+        t.runner_id = node_id
+        t.status = "running"
+        await db.commit()
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=__import__("vega.main", fromlist=["app"]).app),
+        base_url="http://api.test",
+        headers={"Authorization": f"Bearer {node_token}"},
+    ) as rc:
+        # 1) 进度事件：command/log_tail 落库，SSE 帧带同样信息
+        r = await client.post(f"{base}/start", json={"kind": "frontend", "system_id": project_id})
+        assert r.status_code == 200, r.text
+        pid = r.json()["id"]
+        pv = await db.get(FineTunePreview, pid)
+        await claim(pv.runner_task_id)
+        r = await rc.post(
+            f"/api/runner/tasks/{pv.runner_task_id}/events",
+            json={
+                "events": [
+                    {
+                        "kind": "preview_progress",
+                        "phase": "install",
+                        "command": "pnpm install --prefer-offline --ignore-scripts",
+                        "log_tail": "Progress: resolved 10, reused 3",
+                    }
+                ]
+            },
+        )
+        assert r.status_code == 200, r.text
+        db.expire_all()
+        pv = await db.get(FineTunePreview, pid)
+        await db.refresh(pv)
+        assert pv.status == "starting"
+        assert pv.command == "pnpm install --prefer-offline --ignore-scripts"
+        assert "resolved 10" in (pv.log_tail or "")
+
+        # 2) runner 上报依赖安装超时失败：可读 error 与日志落库，token 清空
+        r = await rc.post(
+            f"/api/runner/tasks/{pv.runner_task_id}/result",
+            json={
+                "status": "done",
+                "data": {
+                    "status": "failed",
+                    "error": "依赖安装超时（300s）：pnpm install --prefer-offline --ignore-scripts",
+                    "command": "pnpm install --prefer-offline --ignore-scripts",
+                    "log_tail": "ERR_PNPM_FETCH_403 GET http://nexus.cisdigital.cn/...",
+                },
+            },
+        )
+        assert r.status_code == 200, r.text
+        db.expire_all()
+        pv = await db.get(FineTunePreview, pid)
+        await db.refresh(pv)
+        assert pv.status == "failed"
+        assert "依赖安装超时" in (pv.error or "")
+        assert "ERR_PNPM_FETCH_403" in (pv.log_tail or "")
+        assert pv.token_hash is None and pv.token_enc is None
+
+        detail_r = await client.get(f"/api/requirements/{req_id}/fine-tune/threads/{tid}")
+        failed_pv = next(p for p in detail_r.json()["previews"] if p["id"] == pid)
+        assert failed_pv["status"] == "failed" and "依赖安装超时" in (failed_pv["error"] or "")
+
+        # 3) 再次启动后卡死超过 starting 超时：清扫落 failed + 可读 error，取消旧任务并补 stop
+        r = await client.post(f"{base}/start", json={"kind": "frontend", "system_id": project_id})
+        assert r.status_code == 200, r.text
+        pid2 = r.json()["id"]
+        pv2 = await db.get(FineTunePreview, pid2)
+        await db.refresh(pv2)
+        old_task_id = pv2.runner_task_id
+        await claim(old_task_id)
+        await db.refresh(pv2)
+        pv2.last_active_at = utcnow() - timedelta(seconds=get_settings().preview_starting_timeout_s + 5)
+        await db.commit()
+
+        changed = await ft.preview_idle_sweep(db)
+        assert changed >= 1
+        db.expire_all()
+        pv2 = await db.get(FineTunePreview, pid2)
+        await db.refresh(pv2)
+        assert pv2.status == "failed"
+        assert "预览启动超时" in (pv2.error or "")
+        old_task = await db.get(RunnerTask, old_task_id)
+        await db.refresh(old_task)
+        assert old_task.status == "cancelled"
+        assert pv2.runner_task_id and pv2.runner_task_id != old_task_id
+        stop_task = await db.get(RunnerTask, pv2.runner_task_id)
+        await db.refresh(stop_task)
+        assert stop_task.type == "preview_stop"
+
+        # 4) 超时后的清理 stop 结果回来：保留 failed 与可读 error，不降级成 stopped
+        await ft.finish_preview_task(db, stop_task, status="done", data={"status": "stopped"})
+        db.expire_all()
+        pv2 = await db.get(FineTunePreview, pid2)
+        await db.refresh(pv2)
+        assert pv2.status == "failed"
+        assert "预览启动超时" in (pv2.error or "")

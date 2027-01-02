@@ -4,6 +4,8 @@ import {
   annotationChipLabel,
   formatTestSummary,
   parsePreviewConfig,
+  resolveActiveSystem,
+  shouldShowPreviewFrame,
 } from "../src/pages/fineTuneModel.ts";
 
 test("annotationChipLabel distinguishes element and api annotations", () => {
@@ -69,4 +71,21 @@ test("formatTestSummary renders pass/fail/unconfigured", () => {
   assert.equal(formatTestSummary({ cmd: "pytest", ok: true, elapsed_s: 3 }), "✓ pytest (3s)");
   assert.equal(formatTestSummary({ cmd: "pytest", ok: false, exit_code: 1 }), "✗ pytest (exit 1)");
   assert.equal(formatTestSummary({ cmd: "pytest", ok: null }), "· pytest");
+});
+
+test("resolveActiveSystem keeps valid persisted system and falls back to first", () => {
+  assert.equal(resolveActiveSystem([], 36), null);
+  assert.equal(resolveActiveSystem([11, 36], 36), 36);
+  assert.equal(resolveActiveSystem([11, 36], "11"), 11);
+  assert.equal(resolveActiveSystem([11, 36], 99), 11);
+  assert.equal(resolveActiveSystem([11, 36], null), 11);
+  assert.equal(resolveActiveSystem([11, 36], "bad"), 11);
+});
+
+test("shouldShowPreviewFrame only renders iframe when preview is running with url", () => {
+  assert.equal(shouldShowPreviewFrame("running", "http://127.0.0.1:18200/?x=1"), true);
+  assert.equal(shouldShowPreviewFrame("starting", "http://127.0.0.1:18200/?x=1"), false);
+  assert.equal(shouldShowPreviewFrame("failed", "http://127.0.0.1:18200/?x=1"), false);
+  assert.equal(shouldShowPreviewFrame("running", ""), false);
+  assert.equal(shouldShowPreviewFrame(null, "http://x"), false);
 });

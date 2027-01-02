@@ -151,13 +151,18 @@ def test_detect_frontend_pnpm_workspace(tmp_path):
     _write_pkg(wt, dep="vite", script_body="vite")
     spec = pr._detect_frontend(wt, 6210)
     assert spec["cmd"] == "pnpm run dev --host 0.0.0.0 --port 6210"
-    assert spec["install_cmd"] == "pnpm install --prefer-offline"
+    assert spec["install_cmd"] == pr._install_command("pnpm")
 
 
 def test_install_command_variants():
-    assert pr._install_command("pnpm") == "pnpm install --prefer-offline"
-    assert pr._install_command("yarn") == "yarn install --prefer-offline"
-    assert pr._install_command("npm") == "npm install --prefer-offline --no-audit --no-fund"
+    # --ignore-scripts 跳过根 prepare（pre-commit 等会卡外部网络）；pnpm 关闭自动下载 packageManager 版本
+    assert pr._install_command("pnpm") == "pnpm install --prefer-offline --ignore-scripts --reporter=append-only"
+    assert pr._install_command("yarn") == "yarn install --prefer-offline --ignore-scripts --non-interactive"
+    assert pr._install_command("npm") == "npm install --prefer-offline --no-audit --no-fund --ignore-scripts"
+    env = pr.build_preview_env(pr.PreviewSpec("pnpm dev", 6173, "/", {}, ".", "auto"), "ft-1-2-frontend")
+    assert env["npm_config_manage_package_manager_versions"] == "false"
+    assert env["npm_config_fetch_timeout"] == "20000"
+    assert env["npm_config_fetch_retries"] == "1"
 
 
 # ---------------------------------------------------------------- auto install
@@ -360,3 +365,49 @@ def test_run_install_cmd_timeout_and_log(tmp_path):
     text = log_path.read_text(encoding="utf-8")
     assert "install-start" in text
     assert "依赖安装超时" in text
+
+
+def test_run_install_cmd_cancel_kills_process_group(tmp_path):
+    log_path = tmp_path / "previews" / "cancel.log"
+    flag = {"cancel": False}
+    import threading
+
+    threading.Timer(0.25, lambda: flag.update(cancel=True)).start()
+    res = pr.run_install_cmd(
+        f"{sys.executable} -c \"import time; print('installing', flush=True); time.sleep(10)\"",
+        tmp_path,
+        os.environ.copy(),
+        log_path,
+        timeout_s=10,
+        cancel_check=lambda: flag["cancel"],
+    )
+    assert res["ok"] is False
+    assert res["cancelled"] is True
+    assert "取消" in (res["error"] or "")
+    assert res["elapsed_s"] < 4
+    text = log_path.read_text(encoding="utf-8")
+    assert "installing" in text
+    assert "用户取消依赖安装" in text
+
+
+async def test_stop_during_install_cancels_quickly(tmp_path, monkeypatch):
+    fakebin = tmp_path / "bin"
+    _write_fake_pnpm(fakebin, create_bin=True, sleep_s=10)
+    monkeypatch.setenv("PATH", f"{fakebin}:{os.environ.get('PATH', '')}")
+
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    _write_pkg(wt)
+    (wt / "pnpm-lock.yaml").write_text("", encoding="utf-8")
+    _write_server(wt / "server.py")
+
+    mgr = pr.PreviewManager(tmp_path / "runner-home")
+    start_task = asyncio.create_task(
+        mgr.start(thread_id=19, system_id=22, kind="frontend", worktree=wt, system_preview_config={})
+    )
+    await asyncio.sleep(0.6)
+    await mgr.stop(thread_id=19, system_id=22, kind="frontend")
+    data = await asyncio.wait_for(start_task, timeout=5)
+    assert data["status"] == "stopped", data
+    assert "取消" in (data.get("error") or "")
+    assert not mgr.running
