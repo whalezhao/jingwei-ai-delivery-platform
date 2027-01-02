@@ -884,8 +884,24 @@ def thread_to_out(t: FineTuneThread) -> dict:
     }
 
 
-def branch_to_out(b: FineTuneBranch) -> dict:
-    return {
+def preview_capability(project: System | None) -> tuple[bool, str | None]:
+    """系统是否可启动前端预览：显式 frontend.cmd 或留空走 runner 自动识别；
+    只配置了 backend 等非前端项时明确禁止，避免把后端系统误当预览目标。"""
+    if project is None:
+        return False, "系统不存在"
+    cfg = project.preview_config if isinstance(project.preview_config, dict) else {}
+    fe = cfg.get("frontend")
+    if isinstance(fe, dict) and (fe.get("cmd") or fe.get("command")):
+        return True, None
+    if "frontend" in cfg:
+        return False, "系统预览配置缺少 frontend.cmd，无法启动前端预览"
+    if [k for k in cfg if k not in ("frontend", "test_cmd")]:
+        return False, "该系统未配置前端预览（preview_config.frontend），不支持启动预览"
+    return True, None
+
+
+def branch_to_out(b: FineTuneBranch, project: System | None = None) -> dict:
+    out = {
         "id": b.id,
         "thread_id": b.thread_id,
         "system_id": b.system_id,
@@ -899,6 +915,16 @@ def branch_to_out(b: FineTuneBranch) -> dict:
         "strategy": b.strategy,
         "runner_id": b.runner_id,
     }
+    if project is not None:
+        previewable, reason = preview_capability(project)
+        out.update(
+            {
+                "system_name": project.name,
+                "previewable": previewable,
+                "preview_unavailable_reason": reason,
+            }
+        )
+    return out
 
 
 def job_to_out(j: FineTuneJob, system_name: str | None = None) -> dict:
@@ -1035,6 +1061,8 @@ async def thread_detail(db: AsyncSession, thread: FineTuneThread) -> dict:
         await db.scalars(select(System).where(System.id.in_(sys_ids or {0})))
     ).all()
     names = {s.id: s.name for s in systems}
+    system_map = {s.id: s for s in systems}
+    branches_out = [branch_to_out(b, system_map.get(b.system_id)) for b in branches]
     jobs_by_turn: dict[int, list[FineTuneJob]] = {}
     for j in jobs:
         jobs_by_turn.setdefault(j.turn_id, []).append(j)
@@ -1056,14 +1084,8 @@ async def thread_detail(db: AsyncSession, thread: FineTuneThread) -> dict:
             }
             for t in turns
         ],
-        "branches": [branch_to_out(b) for b in branches],
-        "branches_detail": [
-            {
-                **branch_to_out(b),
-                "system_name": names.get(b.system_id),
-            }
-            for b in branches
-        ],
+        "branches": branches_out,
+        "branches_detail": branches_out,
         "previews": [preview_to_out(p, names.get(p.system_id)) for p in previews],
         "attachments": [attachment_to_out(a) for a in atts],
     }
@@ -1448,11 +1470,15 @@ async def start_preview(
     ).all()
     if not branches:
         raise FineTuneError("该线程还没有分支记录")
-    branch = next((b for b in branches if b.system_id == system_id), None) if system_id else None
-    branch = branch or branches[0]
+    branch = next((b for b in branches if b.system_id == system_id), None)
+    if branch is None:
+        raise FineTuneError("请选择属于该线程的系统后再启动预览（system_id 无效）", 400)
     project = await db.get(System, branch.system_id)
     if not project:
         raise FineTuneError("系统不存在", 404)
+    previewable, unavailable = preview_capability(project)
+    if not previewable:
+        raise FineTuneError(unavailable or "该系统不支持前端预览", 409)
     group = await db.get(DevGroup, project.group_id)
     if not group or not group.gitlab_base_url or not group.gitlab_token_enc:
         raise FineTuneError("研发组未配置 GitLab，无法启动预览")
@@ -1486,7 +1512,8 @@ async def start_preview(
         )
         existing.token_hash = preview_token_hash(token)
         existing.token_enc = encrypt(get_settings().secret_key, token)
-        existing.last_active_at = utcnow()
+        if existing.status == "running":
+            existing.last_active_at = utcnow()
         await db.commit()
         return {
             **preview_to_out(existing, project.name),
@@ -1510,10 +1537,12 @@ async def start_preview(
     preview.status = "starting"
     preview.error = None
     preview.command = None
+    preview.log_tail = None
     preview.internal_port = None
     preview.token_hash = token_hash
     preview.token_enc = encrypt(get_settings().secret_key, token)
     preview.runner_id = node.id
+    # starting 超时兜底以 last_active_at 为起点（进度事件只刷新 updated_at，不会重置它）
     preview.last_active_at = utcnow()
     db.add(preview)
     await db.flush()
@@ -1633,8 +1662,11 @@ async def stop_preview_by_kind(
 
 
 async def preview_idle_sweep(db: AsyncSession) -> int:
-    """空闲超过 preview_idle_minutes 的预览自动停止（由调度器每分钟调用）。"""
-    cutoff = utcnow() - timedelta(minutes=get_settings().preview_idle_minutes)
+    """空闲预览自动停止 + 卡死 starting 超时兜底（由调度器每分钟调用）。"""
+    now = utcnow()
+    idle_cutoff = now - timedelta(minutes=get_settings().preview_idle_minutes)
+    starting_timeout_s = get_settings().preview_starting_timeout_s
+    starting_cutoff = now - timedelta(seconds=starting_timeout_s)
     rows = (
         await db.scalars(
             select(FineTunePreview).where(
@@ -1642,19 +1674,77 @@ async def preview_idle_sweep(db: AsyncSession) -> int:
             )
         )
     ).all()
-    stopped = 0
+    changed = 0
     for p in rows:
-        # starting 期间 runner_task 可能还没认领：只对 running 或 last_active 过期很久的 starting 停
         last = _as_utc(p.last_active_at) or _as_utc(p.updated_at) or _as_utc(p.created_at)
-        if last and last < cutoff:
+        if p.status == "starting":
+            # last_active_at 是启动时刻；进度事件只刷 updated_at，不会让卡死任务无限续命
+            started = _as_utc(p.last_active_at) or _as_utc(p.created_at)
+            if started and started < starting_cutoff:
+                await _fail_stale_starting_preview(db, p, starting_timeout_s)
+                changed += 1
+            continue
+        # running 空闲超时停止
+        if last and last < idle_cutoff:
             thread = await db.get(FineTuneThread, p.thread_id)
             if thread:
                 req = await db.get(Requirement, thread.requirement_id)
                 await stop_preview(db, req, thread, p, stop_runner=True)
-                stopped += 1
-    if stopped:
+                changed += 1
+    if changed:
         await db.commit()
-    return stopped
+    return changed
+
+
+async def _fail_stale_starting_preview(
+    db: AsyncSession, preview: FineTunePreview, timeout_s: int
+) -> None:
+    """starting 超时：落 failed + 可读 error，取消旧任务并补 stop 清理 runner 残留进程。"""
+    old_task = await db.get(RunnerTask, preview.runner_task_id) if preview.runner_task_id else None
+    if old_task and old_task.status in ("queued", "claimed", "running"):
+        old_task.status = "cancelled"
+        old_task.finished_at = utcnow()
+    preview.status = "failed"
+    preview.error = (
+        f"预览启动超时（超过 {timeout_s}s 仍停在 starting）："
+        "可能依赖安装或健康检查卡住，请查看日志后重试"
+    )
+    preview.internal_port = None
+    preview.token_hash = None
+    preview.token_enc = None
+    preview.updated_at = utcnow()
+    thread = await db.get(FineTuneThread, preview.thread_id)
+    req = await db.get(Requirement, thread.requirement_id) if thread else None
+    if preview.runner_id:
+        try:
+            stop_task = await enqueue(
+                db,
+                type="preview_stop",
+                payload={
+                    "preview_id": preview.id,
+                    "thread_id": preview.thread_id,
+                    "system_id": preview.system_id,
+                    "kind": preview.kind,
+                    "sticky_runner_id": preview.runner_id,
+                },
+                secrets=None,
+                requirement_id=req.id if req else None,
+                status="queued",
+                commit=False,
+            )
+            preview.runner_task_id = stop_task.id
+        except Exception:  # noqa: BLE001
+            log.warning("stale preview stop enqueue failed", exc_info=True)
+    if req is not None:
+        project = await db.get(System, preview.system_id)
+        _publish_ft(
+            req.id,
+            {
+                "type": "ft_preview",
+                "thread_id": preview.thread_id,
+                "preview": preview_to_out(preview, project.name if project else None),
+            },
+        )
 
 
 async def stop_all_previews_for_thread(
@@ -2049,6 +2139,37 @@ async def finalize_job_mr(
         return {"error": f"MR 创建/更新失败：{err}"}
 
 
+async def apply_preview_progress(db: AsyncSession, task: RunnerTask, events: list[dict]) -> None:
+    """runner 预览启动阶段进度（prepare/install/start）：刷新 command/log_tail 并推 SSE。"""
+    payload = task.payload or {}
+    preview_id = payload.get("preview_id")
+    preview = await db.get(FineTunePreview, int(preview_id)) if preview_id else None
+    if not preview or preview.status != "starting":
+        return
+    changed = False
+    for evt in events or []:
+        if not isinstance(evt, dict) or evt.get("kind") != "preview_progress":
+            continue
+        if evt.get("command"):
+            preview.command = str(evt["command"])
+        if "log_tail" in evt:
+            preview.log_tail = str(evt.get("log_tail") or "")
+        changed = True
+    if not changed:
+        return
+    preview.updated_at = utcnow()
+    project = await db.get(System, preview.system_id)
+    if task.requirement_id:
+        _publish_ft(
+            task.requirement_id,
+            {
+                "type": "ft_preview",
+                "thread_id": preview.thread_id,
+                "preview": preview_to_out(preview, project.name if project else None),
+            },
+        )
+
+
 async def finish_preview_task(
     db: AsyncSession, task: RunnerTask, *, status: str, data: dict, error: str | None = None
 ) -> None:
@@ -2057,8 +2178,11 @@ async def finish_preview_task(
     preview = await db.get(FineTunePreview, int(preview_id)) if preview_id else None
     if not preview:
         return
+    if preview.runner_task_id and preview.runner_task_id != task.id:
+        # 旧任务结果（已被超时清扫或新的启动/停止任务取代）不覆盖当前状态
+        return
     if task.status == "cancelled":
-        if task.type == "preview_start":
+        if task.type == "preview_start" and preview.status != "failed":
             preview.status = "stopped"
             await _enqueue_compensating_stop(db, preview, task)
         return
@@ -2083,11 +2207,12 @@ async def finish_preview_task(
             preview.token_hash = None
             preview.token_enc = None
     elif task.type == "preview_stop":
-        preview.status = "stopped"
+        if preview.status != "failed":
+            preview.status = "stopped"
+            preview.error = None
         preview.internal_port = None
         preview.token_hash = None
         preview.token_enc = None
-        preview.error = None
     project = await db.get(System, preview.system_id)
     if task.requirement_id:
         _publish_ft(

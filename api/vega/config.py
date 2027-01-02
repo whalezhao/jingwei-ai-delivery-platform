@@ -118,6 +118,10 @@ class Settings(BaseSettings):
     preview_idle_minutes: int = 15
     # 每 runner 并发预览进程上限（默认 3）
     preview_max_concurrent: int = 3
+    # 预览依赖安装超时（秒）；超时后落 failed + 可读 error，日志尾部留在 log_tail
+    preview_install_timeout_s: int = 300
+    # 预览 starting 总超时（秒）：兜底清扫卡死的启动任务，避免 UI 永久停在 starting
+    preview_starting_timeout_s: int = 600
 
 
 @lru_cache

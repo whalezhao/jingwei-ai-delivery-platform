@@ -121,3 +121,15 @@ export function formatTestSummary(ts: TestSummary | null | undefined): string {
   if (ts.ok === false) return `✗ ${cmd || "test"} (exit ${ts.exit_code ?? "?"})`;
   return cmd ? `· ${cmd}` : "";
 }
+
+/** 当前系统选择：优先沿用持久化且仍在线程分支里的 system_id，否则回退第一个系统。 */
+export function resolveActiveSystem(systemIds: number[], stored: unknown): number | null {
+  if (!systemIds.length) return null;
+  const n = typeof stored === "number" ? stored : Number(stored);
+  return Number.isFinite(n) && systemIds.includes(n) ? n : systemIds[0];
+}
+
+/** 预览 iframe 只在 preview 真正 running 且有 URL 时渲染；starting/failed 走状态面板。 */
+export function shouldShowPreviewFrame(status: string | null | undefined, url: string): boolean {
+  return status === "running" && !!url;
+}

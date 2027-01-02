@@ -237,7 +237,11 @@ async def post_events(
         await ft.append_events(db, task, body.events)
         await db.commit()
         return {"ok": True}
-    if task.type in ("preview_start", "preview_stop"):
+    if task.type == "preview_start":
+        await ft.apply_preview_progress(db, task, body.events)
+        await db.commit()
+        return {"ok": True}
+    if task.type == "preview_stop":
         return {"ok": True}
     # plan 直播帧带模式，SSE 据此只推给同模式的订阅者
     plan_mode = (task.payload or {}).get("mode", "plan")

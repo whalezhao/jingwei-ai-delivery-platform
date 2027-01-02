@@ -29,6 +29,8 @@ import { fmtTime } from "../lib/time";
 import {
   annotationChipLabel,
   formatTestSummary,
+  resolveActiveSystem,
+  shouldShowPreviewFrame,
   type FineTuneAnnotation,
 } from "./fineTuneModel";
 
@@ -44,6 +46,8 @@ interface BranchInfo {
   mr_state: string;
   last_sha?: string | null;
   strategy: string;
+  previewable?: boolean;
+  preview_unavailable_reason?: string | null;
 }
 
 interface PreviewInfo {
@@ -212,6 +216,7 @@ export default function FineTune({
   const canEdit = canWrite;
   const running = !!detail?.turns?.some((x) => x.role === "user" && x.status === "running");
   const branches = detail?.branches || [];
+  const systemStorageKey = `vega-ft-active-system-${reqId}`;
   const activePreview = useMemo(() => {
     const sys = activeSystemId ?? branches[0]?.system_id;
     return detail?.previews?.find((p) => p.system_id === sys && p.kind === "frontend") || null;
@@ -235,19 +240,22 @@ export default function FineTune({
         const d = await api<ThreadDetail>(`/api/requirements/${reqId}/fine-tune/threads/${tid}`);
         setDetail(d);
         const ids = d.branches.map((b) => b.system_id);
+        const stored = typeof window !== "undefined" ? window.localStorage.getItem(systemStorageKey) : null;
+        const nextActive = resolveActiveSystem(ids, stored);
+        setActiveSystemId((cur) => (cur && ids.includes(cur) ? cur : nextActive));
+        // 默认只调整当前所选系统，避免多系统需求误改其他系统；需要时仍可在输入区勾选更多系统
         setSelectedSystems((cur) => {
-          if (!cur.length) return ids;
+          if (!cur.length) return nextActive ? [nextActive] : ids;
           const kept = cur.filter((x) => ids.includes(x));
           return kept.length ? kept : ids;
         });
-        setActiveSystemId((cur) => (cur && ids.includes(cur) ? cur : (ids[0] ?? null)));
         return d;
       } catch (e: any) {
         setLoadErr(e?.message || t("common.loadFailed"));
         return null;
       }
     },
-    [reqId, t],
+    [reqId, t, systemStorageKey],
   );
 
   useEffect(() => {
@@ -332,6 +340,16 @@ export default function FineTune({
                   });
                 } else if (evt.type === "ft_preview") {
                   const pv = evt.preview as PreviewInfo;
+                  if (pv.status === "stopped" || pv.status === "failed") {
+                    const key = `${pv.system_id}:${pv.kind}`;
+                    setPreviewUrls((cur) => {
+                      if (!(key in cur)) return cur;
+                      const next = { ...cur };
+                      delete next[key];
+                      return next;
+                    });
+                    delete previewOriginsRef.current[key];
+                  }
                   setDetail((cur) => {
                     if (!cur) return cur;
                     const exists = cur.previews.some((p) => p.id === pv.id);
@@ -369,12 +387,75 @@ export default function FineTune({
 
   // 预览从 starting → running 后刷新 iframe，避免先加载到 403 停在原地
   const activePreviewStatus = activePreview?.status;
+  const previewUrl = activePreview ? previewUrls[`${activePreview.system_id}:${activePreview.kind}`] || "" : "";
+  const [previewReadyKey, setPreviewReadyKey] = useState("");
+  const frameKey = `${activePreview?.system_id ?? ""}:${activePreview?.kind ?? "frontend"}|${previewUrl}`;
   useEffect(() => {
-    if (activePreviewStatus === "running" && previewUrls[frontKey]) {
+    if (activePreviewStatus === "running" && previewUrl) {
       setIframeNonce((n) => n + 1);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activePreviewStatus]);
+
+  // 状态 running 后先探测网关端口已监听再渲染 iframe，避免 Gateway 轮询开端口前加载到连接拒绝错误页
+  useEffect(() => {
+    if (activePreviewStatus !== "running" || !previewUrl) {
+      setPreviewReadyKey("");
+      return;
+    }
+    let cancelled = false;
+    const ac = new AbortController();
+    const key = frameKey;
+    (async () => {
+      for (let i = 0; i < 40 && !cancelled; i++) {
+        try {
+          await fetch(previewUrl, {
+            mode: "no-cors",
+            credentials: "include",
+            cache: "no-store",
+            signal: ac.signal,
+          });
+          if (!cancelled) setPreviewReadyKey(key);
+          return;
+        } catch {
+          if (cancelled) return;
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      }
+      if (!cancelled) setPreviewReadyKey(key);
+    })();
+    return () => {
+      cancelled = true;
+      ac.abort();
+    };
+  }, [activePreviewStatus, previewUrl, frameKey]);
+
+  // 所选系统持久化：刷新/切换线程后仍停留在同一个系统
+  useEffect(() => {
+    if (activeSystemId && typeof window !== "undefined") {
+      window.localStorage.setItem(systemStorageKey, String(activeSystemId));
+    }
+  }, [activeSystemId, systemStorageKey]);
+
+  // starting 阶段计时，避免用户对着无反馈的页面干等
+  const previewStarting = activePreview?.status === "starting";
+  const [startingElapsed, setStartingElapsed] = useState(0);
+  useEffect(() => {
+    if (!previewStarting) {
+      setStartingElapsed(0);
+      return;
+    }
+    const startMs = activePreview?.last_active_at ? new Date(activePreview.last_active_at).getTime() : Date.now();
+    const tick = () => setStartingElapsed(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [previewStarting, activePreview?.last_active_at]);
+
+  const selectSystem = (sid: number) => {
+    setActiveSystemId(sid);
+    setSelectedSystems([sid]);
+  };
 
   // postMessage：接收预览 annotate.js 发来的批注（校验 iframe source 与预览 origin）
   useEffect(() => {
@@ -430,8 +511,8 @@ export default function FineTune({
       });
       setThreadId(d.id);
       setDetail(d);
-      setSelectedSystems(d.branches.map((b) => b.system_id));
       setActiveSystemId(d.branches[0]?.system_id ?? null);
+      setSelectedSystems(d.branches[0] ? [d.branches[0].system_id] : []);
       await reloadOverview();
       toast.success(t("fineTune.threadCreated"));
     } catch (e: any) {
@@ -479,7 +560,11 @@ export default function FineTune({
             return rest;
           }),
           attachment_ids: attachmentIds,
-          system_ids: selectedSystems.length ? selectedSystems : branches.map((b) => b.system_id),
+          system_ids: selectedSystems.length
+            ? selectedSystems
+            : sysId
+              ? [sysId]
+              : branches.map((b) => b.system_id),
         }),
       });
       if (!override) {
@@ -607,10 +692,17 @@ export default function FineTune({
   const sysId = activeSystemId ?? branches[0]?.system_id ?? null;
   const frontKey = sysId ? `${sysId}:frontend` : "";
   const frontUrl = frontKey ? previewUrls[frontKey] : "";
+  const activeBranch = branches.find((b) => b.system_id === sysId) || null;
   const activeSystemName =
-    branches.find((b) => b.system_id === sysId)?.system_name ||
+    activeBranch?.system_name ||
     detail?.previews?.find((p) => p.system_id === sysId)?.system_name ||
     "";
+  const previewable = activeBranch?.previewable !== false;
+  const previewUnavailableReason =
+    activeBranch?.preview_unavailable_reason || t("fineTune.previewNotAvailable");
+  const previewFrameReady = previewReadyKey === `${sysId ?? ""}:frontend|${frontUrl}`;
+  const showPreviewFrame = shouldShowPreviewFrame(activePreview?.status, frontUrl) && previewFrameReady;
+  const previewOpening = activePreview?.status === "running" && !!frontUrl && !previewFrameReady;
   const previewConfigHint = t("fineTune.configHint");
 
   return (
@@ -705,6 +797,25 @@ export default function FineTune({
           ) : (
             <>
               <div className="flex flex-wrap items-center gap-2 border-b border-border/60 px-4 py-2 text-xs text-muted-foreground">
+                {branches.length > 0 && (
+                  <label className="inline-flex items-center gap-1.5" data-testid="thread-system-picker">
+                    <span>{t("fineTune.currentSystem")}</span>
+                    <select
+                      aria-label={t("fineTune.systemSelector")}
+                      data-testid="system-selector"
+                      className="rounded-lg border border-border bg-card px-2 py-0.5 text-xs text-foreground"
+                      value={sysId ?? ""}
+                      onChange={(e) => selectSystem(Number(e.target.value))}
+                    >
+                      {branches.map((b) => (
+                        <option key={b.system_id} value={b.system_id}>
+                          {(b.system_name || `#${b.system_id}`) +
+                            (b.previewable === false ? ` · ${t("fineTune.previewNotAvailable")}` : "")}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 {branches.map((b) => (
                   <span
                     key={b.system_id}
@@ -714,7 +825,7 @@ export default function FineTune({
                         : "border-border bg-card"
                     }`}
                   >
-                    <button type="button" onClick={() => setActiveSystemId(b.system_id)}>
+                    <button type="button" onClick={() => selectSystem(b.system_id)}>
                       {b.system_name || `#${b.system_id}`}
                     </button>
                     <span className="mono">{b.strategy === "reuse_open" ? b.branch.split("/").slice(-1)[0] || b.branch : b.branch.split("/").slice(-1)[0]}</span>
@@ -727,7 +838,7 @@ export default function FineTune({
                 ))}
                 {detail.branches[0] && (
                   <span className="ml-auto">
-                    {t("fineTune.baseBranch")}：<span className="mono">{branches.find((b) => b.system_id === sysId)?.base_branch}</span>
+                    {t("fineTune.baseBranch")}：<span className="mono">{activeBranch?.base_branch}</span>
                   </span>
                 )}
               </div>
@@ -1034,7 +1145,7 @@ export default function FineTune({
                 <Badge tone={PREVIEW_TONE[activePreview.status] || "neutral"}>{activePreview.status}</Badge>
               )}
               <div className="ml-auto flex items-center gap-1.5">
-                {previewUrls[frontKey] && (
+                {showPreviewFrame && (
                   <Button
                     size="sm"
                     variant="outline"
@@ -1046,7 +1157,14 @@ export default function FineTune({
                   </Button>
                 )}
                 {canEdit && detail?.status === "active" && (
-                  activePreview && activePreview.status === "running" ? (
+                  !previewable ? (
+                    <span
+                      className="text-[0.6875rem] text-muted-foreground"
+                      data-testid="preview-unavailable"
+                    >
+                      {previewUnavailableReason}
+                    </span>
+                  ) : activePreview && activePreview.status === "running" ? (
                     <>
                       {!previewUrls[frontKey] && (
                         <Button
@@ -1064,6 +1182,7 @@ export default function FineTune({
                         size="sm"
                         variant="outline"
                         className="rounded-lg"
+                        data-testid="stop-preview"
                         disabled={previewBusy === "frontend"}
                         onClick={() => void stopPreview("frontend")}
                       >
@@ -1071,6 +1190,22 @@ export default function FineTune({
                         {t("fineTune.stopPreview")}
                       </Button>
                     </>
+                  ) : activePreview && activePreview.status === "starting" ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="rounded-lg"
+                      data-testid="cancel-preview"
+                      disabled={previewBusy === "frontend"}
+                      onClick={() => void stopPreview("frontend")}
+                    >
+                      {previewBusy === "frontend" ? (
+                        <LoaderCircle size={13} className="animate-spin" />
+                      ) : (
+                        <Square size={13} />
+                      )}
+                      {t("fineTune.cancelStarting")}
+                    </Button>
                   ) : (
                     <Button
                       size="sm"
@@ -1084,14 +1219,16 @@ export default function FineTune({
                       ) : (
                         <Play size={13} />
                       )}
-                      {t("fineTune.startPreview")}
+                      {activePreview?.status === "failed"
+                        ? t("fineTune.retryPreview")
+                        : t("fineTune.startPreview")}
                     </Button>
                   )
                 )}
               </div>
             </div>
             <div className="relative bg-muted/20" style={{ minHeight: 320 }}>
-              {frontUrl ? (
+              {showPreviewFrame ? (
                 <iframe
                   key={`${frontKey}-${iframeNonce}`}
                   ref={iframeRef}
@@ -1101,13 +1238,28 @@ export default function FineTune({
                   className="h-[420px] w-full border-0 bg-white"
                   sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
                 />
+              ) : previewOpening ? (
+                <div
+                  className="flex h-[320px] flex-col items-center justify-center gap-2 text-xs text-muted-foreground"
+                  data-testid="preview-opening"
+                >
+                  <LoaderCircle size={18} className="animate-spin" />
+                  <div>{t("fineTune.previewOpening")}</div>
+                </div>
               ) : activePreview?.status === "failed" ? (
                 <div className="p-4 text-xs text-danger" data-testid="preview-failed">
                   <div className="mb-1 flex items-center gap-1.5 font-medium">
                     <XCircle size={14} />
                     {t("fineTune.previewFailed")}
                   </div>
-                  <div className="whitespace-pre-wrap">{activePreview.error || t("fineTune.previewFailedHint")}</div>
+                  <div className="whitespace-pre-wrap" data-testid="preview-error">
+                    {activePreview.error || t("fineTune.previewFailedHint")}
+                  </div>
+                  {activePreview.command && (
+                    <div className="mt-1 break-all text-muted-foreground" data-testid="preview-failed-command">
+                      {t("fineTune.currentStep")}：<span className="mono">{activePreview.command}</span>
+                    </div>
+                  )}
                   {activePreview.log_tail && (
                     <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-[0.6875rem]">
                       {activePreview.log_tail}
@@ -1116,19 +1268,59 @@ export default function FineTune({
                   <div className="mt-2 text-muted-foreground">{previewConfigHint}</div>
                 </div>
               ) : activePreview?.status === "starting" ? (
-                <div className="flex h-[320px] flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
+                <div
+                  className="flex h-[320px] flex-col items-center justify-center gap-2 p-4 text-xs text-muted-foreground"
+                  data-testid="preview-starting"
+                >
                   <LoaderCircle size={18} className="animate-spin" />
-                  {t("fineTune.previewStarting")}
+                  <div>{t("fineTune.previewStarting")}</div>
+                  {activePreview.command && (
+                    <div
+                      className="max-w-full break-all text-center"
+                      data-testid="preview-starting-step"
+                    >
+                      {t("fineTune.currentStep")}：<span className="mono">{activePreview.command}</span>
+                    </div>
+                  )}
+                  <div data-testid="preview-starting-elapsed">
+                    {t("fineTune.previewStartingElapsed", { s: startingElapsed })}
+                  </div>
+                  {activePreview.log_tail && (
+                    <pre
+                      className="max-h-32 w-full overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-[0.6875rem]"
+                      data-testid="preview-starting-log"
+                    >
+                      {activePreview.log_tail}
+                    </pre>
+                  )}
+                  {canEdit && detail?.status === "active" && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="mt-1 rounded-lg"
+                      disabled={previewBusy === "frontend"}
+                      onClick={() => void stopPreview("frontend")}
+                    >
+                      <Square size={12} />
+                      {t("fineTune.cancelStarting")}
+                    </Button>
+                  )}
                 </div>
               ) : (
                 <div className="flex h-[320px] flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
                   <Monitor size={24} />
-                  <div>{t("fineTune.previewNotStarted")}</div>
-                  <div>{previewConfigHint}</div>
+                  {previewable ? (
+                    <>
+                      <div>{t("fineTune.previewNotStarted")}</div>
+                      <div>{previewConfigHint}</div>
+                    </>
+                  ) : (
+                    <div data-testid="preview-unavailable-hint">{previewUnavailableReason}</div>
+                  )}
                 </div>
               )}
             </div>
-            {frontUrl && (
+            {showPreviewFrame && (
               <div className="border-t border-border px-3 py-2 text-[0.6875rem] text-muted-foreground">
                 {t("fineTune.previewBlankHint")}
               </div>

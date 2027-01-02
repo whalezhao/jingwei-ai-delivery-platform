@@ -1,0 +1,115 @@
+[05:10:02] console.error: Failed to load resource: net::ERR_CONNECTION_REFUSED
+[05:10:03] system selector options: ["fe-cisdigital-cap-audit-center","app-cisdigital-cap-audit-center · 不可预览"]
+[05:10:03] backend system disabled with reason: 该系统未配置前端预览（preview_config.frontend），不支持启动预览
+[05:10:04] console.error: Failed to load resource: net::ERR_CONNECTION_REFUSED
+[05:10:04] starting state captured: step="" elapsed="" cancelBtn=0
+[05:10:04] starting state not captured (may already be running): Error: starting state has no cancel button
+[05:10:04] preview iframe visible (running)
+[05:10:06] preview real page loaded; body=""
+[05:10:07] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=0ce8edaa:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=0ce8edaa:47:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=0ce8edaa:135:30)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/src/locales/index.ts:22:24)
+    at render (http://127.0.0.1:18100/micro/audit-center/src/main.ts:49:5)
+[05:10:07] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=0ce8edaa:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=0ce8edaa:48:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=0ce8edaa:135:30)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/src/locales/index.ts:22:24)
+    at render (http://127.0.0.1:18100/micro/audit-center/src/main.ts:49:5)
+[05:10:07] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=0ce8edaa:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=0ce8edaa:47:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=0ce8edaa:135:30)
+    at changeElementPlusLang (http://127.0.0.1:18100/micro/audit-center/src/locales/ElementPlusCisdi.ts:11:24)
+    at render (http://127.0.0.1:18100/micro/audit-center/src/main.ts:50:5)
+[05:10:07] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=0ce8edaa:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=0ce8edaa:48:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=0ce8edaa:135:30)
+    at changeElementPlusLang (http://127.0.0.1:18100/micro/audit-center/src/locales/ElementPlusCisdi.ts:11:24)
+    at render (http://127.0.0.1:18100/micro/audit-center/src/main.ts:50:5)
+[05:10:07] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=0ce8edaa:2594:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=0ce8edaa:2606:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=0ce8edaa:2687:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=0ce8edaa:2796:26
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=0ce8edaa:2753:61
+    at new Promise (<anonymous>)
+    at __async (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=0ce8edaa:2737:10)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=0ce8edaa:2789:10)
+[05:10:07] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=0ce8edaa:2594:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=0ce8edaa:2607:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=0ce8edaa:2687:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=0ce8edaa:2796:26
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=0ce8edaa:2753:61
+    at new Promise (<anonymous>)
+    at __async (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=0ce8edaa:2737:10)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-ZEXNDSAH.js?v=0ce8edaa:2789:10)
+[05:10:07] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=0ce8edaa:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=0ce8edaa:47:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=0ce8edaa:135:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=0ce8edaa:95:25
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=0ce8edaa:21:25
+    at new Promise (<anonymous>)
+    at i (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=0ce8edaa:7:22)
+    at Y (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=0ce8edaa:88:10)
+[05:10:07] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=0ce8edaa:35:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=0ce8edaa:48:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-IWGGMBCB.js?v=0ce8edaa:135:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=0ce8edaa:95:25
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=0ce8edaa:21:25
+    at new Promise (<anonymous>)
+    at i (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=0ce8edaa:7:22)
+    at Y (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-7M3INMFF.js?v=0ce8edaa:88:10)
+[05:10:07] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=0ce8edaa:2594:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=0ce8edaa:2606:30)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=0ce8edaa:2687:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=0ce8edaa:139:26
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=0ce8edaa:24:61
+    at new Promise (<anonymous>)
+    at __async (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=0ce8edaa:8:10)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=0ce8edaa:132:10)
+[05:10:07] console.error: Parse data error:  SyntaxError: Unexpected end of JSON input
+    at JSON.parse (<anonymous>)
+    at tryParseJSONString (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=0ce8edaa:2594:23)
+    at getLangDataCache (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=0ce8edaa:2607:25)
+    at getBatchLangModuleData (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-5RCE6J33.js?v=0ce8edaa:2687:30)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=0ce8edaa:139:26
+    at Generator.next (<anonymous>)
+    at http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=0ce8edaa:24:61
+    at new Promise (<anonymous>)
+    at __async (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=0ce8edaa:8:10)
+    at changeLang (http://127.0.0.1:18100/micro/audit-center/node_modules/.vite/deps/chunk-TSUF2OJ4.js?v=0ce8edaa:132:10)
+[05:10:10] annotation chips in parent page: "「重置」 · E2E 批注：这个区域需要调整"
+[05:10:11] console.error: Failed to load resource: net::ERR_CONNECTION_REFUSED
+[05:10:11] system selection persisted across reload: before=1 after=1
+[05:10:12] re-opened running preview after reload
+[05:10:12] preview stopped from UI
+[05:10:13] console.error: Failed to load resource: net::ERR_CONNECTION_REFUSED
+[05:10:17] console.error: Failed to load resource: the server responded with a status of 502 (Bad Gateway)
+[05:10:17] preview restarted from UI
+[05:10:18] console.error: Failed to load resource: net::ERR_CONNECTION_REFUSED
+[05:10:20] failure panel shown: error="依赖安装失败（exit 3）：python3 -c \"import sys; print('INSTALL_BOOM_FOR_E2E: fake registry 403'); sys.exit(3)\""
+[05:10:20] API persisted failed preview: status=failed error="依赖安装失败（exit 3）：python3 -c \"import sys; print('INSTALL_BOOM_FOR_E2E: fake registry 403'); sys.exit(3)\""
+[05:10:21] retry from failed preview worked (failed again with readable error)
+[05:10:21] BROWSER E2E PASSED (sawStarting=true)

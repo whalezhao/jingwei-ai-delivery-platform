@@ -21,7 +21,7 @@ import posixpath
 import time
 from pathlib import Path
 from typing import Awaitable, Callable
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
 import uvicorn
@@ -154,9 +154,23 @@ async def _db_resolve(public_port: int, token: str) -> PreviewTarget | None:
 
 
 def _strip_token_query(query: str) -> str:
-    pairs = parse_qsl(query, keep_blank_values=True)
-    kept = [(k, v) for k, v in pairs if k != TOKEN_QUERY]
-    return urlencode(kept)
+    """只摘掉 token 参数，保留原始 query 编码与无值参数。
+
+    不能 parse_qsl + urlencode 重组：Vite 的 SFC 样式请求形如
+    `?vue&type=style&lang.css`，重编码会变成 `vue=&...&lang.css=`，破坏
+    Vite 的 CSS 请求识别，返回 CSS 原文当 JS 执行导致白屏。
+    """
+    if not query:
+        return ""
+    kept: list[str] = []
+    for part in query.split("&"):
+        if not part:
+            continue
+        key = part.split("=", 1)[0]
+        if key == TOKEN_QUERY:
+            continue
+        kept.append(part)
+    return "&".join(kept)
 
 
 def _injection_script(target: PreviewTarget) -> str:
