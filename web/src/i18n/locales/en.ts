@@ -2560,6 +2560,12 @@ export const en = {
     previewConfigHint: "Auto-detects package.json dev/start/serve and common ports; configure preview_config in System settings to override",
     configHint: "If auto-detection or startup fails, set frontend cmd/port/health_path in System settings → Manual adjustment preview config; if the preview is blank or asks for login (e.g. /biz-gateway 302 invalid token), set headers/cookies under frontend and restart the preview.",
     previewBlankHint: "Preview blank or asking for login? Set headers/cookies login state (e.g. Authorization / X-Token) under frontend in System settings → Manual adjustment preview config, then restart the preview.",
+    currentPage: "Current page",
+    previewBack: "Back",
+    routeInputPlaceholder: "Page path, e.g. #/list or /list",
+    go: "Go",
+    referenceCurrentPage: "Reference current page",
+    routeInvalid: "Invalid page path",
   },
   login: {
     title: "Sign in",

@@ -781,6 +781,13 @@ def _format_annotation(index: int, ann: dict) -> str:
             ("log_excerpt", ann.get("log_excerpt")),
             ("note", ann.get("note")),
         ]
+    elif kind == "page":
+        fields = [
+            ("类型", "页面引用"),
+            ("route", ann.get("route")),
+            ("url", ann.get("url")),
+            ("note", ann.get("note")),
+        ]
     else:
         fields = [
             ("类型", "页面元素标注"),
@@ -850,7 +857,7 @@ def build_fine_tune_prompt(
 ## 本轮用户说明
 {content or "（见批注）"}
 
-## 本轮标注上下文（页面元素 / 接口期望 vs 实际）
+## 本轮标注上下文（页面元素 / 页面引用 / 接口期望 vs 实际）
 {ann_text or "（无标注）"}
 
 ## 本轮附件
@@ -861,7 +868,7 @@ def build_fine_tune_prompt(
 
 ## 要求
 1. 这是人工调整不是重做：只改与上述说明/标注直接相关的文件，保持最小改动，不要重构无关代码。
-2. 元素标注请结合 route/selector/text/outer_html 定位源码组件；接口标注请核对后端实现与期望差异，并补充/更新相关测试。
+2. 元素标注请结合 route/selector/text/outer_html 定位源码组件；页面引用表示用户当前所指页面，请结合 route/url 定位对应路由与页面；接口标注请核对后端实现与期望差异，并补充/更新相关测试。
 3. 改完请运行相关测试/构建（或 preview_config.test_cmd），确认通过。
 4. 完成后 git commit 提交所有改动（遵守上面的 Git 门禁）；不要 push，平台会推送并更新/创建 Draft MR。
 """

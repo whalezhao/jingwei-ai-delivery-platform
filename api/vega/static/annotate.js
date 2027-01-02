@@ -23,6 +23,43 @@
   var toolbarCountEl = null;
   var pendingListEl = null;
   var sendBtn = null;
+  var STORE_KEY = "vega-annotate-pending:" + String(CFG.thread_id || "") + ":" + String(CFG.system_id || "");
+
+  // hash 路由的页面在 #/xxx；history 路由在 pathname + search
+  function currentRoute() {
+    var hash = window.location.hash || "";
+    if (hash === "#/" || hash === "#") return "/";
+    if (hash.indexOf("#/") === 0) return hash;
+    return window.location.pathname + window.location.search;
+  }
+
+  function loadPending() {
+    try {
+      var raw = window.sessionStorage.getItem(STORE_KEY);
+      var arr = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(arr)) pending = arr;
+    } catch (e) {
+      pending = [];
+    }
+  }
+
+  function savePending() {
+    try {
+      if (!pending.length) window.sessionStorage.removeItem(STORE_KEY);
+      else window.sessionStorage.setItem(STORE_KEY, JSON.stringify(pending));
+    } catch (e) {
+      // sessionStorage 配额不足时降级为不带截图，避免整条批注丢失
+      try {
+        window.sessionStorage.setItem(STORE_KEY, JSON.stringify(pending.map(function (a) {
+          var c = Object.assign({}, a);
+          delete c.screenshot_data;
+          return c;
+        })));
+      } catch (e2) {
+        /* 内存态继续可用 */
+      }
+    }
+  }
 
   function h(tag, attrs, children) {
     var el = document.createElement(tag);
@@ -102,7 +139,7 @@
     if (html.length > 5000) html = html.slice(0, 5000) + "…";
     return {
       kind: "element",
-      route: window.location.pathname,
+      route: currentRoute(),
       url: window.location.href,
       selector: cssPath(el),
       xpath: xpathOf(el),
@@ -186,13 +223,14 @@
             borderBottom: "1px solid #e5e7eb", fontSize: "12px", color: "#111827",
           },
         }, [
-          h("span", { style: { flex: "1", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, text: (a.selector || a.tag || "元素") + (a.note ? " · " + a.note : "") }),
+          h("span", { style: { flex: "1", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, text: (a.route ? a.route + " · " : "") + (a.selector || a.tag || "元素") + (a.note ? " · " + a.note : "") }),
           h("button", {
             style: { border: "none", background: "transparent", color: "#dc2626", cursor: "pointer", fontSize: "12px" },
             text: "删除",
             onclick: function (e) {
               e.stopPropagation();
               pending.splice(i, 1);
+              savePending();
               refreshToolbar();
             },
           }),
@@ -244,10 +282,13 @@
           }
         }
         pending.push(item);
+        savePending();
         refreshToolbar();
         panelEl.style.display = "none";
         currentEl = null;
-        setSelecting(false);
+        hovered = null;
+        drawBox(null);
+        // 保持选择模式：连续点选下一个元素，无需重新点「选择元素」
       },
     });
     var closeBtn = h("button", {
@@ -275,12 +316,23 @@
     panelEl.appendChild(h("div", { style: { display: "flex", alignItems: "center", gap: "8px" } }, [addBtn, closeBtn, statusText]));
 
     var r = el.getBoundingClientRect();
-    var left = Math.min(Math.max(8, r.left), Math.max(8, window.innerWidth - 340));
+    panelEl.style.maxHeight = "";
+    panelEl.style.overflowY = "";
+    panelEl.style.left = "8px";
+    panelEl.style.top = "8px";
+    panelEl.style.display = "block";
+    var maxH = Math.max(80, window.innerHeight - 16);
+    if (panelEl.offsetHeight > maxH) {
+      panelEl.style.maxHeight = maxH + "px";
+      panelEl.style.overflowY = "auto";
+    }
+    var ph = panelEl.offsetHeight;
+    var left = Math.max(8, Math.min(r.left, window.innerWidth - panelEl.offsetWidth - 8));
     var top = r.bottom + 8;
-    if (top + 190 > window.innerHeight) top = Math.max(8, r.top - 200);
+    if (top + ph > window.innerHeight - 8) top = r.top - ph - 8;
+    if (top < 8) top = Math.max(8, window.innerHeight - ph - 8);
     panelEl.style.left = left + "px";
     panelEl.style.top = top + "px";
-    panelEl.style.display = "block";
     setTimeout(function () { noteInput.focus(); }, 0);
   }
 
@@ -323,6 +375,8 @@
       type: "annotations",
       thread_id: CFG.thread_id,
       system_id: CFG.system_id,
+      route: currentRoute(),
+      url: window.location.href,
       annotations: pending.slice(),
     };
     if (window.parent && window.parent !== window) {
@@ -331,7 +385,80 @@
       window.opener.postMessage(msg, WEB_ORIGIN);
     }
     pending = [];
+    savePending();
     refreshToolbar();
+  }
+
+  function postRoute() {
+    if (!WEB_ORIGIN) return;
+    var target = window.parent && window.parent !== window ? window.parent : window.opener;
+    if (!target) return;
+    target.postMessage(
+      {
+        source: "vega-fine-tune",
+        type: "route",
+        thread_id: CFG.thread_id,
+        system_id: CFG.system_id,
+        route: currentRoute(),
+        url: window.location.href,
+      },
+      WEB_ORIGIN,
+    );
+  }
+
+  function onRouteChange() {
+    if (panelEl) panelEl.style.display = "none";
+    currentEl = null;
+    hovered = null;
+    drawBox(null);
+    postRoute();
+  }
+
+  function navigateTo(route) {
+    if (typeof route !== "string") return;
+    var r = route.trim();
+    if (!r || /[\\\s]/.test(r)) return;
+    if (r === "/") {
+      window.location.hash = "#/";
+    } else if (r.indexOf("#/") === 0) {
+      window.location.hash = r;
+    } else if (r.charAt(0) === "/" && r.charAt(1) !== "/") {
+      window.location.assign(r);
+    }
+  }
+
+  function listenForParent() {
+    window.addEventListener("message", function (ev) {
+      if (window.parent === window || ev.source !== window.parent) return;
+      if (WEB_ORIGIN && ev.origin !== WEB_ORIGIN) return;
+      var d = ev.data;
+      if (!d || d.source !== "vega-fine-tune") return;
+      if (CFG.thread_id != null && d.thread_id != null && String(d.thread_id) !== String(CFG.thread_id)) return;
+      if (d.type === "route-request") {
+        postRoute();
+      } else if (d.type === "navigate") {
+        navigateTo(d.route);
+      } else if (d.type === "back") {
+        window.history.back();
+      }
+    });
+  }
+
+  function hookHistory() {
+    ["pushState", "replaceState"].forEach(function (name) {
+      var orig = window.history[name];
+      if (typeof orig !== "function" || orig.__vegaWrapped) return;
+      var wrapped = function () {
+        var ret = orig.apply(this, arguments);
+        setTimeout(onRouteChange, 0);
+        return ret;
+      };
+      wrapped.__vegaWrapped = true;
+      window.history[name] = wrapped;
+    });
+    window.addEventListener("popstate", onRouteChange);
+    window.addEventListener("hashchange", onRouteChange);
+    window.addEventListener("load", onRouteChange);
   }
 
   function buildUi() {
@@ -395,7 +522,11 @@
   }
 
   function boot() {
+    loadPending();
     buildUi();
+    listenForParent();
+    hookHistory();
+    postRoute();
     document.addEventListener("mousemove", onMove, true);
     document.addEventListener("click", onClick, true);
     document.addEventListener("keydown", function (e) {

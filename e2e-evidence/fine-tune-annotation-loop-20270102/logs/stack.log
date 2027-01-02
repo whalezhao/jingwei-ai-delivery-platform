@@ -1,0 +1,7 @@
+[14:33:37] tmp dir: /var/folders/_j/kz0dttrx729bd9v9bvgn_rdh0000gn/T/vega-ft-two-e2e-wz1py5qo
+[14:33:38] seeded multi-system thread=1 fe.previewable=True be.previewable=False reason='该系统未配置前端预览（preview_config.frontend），不支持启动预览'
+[14:33:38] stack ready; runtime=/tmp/vega-ft-annotation-runtime.json; waiting for browser e2e...
+[14:33:41] runner claimed task id=1 type=preview_start
+[14:34:02] runner claimed task id=2 type=fine_tune_turn
+[14:34:02] captured fine_tune_turn prompt task=2 chars=3664
+[14:34:02] fine_tune_turn stub result task=2 -> HTTP 200

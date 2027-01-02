@@ -32,16 +32,55 @@ export type TestSummary = {
   output_tail?: string;
 };
 
-/** 批注芯片上的一句话：元素取 tag/文本/selector，接口取 method + path。 */
+/** 批注所属页面 route：优先 annotation.route，其次从 url 还原（hash 路由取 #/...）。 */
+export function annotationRoute(a: FineTuneAnnotation): string {
+  if (a.route) return a.route;
+  const url = a.url || "";
+  if (!url) return "";
+  try {
+    const u = new URL(url);
+    if (u.hash === "#/" || u.hash === "#") return "/";
+    if (u.hash.startsWith("#/")) return u.hash;
+    return u.pathname + u.search;
+  } catch {
+    return "";
+  }
+}
+
+/** 把用户输入的路径/URL 归一成可发给预览页的相对 route；非法返回 null。 */
+export function normalizeRouteInput(raw: string): string | null {
+  const s = (raw || "").trim();
+  if (!s) return null;
+  if (s === "/") return "/";
+  if (s.startsWith("#/")) return /[\\\s]/.test(s) ? null : s;
+  if (s.startsWith("/")) return s.startsWith("//") || /[\\\s]/.test(s) ? null : s;
+  try {
+    const u = new URL(s);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+    if (u.hash === "#/" || u.hash === "#") return "/";
+    if (u.hash.startsWith("#/")) return u.hash;
+    return u.pathname + u.search;
+  } catch {
+    return null;
+  }
+}
+
+/** 批注芯片上的一句话：页引用取 route，元素取 tag/文本/selector，接口取 method + path；带页面时前缀 route。 */
 export function annotationChipLabel(a: FineTuneAnnotation): string {
+  const route = annotationRoute(a);
+  const note = (a.note || "").trim();
+  if (a.kind === "page") {
+    const base = `页面 ${route || a.url || ""}`.trim();
+    return note ? `${base} · ${note.slice(0, 24)}` : base;
+  }
   if (a.kind === "api" || a.method || a.path) {
     const m = (a.method || "GET").toUpperCase();
     const path = a.path || "";
     return `${m} ${path}`.trim();
   }
   const what = a.text ? `「${a.text.slice(0, 18)}」` : a.tag || a.selector || "元素";
-  const note = (a.note || "").trim();
-  return note ? `${what} · ${note.slice(0, 24)}` : what;
+  const base = note ? `${what} · ${note.slice(0, 24)}` : what;
+  return route ? `${route} · ${base}` : base;
 }
 
 export type PreviewConfigParse =

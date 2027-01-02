@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
+  ArrowLeft,
   CheckCircle2,
   CircleStop,
   Code2,
@@ -28,7 +29,9 @@ import { toast } from "../ui/toast";
 import { fmtTime } from "../lib/time";
 import {
   annotationChipLabel,
+  annotationRoute,
   formatTestSummary,
+  normalizeRouteInput,
   resolveActiveSystem,
   shouldShowPreviewFrame,
   type FineTuneAnnotation,
@@ -212,6 +215,11 @@ export default function FineTune({
   const [iframeNonce, setIframeNonce] = useState(0);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const previewOriginsRef = useRef<Record<string, string>>({});
+  const [currentRoute, setCurrentRoute] = useState("");
+  const [currentPageUrl, setCurrentPageUrl] = useState("");
+  const [routeInput, setRouteInput] = useState("");
+  const pendingNavRef = useRef<string | null>(null);
+  const [annThreadId, setAnnThreadId] = useState<number | null>(null);
 
   const canEdit = canWrite;
   const running = !!detail?.turns?.some((x) => x.role === "user" && x.status === "running");
@@ -457,17 +465,69 @@ export default function FineTune({
     setSelectedSystems([sid]);
   };
 
+  // 待发送批注草稿按会话持久化：父页面刷新/切页不丢已加入的批注
+  useEffect(() => {
+    if (!threadId) {
+      setAnnThreadId(null);
+      return;
+    }
+    let restored: FineTuneAnnotation[] = [];
+    try {
+      const raw = window.sessionStorage.getItem(`vega-ft-draft-annotations-${threadId}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(parsed)) restored = parsed;
+    } catch {
+      restored = [];
+    }
+    setAnnotations(restored);
+    setAnnThreadId(threadId);
+  }, [threadId]);
+
+  useEffect(() => {
+    if (!threadId || annThreadId !== threadId) return;
+    try {
+      const key = `vega-ft-draft-annotations-${threadId}`;
+      if (annotations.length) window.sessionStorage.setItem(key, JSON.stringify(annotations));
+      else window.sessionStorage.removeItem(key);
+    } catch {
+      // sessionStorage 不可用时草稿仅保留在内存
+    }
+  }, [threadId, annThreadId, annotations]);
+
+  // 切换会话/系统时清掉旧预览页路由状态
+  useEffect(() => {
+    setCurrentRoute("");
+    setCurrentPageUrl("");
+    setRouteInput("");
+    pendingNavRef.current = null;
+  }, [threadId, activeSystemId]);
+
   // postMessage：接收预览 annotate.js 发来的批注（校验 iframe source 与预览 origin）
   useEffect(() => {
     const onMessage = async (ev: MessageEvent) => {
       const data = ev.data;
-      if (!data || data.source !== "vega-fine-tune" || data.type !== "annotations") return;
+      if (!data || data.source !== "vega-fine-tune") return;
       if (!threadId) return;
       const frame = iframeRef.current;
       // 校验来源：必须是当前预览 iframe 的窗口且 origin 匹配已知预览 URL
       const allowedOrigins = Object.values(previewOriginsRef.current);
       if (frame && ev.source !== frame.contentWindow) return;
       if (!allowedOrigins.length || !allowedOrigins.includes(ev.origin)) return;
+      if (data.thread_id != null && Number(data.thread_id) !== threadId) return;
+      if (data.type === "route") {
+        if (typeof data.route === "string" && data.route) {
+          setCurrentRoute(data.route);
+          setRouteInput(data.route);
+        }
+        if (typeof data.url === "string") setCurrentPageUrl(data.url);
+        return;
+      }
+      if (data.type !== "annotations") return;
+      if (typeof data.route === "string" && data.route) {
+        setCurrentRoute(data.route);
+        setRouteInput(data.route);
+      }
+      if (typeof data.url === "string") setCurrentPageUrl(data.url);
       const list: FineTuneAnnotation[] = Array.isArray(data.annotations) ? data.annotations : [];
       if (!list.length) return;
       const added: FineTuneAnnotation[] = [];
@@ -656,6 +716,10 @@ export default function FineTune({
         return next;
       });
       delete previewOriginsRef.current[`${sys}:${kind}`];
+      setCurrentRoute("");
+      setCurrentPageUrl("");
+      setRouteInput("");
+      pendingNavRef.current = null;
       await loadDetail(detail.id);
     } catch (e: any) {
       toast.error(e?.message || t("fineTune.previewStopFailed"));
@@ -704,6 +768,43 @@ export default function FineTune({
   const showPreviewFrame = shouldShowPreviewFrame(activePreview?.status, frontUrl) && previewFrameReady;
   const previewOpening = activePreview?.status === "running" && !!frontUrl && !previewFrameReady;
   const previewConfigHint = t("fineTune.configHint");
+
+  const postToPreview = (payload: Record<string, unknown>): boolean => {
+    const frame = iframeRef.current;
+    if (!frame?.contentWindow || !frontUrl) return false;
+    frame.contentWindow.postMessage(
+      { source: "vega-fine-tune", thread_id: threadId, ...payload },
+      originOf(frontUrl),
+    );
+    return true;
+  };
+
+  const navigatePreview = (rawRoute: string) => {
+    const route = normalizeRouteInput(rawRoute);
+    if (!route) {
+      toast.warning(t("fineTune.routeInvalid"));
+      return;
+    }
+    if (postToPreview({ type: "navigate", route })) {
+      setCurrentRoute(route);
+      setRouteInput(route);
+    } else {
+      pendingNavRef.current = route;
+    }
+  };
+
+  const goBackPreview = () => {
+    postToPreview({ type: "back" });
+  };
+
+  const addCurrentPageReference = () => {
+    if (!currentRoute) return;
+    setAnnotations((cur) =>
+      cur.some((a) => a.kind === "page" && annotationRoute(a) === currentRoute)
+        ? cur
+        : [...cur, { kind: "page", route: currentRoute, url: currentPageUrl, note: "" }],
+    );
+  };
 
   return (
     <div className="rc-main-body" data-testid="fine-tune-page">
@@ -877,16 +978,35 @@ export default function FineTune({
                       )}
                       {!!turn.annotations?.length && (
                         <div className="mt-2 flex flex-wrap gap-1.5">
-                          {turn.annotations.map((a, i) => (
-                            <span
-                              key={i}
-                              title={a.note || ""}
-                              className="inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[0.6875rem]"
-                            >
-                              {a.kind === "api" ? <Code2 size={11} /> : <Monitor size={11} />}
-                              <span className="truncate">{annotationChipLabel(a)}</span>
-                            </span>
-                          ))}
+                          {turn.annotations.map((a, i) => {
+                            const route = annotationRoute(a);
+                            const label = (
+                              <>
+                                {a.kind === "api" ? <Code2 size={11} /> : <Monitor size={11} />}
+                                <span className="truncate">{annotationChipLabel(a)}</span>
+                              </>
+                            );
+                            return route ? (
+                              <button
+                                key={i}
+                                type="button"
+                                data-testid="turn-annotation-chip"
+                                title={a.note || route}
+                                className="inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[0.6875rem] hover:border-primary/50"
+                                onClick={() => navigatePreview(route)}
+                              >
+                                {label}
+                              </button>
+                            ) : (
+                              <span
+                                key={i}
+                                title={a.note || ""}
+                                className="inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[0.6875rem]"
+                              >
+                                {label}
+                              </span>
+                            );
+                          })}
                         </div>
                       )}
                       {!!turn.attachments?.length && (
@@ -989,26 +1109,66 @@ export default function FineTune({
 
               {/* 输入区 */}
               <div className="border-t border-border px-4 py-3">
+                {showPreviewFrame && currentRoute && (
+                  <div
+                    className="mb-2 flex flex-wrap items-center gap-2 text-[0.6875rem] text-muted-foreground"
+                    data-testid="composer-current-page"
+                  >
+                    <Monitor size={11} />
+                    <span>{t("fineTune.currentPage")}</span>
+                    <span
+                      className="mono max-w-[220px] truncate"
+                      data-testid="composer-current-route"
+                      title={currentPageUrl || currentRoute}
+                    >
+                      {currentRoute}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="reference-current-page"
+                      className="rounded-full border border-border px-2 py-0.5 hover:border-primary/50 disabled:opacity-50"
+                      disabled={running || sending}
+                      onClick={addCurrentPageReference}
+                    >
+                      {t("fineTune.referenceCurrentPage")}
+                    </button>
+                  </div>
+                )}
                 {annotations.length > 0 && (
                   <div className="mb-2 flex flex-wrap gap-1.5" data-testid="annotation-chips">
-                    {annotations.map((a, i) => (
-                      <span
-                        key={i}
-                        className="inline-flex max-w-full items-center gap-1 rounded-full border border-primary/40 bg-primary/5 px-2 py-0.5 text-[0.6875rem] text-primary"
-                      >
-                        {a.kind === "api" ? <Code2 size={11} /> : <Monitor size={11} />}
-                        <span className="truncate" title={a.note || ""}>
-                          {annotationChipLabel(a)}
-                        </span>
-                        <button
-                          type="button"
-                          aria-label={t("common.delete")}
-                          onClick={() => setAnnotations((cur) => cur.filter((_, j) => j !== i))}
+                    {annotations.map((a, i) => {
+                      const route = annotationRoute(a);
+                      return (
+                        <span
+                          key={i}
+                          className="inline-flex max-w-full items-center gap-1 rounded-full border border-primary/40 bg-primary/5 px-2 py-0.5 text-[0.6875rem] text-primary"
                         >
-                          <X size={11} />
-                        </button>
-                      </span>
-                    ))}
+                          {a.kind === "api" ? <Code2 size={11} /> : <Monitor size={11} />}
+                          {route ? (
+                            <button
+                              type="button"
+                              data-testid="draft-annotation-chip"
+                              className="truncate hover:underline"
+                              title={a.note || route}
+                              onClick={() => navigatePreview(route)}
+                            >
+                              {annotationChipLabel(a)}
+                            </button>
+                          ) : (
+                            <span className="truncate" title={a.note || ""}>
+                              {annotationChipLabel(a)}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            aria-label={t("common.delete")}
+                            onClick={() => setAnnotations((cur) => cur.filter((_, j) => j !== i))}
+                          >
+                            <X size={11} />
+                          </button>
+                        </span>
+                      );
+                    })}
                   </div>
                 )}
                 {files.length > 0 && (
@@ -1227,6 +1387,53 @@ export default function FineTune({
                 )}
               </div>
             </div>
+            {showPreviewFrame && (
+              <div
+                className="flex flex-wrap items-center gap-1.5 border-b border-border px-3 py-1.5"
+                data-testid="preview-page-bar"
+              >
+                <span className="text-[0.6875rem] text-muted-foreground">
+                  {t("fineTune.currentPage")}
+                </span>
+                <span
+                  className="mono min-w-0 flex-1 truncate text-xs text-foreground"
+                  data-testid="current-preview-route"
+                  title={currentPageUrl || currentRoute}
+                >
+                  {currentRoute || "…"}
+                </span>
+                <button
+                  type="button"
+                  data-testid="preview-back"
+                  className="inline-flex items-center rounded-md border border-border px-1.5 py-0.5 text-xs text-muted-foreground hover:border-primary/50"
+                  title={t("fineTune.previewBack")}
+                  onClick={goBackPreview}
+                >
+                  <ArrowLeft size={12} />
+                </button>
+                <input
+                  data-testid="preview-route-input"
+                  className="mono w-40 rounded-md border border-border bg-card px-2 py-0.5 text-xs outline-none focus-visible:border-primary"
+                  value={routeInput}
+                  placeholder={t("fineTune.routeInputPlaceholder")}
+                  onChange={(e) => setRouteInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      navigatePreview(routeInput);
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  data-testid="preview-go"
+                  className="rounded-md border border-border px-2 py-0.5 text-xs hover:border-primary/50"
+                  onClick={() => navigatePreview(routeInput)}
+                >
+                  {t("fineTune.go")}
+                </button>
+              </div>
+            )}
             <div className="relative bg-muted/20" style={{ minHeight: 320 }}>
               {showPreviewFrame ? (
                 <iframe
@@ -1237,6 +1444,16 @@ export default function FineTune({
                   data-testid="fine-tune-preview-iframe"
                   className="h-[420px] w-full border-0 bg-white"
                   sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
+                  onLoad={() => {
+                    postToPreview({ type: "route-request" });
+                    const pending = pendingNavRef.current;
+                    if (pending) {
+                      pendingNavRef.current = null;
+                      postToPreview({ type: "navigate", route: pending });
+                      setCurrentRoute(pending);
+                      setRouteInput(pending);
+                    }
+                  }}
                 />
               ) : previewOpening ? (
                 <div

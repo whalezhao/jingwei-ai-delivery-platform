@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   annotationChipLabel,
+  annotationRoute,
   formatTestSummary,
+  normalizeRouteInput,
   parsePreviewConfig,
   resolveActiveSystem,
   shouldShowPreviewFrame,
@@ -18,6 +20,50 @@ test("annotationChipLabel distinguishes element and api annotations", () => {
     annotationChipLabel({ kind: "api", method: "post", path: "/api/report/summary" }),
     "POST /api/report/summary",
   );
+});
+
+test("annotationChipLabel prefixes route and renders page references", () => {
+  assert.equal(
+    annotationChipLabel({ kind: "element", route: "#/operation-log", text: "筛选" }),
+    "#/operation-log · 「筛选」",
+  );
+  assert.equal(
+    annotationChipLabel({ kind: "page", route: "#/operation-log" }),
+    "页面 #/operation-log",
+  );
+  assert.equal(
+    annotationChipLabel({ kind: "page", route: "/list", note: "列表页" }),
+    "页面 /list · 列表页",
+  );
+  // 无 route 的旧批注从 url 还原
+  assert.equal(
+    annotationChipLabel({ kind: "element", url: "http://127.0.0.1:18100/#/detail", tag: "div" }),
+    "#/detail · div",
+  );
+});
+
+test("annotationRoute prefers route and falls back to hash/path from url", () => {
+  assert.equal(annotationRoute({ route: "#/a", url: "http://x/#/b" }), "#/a");
+  assert.equal(
+    annotationRoute({ url: "http://127.0.0.1:18100/#/operation-log" }),
+    "#/operation-log",
+  );
+  assert.equal(annotationRoute({ url: "http://127.0.0.1:18100/#/" }), "/");
+  assert.equal(annotationRoute({ url: "http://127.0.0.1:18100/list?page=2" }), "/list?page=2");
+  assert.equal(annotationRoute({}), "");
+});
+
+test("normalizeRouteInput accepts relative routes and same-origin URLs", () => {
+  assert.equal(normalizeRouteInput("/"), "/");
+  assert.equal(normalizeRouteInput(" #/operation-log "), "#/operation-log");
+  assert.equal(normalizeRouteInput("/operation-log?a=1"), "/operation-log?a=1");
+  assert.equal(normalizeRouteInput("http://127.0.0.1:18100/#/operation-log"), "#/operation-log");
+  assert.equal(normalizeRouteInput("https://example.com/list?x=1"), "/list?x=1");
+  assert.equal(normalizeRouteInput(""), null);
+  assert.equal(normalizeRouteInput("//evil.com/x"), null);
+  assert.equal(normalizeRouteInput("/a b"), null);
+  assert.equal(normalizeRouteInput("#/a\\b"), null);
+  assert.equal(normalizeRouteInput("javascript:alert(1)"), null);
 });
 
 test("parsePreviewConfig validates JSON object or empty", () => {

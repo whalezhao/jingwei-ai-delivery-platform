@@ -2552,6 +2552,12 @@ export const zh = {
     previewConfigHint: "未配置时自动识别 package.json dev/start/serve 与常见端口；可在系统管理-编辑系统里填写预览配置 preview_config",
     configHint: "无法自动识别或启动失败时，请在「系统管理 → 编辑系统 → 人工调整预览配置」补全 frontend 的 cmd/port/health_path；预览空白或提示未登录（如 /biz-gateway 302 无效令牌）时，在 frontend 的 headers/cookies 配置登录态后重启预览。",
     previewBlankHint: "预览空白或提示未登录？请到「系统管理 → 编辑系统 → 人工调整预览配置」为 frontend 配置 headers/cookies 登录态（如 Authorization / X-Token），重新启动预览后生效。",
+    currentPage: "当前页面",
+    previewBack: "后退",
+    routeInputPlaceholder: "输入页面路径，如 #/list 或 /list",
+    go: "跳转",
+    referenceCurrentPage: "引用当前页面",
+    routeInvalid: "页面路径无效",
   },
   login: {
     title: "登录",

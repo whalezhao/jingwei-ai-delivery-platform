@@ -1,0 +1,19 @@
+[14:33:37] tmp dir: /var/folders/_j/kz0dttrx729bd9v9bvgn_rdh0000gn/T/vega-ft-two-e2e-wz1py5qo
+2027-01-02 14:33:38,433 INFO vega.preview_gateway preview gateway manager started (ports 18100-18199, poll=0.3s)
+[14:33:38] seeded multi-system thread=1 fe.previewable=True be.previewable=False reason='该系统未配置前端预览（preview_config.frontend），不支持启动预览'
+[14:33:38] stack ready; runtime=/tmp/vega-ft-annotation-runtime.json; waiting for browser e2e...
+[14:33:41] runner claimed task id=1 type=preview_start
+2027-01-02 14:33:42,011 WARNING vega.runner crg embed /var/folders/_j/kz0dttrx729bd9v9bvgn_rdh0000gn/T/vega-ft-two-e2e-wz1py5qo/runner-home/vega-workspace/fe-audit 失败（0s）: ,embed,watch,status,forget,visualize,wiki,register,unregister,repos,eval,detect-changes,enrich,dead-code,query,impact,search,flows,flow,communities,community,architecture,large-functions,refactor,serve,mcp,daemon}
+                         ...
+code-review-graph: error: unrecognized arguments: --wait
+
+2027-01-02 14:33:44,206 INFO vega.runner result reported for task 1 (done)
+2027-01-02 14:33:44,412 INFO vega.preview_gateway preview gateway listening on :18100
+/Users/han/orca/workspaces/vega/pickerel/api/.venv/lib/python3.12/site-packages/uvicorn/protocols/websockets/websockets_impl.py:41: UvicornDeprecationWarning: The `websockets` implementation is deprecated, and `--ws websockets` will point at the `websockets-sansio` implementation in a future release. Use `--ws websockets-sansio` or `--ws auto` to switch now.
+  warnings.warn(
+2027-01-02 14:34:02,057 INFO vega.llm claude config: model=qwen4-35b-a3b effort=- autocompact=default:auto source=default
+[14:34:02] runner claimed task id=2 type=fine_tune_turn
+[14:34:02] captured fine_tune_turn prompt task=2 chars=3664
+[14:34:02] fine_tune_turn stub result task=2 -> HTTP 200
+2027-01-02 14:35:08,550 INFO vega.preview_gateway preview gateway stopped :18100
+[14:35:08] STACK STOPPED
